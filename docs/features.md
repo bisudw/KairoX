@@ -106,6 +106,7 @@ Historical Access server, Modbus TCP.
 | Prometheus metrics endpoint (`GET /metrics`) | 1 | ✅ |
 | Query slots so heavy queries never hold up writes; optional separate UI/admin port | 1 | ✅ |
 | Encrypted configuration and security backup, with preview and restore | 2 | ✅ |
-| Scheduled jobs, job files in S3, Azure or GCS | 2 | ⏳ |
+| Scheduled exports and backups | 2 | ✅ |
+| Job files in S3, Azure or GCS | 2 | ⏳ |
 | Cassandra snapshot backup and restore from the UI | 3 | ⏳ |
 | Helm chart | 3 | ⏳ |

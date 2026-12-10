@@ -1019,6 +1019,164 @@
         ]
       }
     },
+    "/api/v1/schedules": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Repeating exports and backups (admin).",
+        "operationId": "list_schedules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleList"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Create a schedule (admin). Missed runs while the node is down are skipped.",
+        "operationId": "create_schedule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewSchedule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/schedules/{id}": {
+      "delete": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Delete a schedule; the jobs it started stay (admin).",
+        "operationId": "delete_schedule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/schedules/{id}/run": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Start a schedule's job now (admin).",
+        "operationId": "run_schedule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
     "/api/v1/tagnames": {
       "get": {
         "tags": [
@@ -1804,6 +1962,36 @@
           }
         }
       },
+      "NewSchedule": {
+        "type": "object",
+        "required": [
+          "name",
+          "every_hours",
+          "job"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "every_hours": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Hours between runs (1 to 8760).",
+            "minimum": 0
+          },
+          "first_run": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "First run, ms since the epoch; default one interval from now."
+          },
+          "job": {
+            "$ref": "#/components/schemas/ScheduledJob"
+          }
+        }
+      },
       "PasswordChange": {
         "type": "object",
         "required": [
@@ -2095,6 +2283,174 @@
             }
           }
         }
+      },
+      "Schedule": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "every_hours",
+          "next_run",
+          "job",
+          "owner",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "every_hours": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "next_run": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "job": {
+            "$ref": "#/components/schemas/ScheduledJob"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "last_run": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "last_job": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The job the last run started."
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ScheduleList": {
+        "type": "object",
+        "required": [
+          "schedules"
+        ],
+        "properties": {
+          "schedules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Schedule"
+            }
+          }
+        }
+      },
+      "ScheduledJob": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "metrics",
+              "lookback_hours",
+              "type"
+            ],
+            "properties": {
+              "metrics": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "tags": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "lookback_hours": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Each run exports the hours before it (1 to 87600).",
+                "minimum": 0
+              },
+              "format": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ExportFormat"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "compression": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ExportCompression"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "export"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "passphrase": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "At least 12 characters. Stored with the security records for\nunattended runs; never returned."
+              },
+              "include_config": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "config_backup"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What a schedule starts each time."
       },
       "SeriesResult": {
         "type": "object",

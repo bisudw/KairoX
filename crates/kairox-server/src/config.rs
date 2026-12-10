@@ -39,11 +39,14 @@ pub struct JobsSettings {
     pub points_per_sec: u64,
     /// Days finished jobs and their files are kept. Default 7.
     pub retention_days: u64,
+    /// Start scheduled jobs on this node. Default true; with several
+    /// nodes, set it on one only.
+    pub run_schedules: bool,
 }
 
 impl Default for JobsSettings {
     fn default() -> Self {
-        JobsSettings { dir: None, max_concurrent: 1, points_per_sec: 500_000, retention_days: 7 }
+        JobsSettings { dir: None, max_concurrent: 1, points_per_sec: 500_000, retention_days: 7, run_schedules: true }
     }
 }
 
@@ -261,5 +264,28 @@ mod tests {
         assert!(toml::from_str::<Config>("[telnet]\nlisten = \"0.0.0.0:4242\"").is_err());
         assert_eq!(cfg.security.access_mode, AccessMode::Authenticated);
         assert!(!cfg.storage.cassandra.unwrap().tls.unwrap().verify_hostname);
+    }
+
+    #[test]
+    fn jobs_section() {
+        let d = Config::default();
+        assert!(d.jobs.dir.is_none());
+        assert_eq!((d.jobs.max_concurrent, d.jobs.points_per_sec, d.jobs.retention_days), (1, 500_000, 7));
+        assert!(d.jobs.run_schedules);
+        let cfg: Config = toml::from_str(
+            r#"
+            [jobs]
+            dir = "/mnt/shared/jobs"
+            max_concurrent = 2
+            points_per_sec = 0
+            retention_days = 30
+            run_schedules = false
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.jobs.dir, Some(PathBuf::from("/mnt/shared/jobs")));
+        assert_eq!((cfg.jobs.max_concurrent, cfg.jobs.points_per_sec, cfg.jobs.retention_days), (2, 0, 30));
+        assert!(!cfg.jobs.run_schedules);
+        assert!(toml::from_str::<Config>("[jobs]\nschedule = true").is_err(), "unknown keys rejected");
     }
 }

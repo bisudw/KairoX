@@ -24,13 +24,14 @@ use utoipa::{OpenApi, ToSchema};
         write, query, query_tags, delete_points, delete_metric, metric_names, tag_names, tag_values, version,
         health_check, health_status, metrics, auth_status, auth_setup, auth_login, auth_logout, auth_password,
         list_keys, create_key, revoke_key, list_jobs, submit_job, import_job, get_job, cancel_job, delete_job,
-        job_file, config_restore
+        job_file, list_schedules, create_schedule, delete_schedule, run_schedule, config_restore
     ),
     components(schemas(
         Metric, DataPoint, Quality, QueryRequest, MetricQuery, RelativeTime, TimeUnit, GroupBy, Aggregator,
         QueryResponse, MetricResult, SeriesResult, Errors, Results, Version, AuthStatus, AccessMode, Principal,
         Permission, ApiKey, NewKey, CreatedKey, KeyList, Setup, Login, PasswordChange, NewJob, ExportFormat,
-        ExportCompression, ImportFormat, JobStatus, JobProgress, JobFile, Job, JobList, RestoreRequest, RestoreReport
+        ExportCompression, ImportFormat, JobStatus, JobProgress, JobFile, Job, JobList, RestoreRequest, RestoreReport,
+        ScheduledJob, NewSchedule, Schedule, ScheduleList
     )),
     modifiers(&Security),
     tags(
@@ -403,6 +404,56 @@ pub struct JobList {
     pub jobs: Vec<Job>,
 }
 
+/// What a schedule starts each time.
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ScheduledJob {
+    Export {
+        metrics: Vec<String>,
+        tags: Option<std::collections::BTreeMap<String, Vec<String>>>,
+        /// Each run exports the hours before it (1 to 87600).
+        lookback_hours: u32,
+        format: Option<ExportFormat>,
+        compression: Option<ExportCompression>,
+    },
+    ConfigBackup {
+        /// At least 12 characters. Stored with the security records for
+        /// unattended runs; never returned.
+        passphrase: Option<String>,
+        include_config: Option<bool>,
+    },
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct NewSchedule {
+    pub name: String,
+    /// Hours between runs (1 to 8760).
+    pub every_hours: u32,
+    /// First run, ms since the epoch; default one interval from now.
+    pub first_run: Option<i64>,
+    pub job: ScheduledJob,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Schedule {
+    pub id: String,
+    pub name: String,
+    pub every_hours: u32,
+    pub next_run: i64,
+    pub job: ScheduledJob,
+    pub owner: String,
+    pub created: i64,
+    pub last_run: Option<i64>,
+    /// The job the last run started.
+    pub last_job: Option<String>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct ScheduleList {
+    pub schedules: Vec<Schedule>,
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct RestoreRequest {
     /// The `.kxbackup` file, base64.
@@ -591,6 +642,27 @@ fn delete_job() {}
     responses((status = 200, content_type = "application/octet-stream", body = Vec<u8>), (status = 404, body = Errors)),
     security((), ("bearer" = []), ("basic" = [])))]
 fn job_file() {}
+
+/// Repeating exports and backups (admin).
+#[utoipa::path(get, path = "/api/v1/schedules", tag = "jobs", responses((status = 200, body = ScheduleList)),
+    security(("basic" = [])))]
+fn list_schedules() {}
+
+/// Create a schedule (admin). Missed runs while the node is down are skipped.
+#[utoipa::path(post, path = "/api/v1/schedules", tag = "jobs", request_body = NewSchedule,
+    responses((status = 201, body = Schedule), (status = 400, body = Errors), (status = 403, body = Errors)),
+    security(("basic" = [])))]
+fn create_schedule() {}
+
+/// Delete a schedule; the jobs it started stay (admin).
+#[utoipa::path(delete, path = "/api/v1/schedules/{id}", tag = "jobs", params(("id" = String, Path)),
+    responses((status = 204, description = "Deleted"), (status = 404, body = Errors)), security(("basic" = [])))]
+fn delete_schedule() {}
+
+/// Start a schedule's job now (admin).
+#[utoipa::path(post, path = "/api/v1/schedules/{id}/run", tag = "jobs", params(("id" = String, Path)),
+    responses((status = 202, body = Job), (status = 404, body = Errors)), security(("basic" = [])))]
+fn run_schedule() {}
 
 /// Preview or apply a configuration backup (admin).
 #[utoipa::path(post, path = "/api/v1/config/restore", tag = "jobs", request_body = RestoreRequest,

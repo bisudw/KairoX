@@ -104,6 +104,7 @@ description: Every planned KairoX feature with its phase and current status.
 | Prometheus metrics endpoint (`GET /metrics`) | 1 | <span class="kx-ok">Done</span> |
 | Query slots so heavy queries never hold up writes; optional separate UI/admin port | 1 | <span class="kx-ok">Done</span> |
 | Encrypted configuration and security backup, with preview and restore | 2 | <span class="kx-ok">Done</span> |
-| Scheduled jobs, job files in S3, Azure or GCS | 2 | <span class="kx-plan">Planned</span> |
+| Scheduled exports and backups | 2 | <span class="kx-ok">Done</span> |
+| Job files in S3, Azure or GCS | 2 | <span class="kx-plan">Planned</span> |
 | Cassandra snapshot backup and restore from the UI | 3 | <span class="kx-plan">Planned</span> |
 | Helm chart | 3 | <span class="kx-plan">Planned</span> |

@@ -221,3 +221,40 @@ async fn config_backup_and_restore() {
     assert_eq!(send_full(&n.app, req("GET", "/api/v1/metricnames", Some(&bearer), None)).await.0, 200);
     assert!(n.secrets.list().await.unwrap().iter().any(|(k, _)| k == &format!("apikey/{}", key.id)));
 }
+
+#[tokio::test]
+async fn schedules_are_admin_only() {
+    let n = node(AccessMode::Authenticated).await;
+    n.security.setup(&n.security.setup_token().unwrap(), PASSWORD).await.unwrap();
+    let admin = basic("admin", PASSWORD);
+    let (_, secret) = n.security.create_key("k1", Permission::ReadWrite).await.unwrap();
+    let key = format!("Bearer {secret}");
+    let body = json!({"name": "nightly", "every_hours": 24,
+        "job": {"type": "config_backup", "passphrase": "nightly backup passphrase"}});
+
+    let (s, _, _) = send_full(&n.app, req("POST", "/api/v1/schedules", Some(&key), Some(body.clone()))).await;
+    assert_eq!(s, 403);
+    let (s, _, _) = send_full(&n.app, req("GET", "/api/v1/schedules", Some(&key), None)).await;
+    assert_eq!(s, 403);
+
+    let (s, _, sched) = send_full(&n.app, req("POST", "/api/v1/schedules", Some(&admin), Some(body))).await;
+    assert_eq!(s, 201, "{sched}");
+    assert!(!sched.to_string().contains("nightly backup passphrase"));
+    let id = sched["id"].as_str().unwrap();
+    let (s, _, list) = send_full(&n.app, req("GET", "/api/v1/schedules", Some(&admin), None)).await;
+    assert_eq!(s, 200);
+    assert_eq!(list["schedules"].as_array().unwrap().len(), 1);
+
+    let (s, _, job) = send_full(&n.app, req("POST", &format!("/api/v1/schedules/{id}/run"), Some(&admin), None)).await;
+    assert_eq!(s, 202, "{job}");
+    let job = wait_done(&n.app, job["id"].as_str().unwrap(), Some(&admin)).await;
+    assert_eq!(job["status"], "succeeded", "{job}");
+
+    let bad = json!({"name": "x", "every_hours": 0, "job": {"type": "export", "metrics": ["a"], "lookback_hours": 1}});
+    let (s, _, _) = send_full(&n.app, req("POST", "/api/v1/schedules", Some(&admin), Some(bad))).await;
+    assert_eq!(s, 400);
+    let (s, _, _) = send_full(&n.app, req("DELETE", &format!("/api/v1/schedules/{id}"), Some(&admin), None)).await;
+    assert_eq!(s, 204);
+    let (s, _, _) = send_full(&n.app, req("POST", &format!("/api/v1/schedules/{id}/run"), Some(&admin), None)).await;
+    assert_eq!(s, 404);
+}

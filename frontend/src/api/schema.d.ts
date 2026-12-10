@@ -364,6 +364,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Repeating exports and backups (admin). */
+        get: operations["list_schedules"];
+        put?: never;
+        /** Create a schedule (admin). Missed runs while the node is down are skipped. */
+        post: operations["create_schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schedules/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a schedule; the jobs it started stay (admin). */
+        delete: operations["delete_schedule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schedules/{id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start a schedule's job now (admin). */
+        post: operations["run_schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tagnames": {
         parameters: {
             query?: never;
@@ -665,6 +717,20 @@ export interface components {
             name: string;
             permission: components["schemas"]["Permission"];
         };
+        NewSchedule: {
+            name: string;
+            /**
+             * Format: int32
+             * @description Hours between runs (1 to 8760).
+             */
+            every_hours: number;
+            /**
+             * Format: int64
+             * @description First run, ms since the epoch; default one interval from now.
+             */
+            first_run?: number | null;
+            job: components["schemas"]["ScheduledJob"];
+        };
         PasswordChange: {
             current: string;
             new: string;
@@ -758,6 +824,51 @@ export interface components {
         };
         Results: {
             results: string[];
+        };
+        Schedule: {
+            id: string;
+            name: string;
+            /** Format: int32 */
+            every_hours: number;
+            /** Format: int64 */
+            next_run: number;
+            job: components["schemas"]["ScheduledJob"];
+            owner: string;
+            /** Format: int64 */
+            created: number;
+            /** Format: int64 */
+            last_run?: number | null;
+            /** @description The job the last run started. */
+            last_job?: string | null;
+            last_error?: string | null;
+        };
+        ScheduleList: {
+            schedules: components["schemas"]["Schedule"][];
+        };
+        /** @description What a schedule starts each time. */
+        ScheduledJob: {
+            metrics: string[];
+            tags?: {
+                [key: string]: string[];
+            } | null;
+            /**
+             * Format: int32
+             * @description Each run exports the hours before it (1 to 87600).
+             */
+            lookback_hours: number;
+            format?: components["schemas"]["ExportFormat"] | null;
+            compression?: components["schemas"]["ExportCompression"] | null;
+            /** @enum {string} */
+            type: "export";
+        } | {
+            /**
+             * @description At least 12 characters. Stored with the security records for
+             *     unattended runs; never returned.
+             */
+            passphrase?: string | null;
+            include_config?: boolean | null;
+            /** @enum {string} */
+            type: "config_backup";
         };
         SeriesResult: {
             name: string;
@@ -1499,6 +1610,121 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Results"];
+                };
+            };
+        };
+    };
+    list_schedules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleList"];
+                };
+            };
+        };
+    };
+    create_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewSchedule"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Schedule"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    delete_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    run_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
                 };
             };
         };

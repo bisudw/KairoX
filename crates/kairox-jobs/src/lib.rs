@@ -20,6 +20,7 @@
 pub mod backup;
 pub mod export;
 pub mod import;
+pub mod schedule;
 
 use kairox_auth::SecretStore;
 use kairox_core::{Error, Result};
@@ -46,6 +47,9 @@ pub struct JobsConfig {
     pub points_per_sec: u64,
     /// How long finished jobs and their files are kept.
     pub retention: Duration,
+    /// Start scheduled jobs on this node. With several nodes, enable it on
+    /// one only until the cluster has a leader.
+    pub run_schedules: bool,
 }
 
 impl JobsConfig {
@@ -55,6 +59,7 @@ impl JobsConfig {
             max_concurrent: 1,
             points_per_sec: 500_000,
             retention: Duration::from_secs(7 * 24 * 3600),
+            run_schedules: true,
         }
     }
 }
@@ -284,6 +289,7 @@ pub(crate) struct Inner {
     cancel: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// Secrets of queued jobs (backup passphrases), never written to disk.
     secrets: Mutex<HashMap<String, String>>,
+    schedules: Mutex<BTreeMap<String, schedule::Schedule>>,
     slots: Semaphore,
 }
 
@@ -338,6 +344,7 @@ impl Jobs {
                 jobs: Mutex::default(),
                 cancel: Mutex::default(),
                 secrets: Mutex::default(),
+                schedules: Mutex::default(),
             }),
         };
         let mut restart = Vec::new();
@@ -349,6 +356,10 @@ impl Jobs {
             }
         };
         for (k, v) in loaded {
+            if k.starts_with(schedule::PREFIX) {
+                jobs.load_schedule(&v);
+                continue;
+            }
             if !k.starts_with(RECORD_PREFIX) {
                 continue;
             }
@@ -380,10 +391,18 @@ impl Jobs {
         }
         let weak = Arc::downgrade(&jobs.inner);
         tokio::spawn(async move {
+            let mut ticks = 0u64;
             loop {
-                tokio::time::sleep(Duration::from_secs(3600)).await;
+                tokio::time::sleep(Duration::from_secs(30)).await;
                 let Some(inner) = weak.upgrade() else { break };
-                Jobs { inner }.sweep().await;
+                let jobs = Jobs { inner };
+                if jobs.inner.cfg.run_schedules {
+                    jobs.run_due(now_ms()).await;
+                }
+                ticks += 1;
+                if ticks.is_multiple_of(120) {
+                    jobs.sweep().await;
+                }
             }
         });
         Ok(jobs)

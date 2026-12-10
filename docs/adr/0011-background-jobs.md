@@ -50,7 +50,7 @@ tied to Cassandra's version and unreadable elsewhere.
 - Job files on local disk are only downloadable from the node that ran
   the job, until object storage arrives. With several UI nodes, point
   `[jobs] dir` at a shared volume.
-- Not yet: scheduled (repeating) jobs, object storage (S3, Azure, GCS)
+- Not yet: object storage (S3, Azure, GCS)
   through the `object_store` crate, export encryption, resuming from a
   checkpoint instead of rerunning, per-metric ACL checks (with the ACL in
   phase 2), audit log entries (with the audit log), and Cassandra snapshot

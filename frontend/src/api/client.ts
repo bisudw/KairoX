@@ -76,6 +76,8 @@ export type Job = Schemas['Job']
 export type NewJob = Schemas['NewJob']
 export type ImportFormat = Schemas['ImportFormat']
 export type RestoreReport = Schemas['RestoreReport']
+export type Schedule = Schemas['Schedule']
+export type NewSchedule = Schemas['NewSchedule']
 
 export class ApiError extends Error {
   readonly status: number
@@ -147,6 +149,10 @@ export const api = {
   deleteJob: (id: string) => request<void>(`/api/v1/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   jobFileUrl: (id: string, name: string) =>
     `/api/v1/jobs/${encodeURIComponent(id)}/files/${encodeURIComponent(name)}`,
+  schedules: () => request<{ schedules: Schedule[] }>('/api/v1/schedules').then((r) => r.schedules),
+  createSchedule: (s: NewSchedule) => request<Schedule>('/api/v1/schedules', post(s)),
+  deleteSchedule: (id: string) => request<void>(`/api/v1/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  runSchedule: (id: string) => request<Job>(`/api/v1/schedules/${encodeURIComponent(id)}/run`, post({})),
   /** Preview a configuration backup, or apply it with confirm = 'RESTORE'. */
   restoreConfig: (file: string, passphrase: string, confirm?: string) =>
     request<RestoreReport>('/api/v1/config/restore', post({ file, passphrase, confirm })),

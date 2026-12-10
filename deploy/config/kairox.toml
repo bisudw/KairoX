@@ -68,6 +68,7 @@ replay_points_per_sec = 0             # cap on catch-up rate into Cassandra (0 =
 max_concurrent = 1                    # jobs at once; the rest wait
 points_per_sec = 500000               # per job, so jobs never crowd out ingest (0 = no limit)
 retention_days = 7                    # finished jobs and their files are deleted after this
+run_schedules = true                  # with several nodes, true on one node only
 
 [security]
 # passwordless: anyone who can reach the port reads and writes (KairosDB behaviour)

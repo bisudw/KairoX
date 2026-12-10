@@ -16,6 +16,8 @@ All notable changes to KairoX are recorded here. The format follows
   a preview before restore. Jobs run at low priority, can be cancelled,
   survive restarts and are deleted after 7 days. New `[jobs]` settings and
   `<keyspace>.jobs` table.
+- Schedules (ADR 0012): repeat an export or a configuration backup every N
+  hours, from the Jobs page or `/api/v1/schedules`.
 - Cassandra 5.0.7+ backend (`kairox-storage-cassandra`): schema creation,
   series and tag index (roaring bitmaps), 3-week point rows, deletes, lazy
   connect so a node starts while Cassandra is down. Passes the conformance suite.

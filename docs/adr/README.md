@@ -16,3 +16,4 @@ ADR that supersedes it instead). Template: [0000-template.md](0000-template.md).
 | [0009](0009-cargo-workspace-layout.md) | Cargo workspace layout | Accepted |
 | [0010](0010-drop-telnet.md) | Drop the telnet protocol (amends 0003, 0004, 0006) | Accepted |
 | [0011](0011-background-jobs.md) | Background jobs for export, import and backup | Accepted |
+| [0012](0012-scheduled-jobs.md) | Scheduled jobs (amends 0011) | Accepted |

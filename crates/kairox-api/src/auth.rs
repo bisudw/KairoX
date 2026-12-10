@@ -54,7 +54,12 @@ pub fn need_for(method: &Method, path: &str) -> Need {
     if let Some(a) = api.strip_prefix("auth/") {
         return if a == "password" { Need::Admin } else { Need::Nothing };
     }
-    if api == "apikeys" || api.starts_with("apikeys/") || api.starts_with("config/") {
+    if api == "apikeys"
+        || api.starts_with("apikeys/")
+        || api.starts_with("config/")
+        || api == "schedules"
+        || api.starts_with("schedules/")
+    {
         return Need::Admin;
     }
     match (method, api) {
