@@ -25,7 +25,7 @@ kairox-storage-cassandra.workspace = true
 kairox-wal.workspace = true
 serde.workspace = true
 tokio.workspace = true
-toml = "0.9"
+toml = "1.2"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
