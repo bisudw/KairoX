@@ -8,6 +8,68 @@ All notable changes to KairoX are recorded here. The format follows
 
 ### Added
 
+- Cassandra 5.0.7+ backend (`kairox-storage-cassandra`): schema creation,
+  series and tag index (roaring bitmaps), 3-week point rows, deletes, lazy
+  connect so a node starts while Cassandra is down. Passes the conformance suite.
+- Binary write-ahead log: 64 MiB segments, CRC32 per record, group commit
+  with fsync, torn-tail repair, checkpoint, disk budget with 503 backpressure.
+- `BufferedStore`: writes acknowledged after the WAL, background flush into
+  the backend with circuit breaker, replay after restart or outage.
+- Telnet listener on port 4242 (`put`, `putm`, `version`, `exit`).
+- `POST /api/v1/datapoints/query/tags`, `POST /api/v1/datapoints/delete`,
+  `DELETE /api/v1/metric/{name}`, `GET /api/v1/tagnames`, `GET /api/v1/tagvalues`,
+  `GET /api/v1/health/status`, `?prefix=` on `metricnames`.
+- Aggregators `dev`, `diff`, `div`, `first`, `last`, `least_squares`,
+  `percentile`, `rate`, `sampler`, `scale` (15 in total).
+- Calendar-aware sampling (days, weeks, months, years) and `time_zone`.
+- `[telnet]` and `[wal]` config sections; `KAIROX_CASSANDRA` env var.
+- CI job running the backend and end-to-end tests against Cassandra 5.0.7.
+- Benchmarks: aggregators, WAL group commit, Cassandra ingest throughput,
+  REST writes with authentication on and off.
+- Golden tests: 43 cases recorded from KairosDB 1.3.0 and replayed on every
+  test run (`tests/golden`).
+- Security: mandatory admin password (Argon2id) set with a one-time setup
+  token from the log; 12-hour UI sessions; API keys (`kx_` + 32 random
+  bytes, stored as SHA-256) with read, write or read_write; access modes
+  `passwordless`, `mixed`, `authenticated`. Records live in
+  `kairos_security.kv` (Cassandra) or `<data_dir>/security.json` (memory).
+- `GET/POST /api/v1/auth/*`, `GET/POST /api/v1/apikeys`,
+  `DELETE /api/v1/apikeys/{id}`; telnet `auth <key>`.
+- TLS: `[http.tls]` (HTTPS, certificate reloaded on SIGHUP), `[telnet.tls]`,
+  `[storage.cassandra.tls]` with optional client certificate and
+  `verify_hostname`. rustls with the aws-lc-rs provider.
+- Web UI: query explorer with tag filters, group by, the aggregator chain,
+  time zone, uPlot charts, table view and shareable URLs; first-start setup,
+  login, API key and password pages. The server serves the built UI from
+  `[http] ui_dir` (default `/usr/share/kairox/ui`).
+- `KAIROX_ACCESS_MODE` and `KAIROX_UI_DIR` env vars; systemd `ExecReload`.
+
+- Dead-letter directory (`<wal dir>/dead-letter/`): a batch the backend
+  keeps rejecting while healthy is set aside instead of stalling ingestion.
+- Ingest limits: metric names, tag names and tag values up to 4,096 bytes,
+  at most 256 tags per series.
+- Security headers on every response (`X-Frame-Options`, `nosniff`,
+  `Referrer-Policy`, HSTS on HTTPS).
+
+### Changed
+
+- Range aggregators without `sampling` now use 1 millisecond buckets
+  (KairosDB default) instead of one bucket for the whole query.
+- `PointStore::scan` takes a structured `TagFilter` and leaves out series
+  with no points in range. `read_datacenter` defaults to the write datacenter.
+- The in-memory backend persists through the binary WAL (was JSON lines).
+- NaN and infinite values are rejected on ingest, like KairosDB 1.3.
+- Unknown `/api/...` paths answer 404 JSON instead of the UI page.
+- Argon2 runs on the blocking pool, at most 4 at a time.
+- A revoked API key also ends telnet connections that logged in with it.
+- A missing `kairos_security.kv` table no longer stops data reads and writes.
+- Bucketing matches KairosDB 1.3.0 (found by the golden tests): buckets
+  count from the start of the query start's day, week, month or year in the
+  query time zone; output timestamps follow `align_start_time` /
+  `align_end_time`, else the first point of the bucket (`last`: the last);
+  `sample_size` counts points after `limit`; `least_squares` follows Apache
+  Commons `SimpleRegression`.
+
 - Cargo workspace with 11 `kairox-*` crates, seeded from the kairos-rs prototype.
 - KairosDB-compatible REST API: `POST /api/v1/datapoints` (JSON, gzip),
   `POST /api/v1/datapoints/query`, `GET /api/v1/metricnames`, `version`, `health/check`.

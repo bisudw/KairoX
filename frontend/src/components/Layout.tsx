@@ -1,9 +1,11 @@
-import { IconChartLine, IconMoon, IconRefreshDot, IconServer2, IconSettings, IconShieldLock, IconSun } from '@tabler/icons-react'
-import { useQuery } from '@tanstack/react-query'
+import { IconChartLine, IconLogin, IconLogout, IconMoon, IconRefreshDot, IconServer2, IconSettings, IconShieldLock, IconSun } from '@tabler/icons-react'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { Container, Nav, Navbar } from 'react-bootstrap'
 import { NavLink, Outlet } from 'react-router'
 import { api } from '../api/client.ts'
+import { useAuth } from '../auth.tsx'
+import { LoginCard, SetupCard } from './AuthForms.tsx'
 
 const NAV = [
   { to: '/', label: 'Query', icon: IconChartLine, end: true },
@@ -27,6 +29,21 @@ function useTheme(): [Theme, () => void] {
 export default function Layout() {
   const [theme, toggleTheme] = useTheme()
   const version = useQuery({ queryKey: ['version'], queryFn: api.version })
+  const auth = useAuth()
+  const [showLogin, setShowLogin] = useState(false)
+  const logout = useMutation({
+    mutationFn: api.logout,
+    onSettled: () => {
+      setShowLogin(false)
+      return auth.refresh()
+    },
+  })
+
+  let body = <Outlet />
+  if (auth.loading) body = <></>
+  else if (auth.status?.setup_required) body = <SetupCard />
+  else if (auth.needsLogin) body = <LoginCard reason="This server requires a login or an API key." />
+  else if (showLogin && !auth.isAdmin) body = <LoginCard />
 
   return (
     <div className="page">
@@ -49,6 +66,19 @@ export default function Layout() {
               <Navbar.Text className="me-3 small text-secondary">
                 {version.data?.version ?? (version.isError ? 'server offline' : '…')}
               </Navbar.Text>
+              {auth.isAdmin ? (
+                <button type="button" className="btn btn-ghost-secondary me-2" onClick={() => logout.mutate()}>
+                  <IconLogout size={18} className="me-1" />
+                  admin · log out
+                </button>
+              ) : (
+                !auth.status?.setup_required && (
+                  <button type="button" className="btn btn-ghost-secondary me-2" onClick={() => setShowLogin((v) => !v)}>
+                    <IconLogin size={18} className="me-1" />
+                    Log in
+                  </button>
+                )
+              )}
               <button
                 type="button"
                 className="btn btn-ghost-secondary btn-icon"
@@ -63,9 +93,7 @@ export default function Layout() {
       </Navbar>
       <div className="page-wrapper">
         <div className="page-body">
-          <Container fluid="xl">
-            <Outlet />
-          </Container>
+          <Container fluid="xl">{body}</Container>
         </div>
       </div>
     </div>

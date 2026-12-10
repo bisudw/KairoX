@@ -1,0 +1,87 @@
+{
+ "data": "series_data",
+ "path": "/api/v1/datapoints/query",
+ "query": {
+  "end_absolute": 1704078000000,
+  "metrics": [
+   {
+    "aggregators": [
+     {
+      "name": "percentile",
+      "percentile": 0.5,
+      "sampling": {
+       "unit": "minutes",
+       "value": 15
+      }
+     }
+    ],
+    "name": "golden.main",
+    "tags": {
+     "host": "a"
+    }
+   }
+  ],
+  "start_absolute": 1704067200000
+ },
+ "response": {
+  "queries": [
+   {
+    "results": [
+     {
+      "group_by": [
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.main",
+      "tags": {
+       "dc": [
+        "x"
+       ],
+       "host": [
+        "a"
+       ]
+      },
+      "values": [
+       [
+        1704067200000,
+        3
+       ],
+       [
+        1704068101000,
+        3
+       ],
+       [
+        1704069002000,
+        3
+       ],
+       [
+        1704069903000,
+        3
+       ],
+       [
+        1704070804000,
+        3
+       ],
+       [
+        1704071705000,
+        3
+       ],
+       [
+        1704072606000,
+        3
+       ],
+       [
+        1704073507000,
+        3
+       ]
+      ]
+     }
+    ],
+    "sample_size": 400
+   }
+  ]
+ },
+ "status": 200
+}

@@ -1,40 +1,48 @@
-//! In-memory backend with an optional write-ahead log, from the kairos-rs
-//! prototype. Used for tests, development and single-node demos.
-//! All data must fit in RAM; no compaction or retention.
+//! In-memory backend, optionally persisted with the write-ahead log.
+//! Used for tests, development and single-node demos. All data must fit in
+//! RAM; there is no compaction or retention.
 
 use crate::{MetaStore, PointStore, SeriesData, SeriesIndex, TagFilter};
 use async_trait::async_trait;
 use kairox_core::{Point, Result, Tags, Timestamp, Value, WriteBatch};
-use kairox_wal::Wal;
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use kairox_wal::{Wal, WalConfig, codec};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::RwLock;
-
-#[derive(Serialize, Deserialize)]
-struct WalRecord {
-    n: String,
-    t: Tags,
-    p: Vec<(i64, Value)>,
-}
 
 #[derive(Default)]
 struct Index {
     /// metric -> tag set -> timestamp -> value
     metrics: HashMap<String, BTreeMap<Tags, BTreeMap<Timestamp, Value>>>,
+    tag_names: BTreeSet<String>,
+    tag_values: BTreeSet<String>,
 }
 
 impl Index {
     fn apply(&mut self, name: String, tags: Tags, points: Vec<Point>) {
-        let s = self.metrics.entry(name).or_default().entry(tags).or_default();
-        s.extend(points);
+        for (k, v) in &tags {
+            if !self.tag_names.contains(k) {
+                self.tag_names.insert(k.clone());
+            }
+            if !self.tag_values.contains(v) {
+                self.tag_values.insert(v.clone());
+            }
+        }
+        self.metrics.entry(name).or_default().entry(tags).or_default().extend(points);
     }
 }
 
 pub struct MemoryStore {
     index: RwLock<Index>,
+    /// Persistence: every write and delete is logged and replayed on open.
+    /// The log is never truncated.
     wal: Option<Wal>,
 }
+
+/// WAL record kinds of the memory store (first payload byte).
+const REC_WRITE: u8 = 0;
+const REC_DELETE_RANGE: u8 = 1;
+const REC_DELETE_METRIC: u8 = 2;
 
 impl MemoryStore {
     /// No persistence at all.
@@ -42,15 +50,91 @@ impl MemoryStore {
         MemoryStore { index: RwLock::new(Index::default()), wal: None }
     }
 
-    /// Persist to `dir/datapoints.wal`, replaying it on open.
+    /// Persist to `dir/memory-wal/`, replaying it on open.
     pub fn open(dir: &Path) -> Result<Self> {
-        let (wal, records) = Wal::open::<WalRecord>(&dir.join("datapoints.wal"))?;
-        let mut index = Index::default();
-        for r in records {
-            index.apply(r.n, r.t, r.p);
+        let wal = Wal::open(WalConfig { max_bytes: u64::MAX, ..WalConfig::new(dir.join("memory-wal")) })?;
+        let store = MemoryStore { index: RwLock::new(Index::default()), wal: None };
+        let mut reader = wal.reader(1);
+        loop {
+            let recs = reader.read(64 << 20)?;
+            if recs.is_empty() {
+                break;
+            }
+            for (lsn, rec) in recs {
+                if let Err(e) = store.replay(&rec) {
+                    tracing::warn!(lsn, error = %e, "memory store: skipping bad wal record");
+                }
+            }
         }
-        Ok(MemoryStore { index: RwLock::new(index), wal: Some(wal) })
+        Ok(MemoryStore { wal: Some(wal), ..store })
     }
+
+    fn replay(&self, rec: &[u8]) -> std::io::Result<()> {
+        let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "bad record");
+        let (&kind, body) = rec.split_first().ok_or_else(bad)?;
+        match kind {
+            REC_WRITE => self.apply_write(codec::decode(body)?),
+            REC_DELETE_RANGE | REC_DELETE_METRIC => {
+                let mut b = codec::decode(body)?;
+                let d = b.pop().ok_or_else(bad)?;
+                if kind == REC_DELETE_METRIC {
+                    self.apply_delete_metric(&d.name);
+                } else {
+                    let (start, end) = match d.points.as_slice() {
+                        [(s, _), (e, _)] => (*s, *e),
+                        _ => return Err(bad()),
+                    };
+                    let filter = TagFilter { tags: d.tags.into_iter().map(|(k, v)| (k, split_values(&v))).collect() };
+                    self.apply_delete_range(&d.name, start, end, &filter);
+                }
+            }
+            _ => return Err(bad()),
+        }
+        Ok(())
+    }
+
+    async fn log(&self, kind: u8, batches: &[WriteBatch]) -> Result<()> {
+        if let Some(wal) = &self.wal {
+            let mut rec = vec![kind];
+            rec.extend(codec::encode(batches));
+            wal.append(rec).await?;
+        }
+        Ok(())
+    }
+
+    fn apply_write(&self, batches: Vec<WriteBatch>) {
+        let mut idx = self.index.write().unwrap_or_else(|e| e.into_inner());
+        for b in batches {
+            idx.apply(b.name, b.tags, b.points);
+        }
+    }
+
+    fn apply_delete_range(&self, metric: &str, start: Timestamp, end: Timestamp, filter: &TagFilter) {
+        let mut idx = self.index.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(series) = idx.metrics.get_mut(metric) {
+            for (tags, pts) in series.iter_mut() {
+                if filter.matches(tags) && start <= end {
+                    let doomed: Vec<Timestamp> = pts.range(start..=end).map(|(t, _)| *t).collect();
+                    for t in doomed {
+                        pts.remove(&t);
+                    }
+                }
+            }
+            series.retain(|_, pts| !pts.is_empty());
+            if series.is_empty() {
+                idx.metrics.remove(metric);
+            }
+        }
+    }
+
+    fn apply_delete_metric(&self, metric: &str) {
+        self.index.write().unwrap_or_else(|e| e.into_inner()).metrics.remove(metric);
+    }
+}
+
+/// Tag filter values are stored in delete records joined by `\u{1}`.
+fn split_values(v: &str) -> Vec<String> {
+    v.split('\u{1}').map(str::to_string).collect()
 }
 
 impl Default for MemoryStore {
@@ -67,23 +151,34 @@ impl SeriesIndex for MemoryStore {
         v.sort();
         Ok(v)
     }
+
+    async fn tag_names(&self) -> Result<Vec<String>> {
+        Ok(self.index.read().unwrap_or_else(|e| e.into_inner()).tag_names.iter().cloned().collect())
+    }
+
+    async fn tag_values(&self) -> Result<Vec<String>> {
+        Ok(self.index.read().unwrap_or_else(|e| e.into_inner()).tag_values.iter().cloned().collect())
+    }
+
+    async fn series(&self, metric: &str, filter: &TagFilter, start: Timestamp, end: Timestamp) -> Result<Vec<Tags>> {
+        let idx = self.index.read().unwrap_or_else(|e| e.into_inner());
+        let Some(series) = idx.metrics.get(metric) else { return Ok(Vec::new()) };
+        if start > end {
+            return Ok(Vec::new());
+        }
+        Ok(series
+            .iter()
+            .filter(|(tags, pts)| filter.matches(tags) && pts.range(start..=end).next().is_some())
+            .map(|(tags, _)| tags.clone())
+            .collect())
+    }
 }
 
 #[async_trait]
 impl PointStore for MemoryStore {
     async fn write(&self, batches: Vec<WriteBatch>) -> Result<()> {
-        if let Some(wal) = &self.wal {
-            let recs: Vec<WalRecord> = batches
-                .iter()
-                .map(|b| WalRecord { n: b.name.clone(), t: b.tags.clone(), p: b.points.clone() })
-                .collect();
-            // TODO(phase 1): run blocking IO off the async runtime.
-            wal.append(&recs)?;
-        }
-        let mut idx = self.index.write().unwrap_or_else(|e| e.into_inner());
-        for b in batches {
-            idx.apply(b.name, b.tags, b.points);
-        }
+        self.log(REC_WRITE, &batches).await?;
+        self.apply_write(batches);
         Ok(())
     }
 
@@ -92,7 +187,7 @@ impl PointStore for MemoryStore {
         metric: &str,
         start: Timestamp,
         end: Timestamp,
-        filter: TagFilter<'_>,
+        filter: &TagFilter,
     ) -> Result<Vec<SeriesData>> {
         let idx = self.index.read().unwrap_or_else(|e| e.into_inner());
         let Some(series) = idx.metrics.get(metric) else { return Ok(Vec::new()) };
@@ -101,12 +196,33 @@ impl PointStore for MemoryStore {
         }
         Ok(series
             .iter()
-            .filter(|(tags, _)| filter(tags))
+            .filter(|(tags, _)| filter.matches(tags))
             .map(|(tags, pts)| SeriesData {
                 tags: tags.clone(),
                 points: pts.range(start..=end).map(|(t, v)| (*t, *v)).collect(),
             })
+            .filter(|s| !s.points.is_empty())
             .collect())
+    }
+
+    async fn delete_range(&self, metric: &str, start: Timestamp, end: Timestamp, filter: &TagFilter) -> Result<()> {
+        if self.wal.is_some() {
+            let rec = WriteBatch {
+                name: metric.to_string(),
+                tags: filter.tags.iter().map(|(k, v)| (k.clone(), v.join("\u{1}"))).collect(),
+                points: vec![(start, Value::Long(0)), (end, Value::Long(0))],
+            };
+            self.log(REC_DELETE_RANGE, &[rec]).await?;
+        }
+        self.apply_delete_range(metric, start, end, filter);
+        Ok(())
+    }
+
+    async fn delete_metric(&self, metric: &str) -> Result<()> {
+        let rec = WriteBatch { name: metric.to_string(), tags: Tags::new(), points: vec![] };
+        self.log(REC_DELETE_METRIC, &[rec]).await?;
+        self.apply_delete_metric(metric);
+        Ok(())
     }
 }
 
@@ -127,13 +243,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn survives_reopen() {
+    async fn survives_reopen_including_deletes() {
         let dir = tempfile::tempdir().unwrap();
         {
             let s = MemoryStore::open(dir.path()).unwrap();
             crate::conformance::run_all(&s).await;
         }
         let s = MemoryStore::open(dir.path()).unwrap();
-        assert!(s.metric_names().await.unwrap().contains(&"conf.cpu".to_string()));
+        let names = s.metric_names().await.unwrap();
+        assert!(names.contains(&"conf.cpu".to_string()));
+        assert!(!names.contains(&"conf.gone".to_string()), "metric delete replayed");
+        let got = s.scan("conf.del", 0, 100, &TagFilter::all()).await.unwrap();
+        assert_eq!(got.len(), 1, "range delete replayed: {got:?}");
     }
 }

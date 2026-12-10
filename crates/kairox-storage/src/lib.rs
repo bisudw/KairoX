@@ -4,23 +4,47 @@
 //! one implementation and Postgres can be added later without touching
 //! ingest, query or UI code (ADR 0002).
 //!
-//! | Trait         | Responsibility                                                     |
-//! |---------------|--------------------------------------------------------------------|
+//! | Trait           | Responsibility                                                   |
+//! |-----------------|------------------------------------------------------------------|
 //! | [`SeriesIndex`] | metric + tags to series, tag filter lookup, metric/tag names     |
-//! | [`PointStore`]  | write points, read a series over a time range, delete, TTL       |
-//! | [`MetaStore`]   | rollups, metadata, cluster membership fallback, retention, health|
+//! | [`PointStore`]  | write points, read a series over a time range, delete            |
+//! | [`MetaStore`]   | health and status (rollups, metadata, retention later)           |
 //!
 //! A backend is done when it passes [`conformance`] (run it from the
-//! backend's own tests).
+//! backend's own tests). [`buffered::BufferedStore`] wraps any backend with
+//! the write-ahead log so writes are acknowledged once on local disk.
 
+pub mod buffered;
 pub mod conformance;
 pub mod memory;
 
 use async_trait::async_trait;
 use kairox_core::{Point, Result, Tags, Timestamp, WriteBatch};
+use std::collections::BTreeMap;
 
-/// A tag filter: `true` if a series with these tags should be read.
-pub type TagFilter<'a> = &'a (dyn Fn(&Tags) -> bool + Send + Sync);
+/// Which series of a metric to read: for every tag key listed, the series
+/// must carry one of the listed values (AND across keys, OR within a key).
+/// An empty filter matches every series.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TagFilter {
+    pub tags: BTreeMap<String, Vec<String>>,
+}
+
+impl TagFilter {
+    pub fn all() -> Self {
+        TagFilter::default()
+    }
+
+    /// Builder helper: require `key` to be one of `values`.
+    pub fn with(mut self, key: &str, values: &[&str]) -> Self {
+        self.tags.insert(key.to_string(), values.iter().map(|v| v.to_string()).collect());
+        self
+    }
+
+    pub fn matches(&self, tags: &Tags) -> bool {
+        self.tags.iter().all(|(k, want)| tags.get(k).is_some_and(|v| want.iter().any(|w| w == v)))
+    }
+}
 
 /// Points of one series returned by a scan, sorted by timestamp.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +57,17 @@ pub struct SeriesData {
 pub trait SeriesIndex: Send + Sync {
     /// All metric names, sorted.
     async fn metric_names(&self) -> Result<Vec<String>>;
+
+    /// Every tag key ever written, sorted.
+    async fn tag_names(&self) -> Result<Vec<String>>;
+
+    /// Every tag value ever written, sorted.
+    async fn tag_values(&self) -> Result<Vec<String>>;
+
+    /// Tag sets of the series of `metric` that pass `filter` and may hold
+    /// data in `[start, end]`. Backends may answer at a coarser time
+    /// granularity than single points (KairosDB does the same).
+    async fn series(&self, metric: &str, filter: &TagFilter, start: Timestamp, end: Timestamp) -> Result<Vec<Tags>>;
 }
 
 #[async_trait]
@@ -40,23 +75,46 @@ pub trait PointStore: Send + Sync {
     /// Durably write batches. Same series + same timestamp overwrites.
     async fn write(&self, batches: Vec<WriteBatch>) -> Result<()>;
 
-    /// Every series of `metric` whose tags pass `filter`, restricted to
-    /// `[start, end]` inclusive.
-    async fn scan(
-        &self,
-        metric: &str,
-        start: Timestamp,
-        end: Timestamp,
-        filter: TagFilter<'_>,
-    ) -> Result<Vec<SeriesData>>;
+    /// Every series of `metric` whose tags pass `filter` and that has at
+    /// least one point in `[start, end]` (inclusive), with those points.
+    async fn scan(&self, metric: &str, start: Timestamp, end: Timestamp, filter: &TagFilter)
+    -> Result<Vec<SeriesData>>;
+
+    /// Delete the points of matching series in `[start, end]`.
+    async fn delete_range(&self, metric: &str, start: Timestamp, end: Timestamp, filter: &TagFilter) -> Result<()>;
+
+    /// Delete a metric with all its series and points.
+    async fn delete_metric(&self, metric: &str) -> Result<()>;
 }
 
 #[async_trait]
 pub trait MetaStore: Send + Sync {
     /// `Ok` when the backend can serve reads and writes.
     async fn health(&self) -> Result<()>;
+
+    /// Human-readable status lines for `GET /api/v1/health/status`.
+    async fn status(&self) -> Vec<String> {
+        match self.health().await {
+            Ok(()) => vec!["Datastore-Query: OK".into()],
+            Err(e) => vec![format!("Datastore-Query: FAIL ({e})")],
+        }
+    }
 }
 
 /// Everything a KairoX node needs from a backend.
 pub trait Storage: SeriesIndex + PointStore + MetaStore {}
 impl<T: SeriesIndex + PointStore + MetaStore> Storage for T {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tag_filter() {
+        let t: Tags = [("host".to_string(), "a".to_string()), ("dc".to_string(), "x".to_string())].into();
+        assert!(TagFilter::all().matches(&t));
+        assert!(TagFilter::all().with("host", &["b", "a"]).matches(&t));
+        assert!(!TagFilter::all().with("host", &["a"]).with("dc", &["y"]).matches(&t));
+        assert!(!TagFilter::all().with("rack", &["1"]).matches(&t));
+    }
+}

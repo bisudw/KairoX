@@ -9,17 +9,17 @@ level), 🚧 in progress, ⏳ planned.
 |---|---|---|
 | `POST /api/v1/datapoints` (JSON, gzip, array or single object) | 0 | ✅ |
 | `POST /api/v1/datapoints/query` with tag filters | 0 | ✅ |
-| `GET /api/v1/metricnames`, `version`, `health/check` | 0 | ✅ |
+| `GET /api/v1/metricnames` (with `?prefix=`), `tagnames`, `tagvalues`, `version`, `health/check`, `health/status` | 0–1 | ✅ |
 | Telnet `put` / `putm` parser | 0 | ✅ |
-| Telnet TCP listener | 1 | ⏳ |
-| `POST /api/v1/datapoints/query/tags` | 1 | ⏳ |
-| Delete datapoints and metrics | 1 | ⏳ |
+| Telnet TCP listener (`put`, `putm`, `version`, batching, backpressure) | 1 | ✅ |
+| `POST /api/v1/datapoints/query/tags` | 1 | ✅ |
+| Delete datapoints (`POST /api/v1/datapoints/delete`) and metrics (`DELETE /api/v1/metric/{name}`) | 1 | ✅ |
 | Group by tag | 0 | ✅ |
 | Group by time, value, bin | 2 | ⏳ |
 | Aggregators `sum avg min max count` | 0 | ✅ (bucketing to verify) |
-| Remaining 10 phase-1 aggregators | 1 | ⏳ |
+| Remaining 10 phase-1 aggregators: `dev diff div first last least_squares percentile rate sampler scale` | 1 | ✅ (to verify with golden tests) |
 | Remaining 8 aggregators (all 23) | 2 | ⏳ |
-| Exact KairosDB bucketing rules, calendar months and years, `time_zone` | 1 | ⏳ |
+| Exact KairosDB bucketing rules, calendar months and years, `time_zone` | 1 | 🚧 (calendar units and `time_zone` done; golden verification pending) |
 | Rollups (API and UI) | 2 | ⏳ |
 | Metadata, features and admin APIs | 2 | ⏳ |
 | Query cache, kill query | 2 | ⏳ |
@@ -32,9 +32,10 @@ level), 🚧 in progress, ⏳ planned.
 | Feature | Phase | Status |
 |---|---|---|
 | Storage traits (`SeriesIndex`, `PointStore`, `MetaStore`) and conformance suite | 0 | ✅ |
-| In-memory backend with WAL (dev/demo) | 0 | ✅ |
-| Cassandra 5.0.7+ backend, compressed blocks, real tag index | 1 | ⏳ |
-| Binary WAL: CRC, group commit, circuit breaker, replay, backpressure | 1 | ⏳ |
+| In-memory backend persisted with the binary WAL (dev/demo) | 0 | ✅ |
+| Cassandra 5.0.7+ backend with tag index (roaring bitmaps), passes conformance | 1 | ✅ |
+| Compressed point blocks (Gorilla) | 1 | ⏳ |
+| Binary WAL: CRC, group commit, circuit breaker, replay, backpressure | 1 | ✅ |
 | Separate `dc_write` / `dc_read` datacenters | 3 | ⏳ |
 | Postgres backend | 4 | ⏳ |
 
@@ -43,19 +44,20 @@ level), 🚧 in progress, ⏳ planned.
 | Feature | Phase | Status |
 |---|---|---|
 | App shell (React, Vite, Tabler, light/dark) | 0 | 🚧 |
-| Query explorer replacing KairosDB `index.html` | 1 | ⏳ |
+| Query explorer replacing KairosDB `index.html` | 1 | ✅ (tag filters, group by, aggregator chain, uPlot charts, shareable URL) |
 | Rollups pages | 2 | ⏳ |
-| Settings, security and connectors pages | 2 | ⏳ |
+| Security page: API keys, admin password | 1 | ✅ |
+| Settings and connectors pages | 2 | ⏳ |
 | Cluster page (nodes, shards, buffers) | 3 | ⏳ |
 
 ## Security
 
 | Feature | Phase | Status |
 |---|---|---|
-| Access modes: passwordless, mixed, authenticated | 1 | 🚧 (config only) |
-| Mandatory admin password (Argon2id), setup token on first start | 1 | ⏳ |
-| API keys (Bearer on REST, `auth` line on telnet) | 1 | ⏳ |
-| HTTPS and Cassandra TLS | 1 | ⏳ |
+| Access modes: passwordless, mixed, authenticated | 1 | ✅ (mixed acts as passwordless until ACLs, phase 2) |
+| Mandatory admin password (Argon2id), setup token on first start | 1 | ✅ |
+| API keys (Bearer or Basic on REST, `auth` line on telnet) | 1 | ✅ |
+| HTTPS (reload on SIGHUP), telnet TLS, Cassandra TLS with optional client certificate | 1 | ✅ |
 | Users, groups, per-metric ACL (exact, prefix, glob) | 2 | 🚧 (pattern matcher) |
 | Audit log | 2 | ⏳ |
 | Node-to-node mTLS, client-certificate login | 3–4 | ⏳ |

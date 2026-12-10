@@ -1,7 +1,7 @@
 //! REST API tests, ported from the kairos-rs prototype.
 
 use kairox_api::router;
-use kairox_integration_tests::{get, post_json};
+use kairox_integration_tests::{delete, get, post_json};
 use kairox_storage::memory::MemoryStore;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -89,7 +89,7 @@ async fn data_survives_restart() {
         &app,
         "/api/v1/datapoints/query",
         json!({
-            "start_absolute": 0, "metrics": [{"name": "cpu", "aggregators": [{"name": "sum"}]}]
+            "start_absolute": 0, "metrics": [{"name": "cpu", "aggregators": [{"name": "sum", "sampling": {"value": 1, "unit": "hours"}}]}]
         }),
     )
     .await;
@@ -103,4 +103,110 @@ async fn metricnames_version_health() {
     assert_eq!(get(&app, "/api/v1/metricnames").await.1, json!({"results": ["cpu"]}));
     assert!(get(&app, "/api/v1/version").await.1["version"].as_str().unwrap().starts_with("KairoX "));
     assert_eq!(get(&app, "/api/v1/health/check").await.0, 204);
+}
+
+#[tokio::test]
+async fn names_and_prefix() {
+    let app = app();
+    post_json(&app, "/api/v1/datapoints", seed()).await;
+    post_json(
+        &app,
+        "/api/v1/datapoints",
+        json!({"name": "disk.used", "tags": {"host": "a"}, "timestamp": 1, "value": 1}),
+    )
+    .await;
+    assert_eq!(get(&app, "/api/v1/metricnames?prefix=di").await.1, json!({"results": ["disk.used"]}));
+    assert_eq!(get(&app, "/api/v1/tagnames").await.1, json!({"results": ["dc", "host"]}));
+    assert_eq!(get(&app, "/api/v1/tagvalues").await.1, json!({"results": ["a", "b", "c", "x", "y"]}));
+    let (s, st) = get(&app, "/api/v1/health/status").await;
+    assert_eq!(s, 200);
+    assert!(st[0].as_str().unwrap().contains("OK"));
+}
+
+#[tokio::test]
+async fn query_tags_endpoint() {
+    let app = app();
+    post_json(&app, "/api/v1/datapoints", seed()).await;
+    let (s, r) = post_json(
+        &app,
+        "/api/v1/datapoints/query/tags",
+        json!({"start_absolute": 0, "end_absolute": 100000, "metrics": [{"name": "cpu", "tags": {"dc": "x"}}]}),
+    )
+    .await;
+    assert_eq!(s, 200, "{r}");
+    assert_eq!(
+        r,
+        json!({"queries": [{"results": [{"name": "cpu", "tags": {"dc": ["x"], "host": ["a", "b"]}, "values": []}]}]})
+    );
+}
+
+#[tokio::test]
+async fn delete_points_and_metric() {
+    let app = app();
+    post_json(&app, "/api/v1/datapoints", seed()).await;
+    let (s, _) = post_json(
+        &app,
+        "/api/v1/datapoints/delete",
+        json!({"start_absolute": 0, "end_absolute": 1500, "metrics": [{"name": "cpu", "tags": {"host": ["a", "b"]}}]}),
+    )
+    .await;
+    assert_eq!(s, 204);
+    let (_, r) = post_json(
+        &app,
+        "/api/v1/datapoints/query",
+        json!({"start_absolute": 0, "end_absolute": 100000, "metrics": [{"name": "cpu"}]}),
+    )
+    .await;
+    assert_eq!(r["queries"][0]["results"][0]["values"], json!([[1500, 100], [2000, 2], [2000, 4.5], [61000, 10]]));
+
+    assert_eq!(delete(&app, "/api/v1/metric/cpu").await, 204);
+    assert_eq!(get(&app, "/api/v1/metricnames").await.1, json!({"results": []}));
+    let (_, r) =
+        post_json(&app, "/api/v1/datapoints/query", json!({"start_absolute": 0, "metrics": [{"name": "cpu"}]})).await;
+    assert_eq!(r["queries"][0]["results"][0]["values"], json!([]));
+}
+
+#[tokio::test]
+async fn aggregator_chain_and_new_aggregators() {
+    let app = app();
+    post_json(&app, "/api/v1/datapoints", seed()).await;
+    let q = |aggs: Value| json!({"start_absolute": 0, "end_absolute": 100000, "metrics": [{"name": "cpu", "tags": {"host": "a"}, "aggregators": aggs}]});
+    let (_, r) =
+        post_json(&app, "/api/v1/datapoints/query", q(json!([{"name": "diff"}, {"name": "scale", "factor": 10}])))
+            .await;
+    assert_eq!(r["queries"][0]["results"][0]["values"], json!([[2000, 10.0], [61000, 80.0]]));
+    let (_, r) = post_json(&app, "/api/v1/datapoints/query", q(json!([{"name": "rate", "unit": "seconds"}]))).await;
+    assert_eq!(r["queries"][0]["results"][0]["values"], json!([[2000, 1.0], [61000, 8.0 / 59.0]]));
+    let (_, r) = post_json(
+        &app,
+        "/api/v1/datapoints/query",
+        q(json!([{"name": "percentile", "percentile": 0.5, "sampling": {"value": 1, "unit": "hours"}, "align_sampling": true, "align_start_time": true}])),
+    )
+    .await;
+    assert_eq!(r["queries"][0]["results"][0]["values"], json!([[0, 2.0]]));
+    let (s, r) = post_json(&app, "/api/v1/datapoints/query", q(json!([{"name": "div", "divisor": 0}]))).await;
+    assert_eq!(s, 400);
+    assert!(r["errors"][0].as_str().unwrap().contains("divisor"), "{r}");
+}
+
+#[tokio::test]
+async fn calendar_month_buckets_with_time_zone() {
+    let app = app();
+    // 2024-01-31T23:30:00Z is already February 1st in Kolkata (UTC+5:30).
+    post_json(
+        &app,
+        "/api/v1/datapoints",
+        json!({"name": "m", "tags": {"k": "v"}, "datapoints": [[1706743800000i64, 1], [1706659200000i64, 2]]}),
+    )
+    .await;
+    let (s, r) = post_json(
+        &app,
+        "/api/v1/datapoints/query",
+        json!({"start_absolute": 1704067200000i64, "end_absolute": 1709251200000i64, "time_zone": "Asia/Kolkata",
+               "metrics": [{"name": "m", "aggregators": [{"name": "count", "sampling": {"value": 1, "unit": "months"}, "align_sampling": true, "align_start_time": true}]}]}),
+    )
+    .await;
+    assert_eq!(s, 200, "{r}");
+    // Buckets start at local midnight on the 1st: 2024-01-01 and 2024-02-01 in +05:30.
+    assert_eq!(r["queries"][0]["results"][0]["values"], json!([[1704047400000i64, 1], [1706725800000i64, 1]]));
 }

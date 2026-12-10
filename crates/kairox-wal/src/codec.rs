@@ -1,0 +1,150 @@
+//! Compact binary encoding of [`WriteBatch`]es for WAL records.
+//!
+//! ```text
+//! u8 version (1) | u32 batch count
+//! per batch: str name | u16 tag count | (str key, str value)* | u32 point count
+//! per point: i64 timestamp | u8 kind (0 long, 1 double) | 8 bytes value
+//! str = u32 length + UTF-8 bytes; all integers little endian
+//! ```
+
+use kairox_core::{Value, WriteBatch};
+use std::io;
+
+const VERSION: u8 = 1;
+
+pub fn encode(batches: &[WriteBatch]) -> Vec<u8> {
+    let size: usize = batches
+        .iter()
+        .map(|b| {
+            16 + b.name.len() + b.tags.iter().map(|(k, v)| 8 + k.len() + v.len()).sum::<usize>() + b.points.len() * 17
+        })
+        .sum();
+    let mut out = Vec::with_capacity(5 + size);
+    out.push(VERSION);
+    out.extend_from_slice(&(batches.len() as u32).to_le_bytes());
+    for b in batches {
+        put_str(&mut out, &b.name);
+        out.extend_from_slice(&(b.tags.len() as u16).to_le_bytes());
+        for (k, v) in &b.tags {
+            put_str(&mut out, k);
+            put_str(&mut out, v);
+        }
+        out.extend_from_slice(&(b.points.len() as u32).to_le_bytes());
+        for (ts, v) in &b.points {
+            out.extend_from_slice(&ts.to_le_bytes());
+            match v {
+                Value::Long(l) => {
+                    out.push(0);
+                    out.extend_from_slice(&l.to_le_bytes());
+                }
+                Value::Double(d) => {
+                    out.push(1);
+                    out.extend_from_slice(&d.to_le_bytes());
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn decode(buf: &[u8]) -> io::Result<Vec<WriteBatch>> {
+    let mut r = Reader { buf, pos: 0 };
+    if r.u8()? != VERSION {
+        return Err(bad("unknown wal record version"));
+    }
+    let n = r.u32()? as usize;
+    let mut out = Vec::with_capacity(n.min(1 << 16));
+    for _ in 0..n {
+        let name = r.str()?;
+        let nt = r.u16()? as usize;
+        let mut tags = kairox_core::Tags::new();
+        for _ in 0..nt {
+            let k = r.str()?;
+            let v = r.str()?;
+            tags.insert(k, v);
+        }
+        let np = r.u32()? as usize;
+        if np.saturating_mul(17) > buf.len() - r.pos {
+            return Err(bad("point count exceeds record"));
+        }
+        let mut points = Vec::with_capacity(np);
+        for _ in 0..np {
+            let ts = r.i64()?;
+            let v = match r.u8()? {
+                0 => Value::Long(r.i64()?),
+                1 => Value::Double(f64::from_le_bytes(r.take(8)?.try_into().expect("8 bytes"))),
+                _ => return Err(bad("unknown value kind")),
+            };
+            points.push((ts, v));
+        }
+        out.push(WriteBatch { name, tags, points });
+    }
+    Ok(out)
+}
+
+fn put_str(out: &mut Vec<u8>, s: &str) {
+    out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn bad(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
+}
+
+struct Reader<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
+        let end = self.pos.checked_add(n).filter(|&e| e <= self.buf.len()).ok_or_else(|| bad("truncated record"))?;
+        let s = &self.buf[self.pos..end];
+        self.pos = end;
+        Ok(s)
+    }
+    fn u8(&mut self) -> io::Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> io::Result<u16> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().expect("2 bytes")))
+    }
+    fn u32(&mut self) -> io::Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("4 bytes")))
+    }
+    fn i64(&mut self) -> io::Result<i64> {
+        Ok(i64::from_le_bytes(self.take(8)?.try_into().expect("8 bytes")))
+    }
+    fn str(&mut self) -> io::Result<String> {
+        let n = self.u32()? as usize;
+        String::from_utf8(self.take(n)?.to_vec()).map_err(|_| bad("invalid utf-8"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip() {
+        let b = vec![
+            WriteBatch {
+                name: "cpu.load".into(),
+                tags: [("host".to_string(), "a".to_string()), ("dc".to_string(), "x".to_string())].into(),
+                points: vec![(1, Value::Long(-5)), (2, Value::Double(2.5)), (3, Value::Double(f64::MAX))],
+            },
+            WriteBatch { name: "m".into(), tags: [("k".to_string(), "v".to_string())].into(), points: vec![] },
+        ];
+        assert_eq!(decode(&encode(&b)).unwrap(), b);
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert!(decode(&[]).is_err());
+        assert!(decode(&[1, 1, 0, 0, 0, 200]).is_err());
+        let mut e =
+            encode(&[WriteBatch { name: "m".into(), tags: Default::default(), points: vec![(1, Value::Long(1))] }]);
+        e.truncate(e.len() - 3);
+        assert!(decode(&e).is_err());
+    }
+}

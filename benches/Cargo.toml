@@ -15,12 +15,40 @@ name = "ingest"
 path = "ingest.rs"
 harness = false
 
+[[bench]]
+name = "query"
+path = "query.rs"
+harness = false
+
+[[bench]]
+name = "throughput"
+path = "throughput.rs"
+harness = false
+
+[[bench]]
+name = "auth"
+path = "auth.rs"
+harness = false
+
 [dependencies]
 serde_json.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
+chrono-tz.workspace = true
+criterion = { version = "0.7", features = ["async_tokio"] }
+kairox-api.workspace = true
+kairox-auth.workspace = true
+kairox-core.workspace = true
 kairox-ingest.workspace = true
-criterion = "0.7"
+kairox-query.workspace = true
+kairox-storage.workspace = true
+kairox-storage-cassandra.workspace = true
+kairox-wal.workspace = true
+scylla.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tower.workspace = true
 
 [lints]
 workspace = true

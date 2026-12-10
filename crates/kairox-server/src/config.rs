@@ -7,17 +7,21 @@
 use kairox_auth::AccessMode;
 use kairox_cluster::NodeRole;
 use kairox_storage_cassandra::CassandraConfig;
+use kairox_wal::SyncMode;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/kairox/kairox.toml";
+pub const DEFAULT_UI_DIR: &str = "/usr/share/kairox/ui";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub node: NodeConfig,
     pub http: HttpConfig,
+    pub telnet: TelnetConfig,
     pub storage: StorageConfig,
+    pub wal: WalSettings,
     pub security: SecurityConfig,
 }
 
@@ -33,14 +37,68 @@ pub struct NodeConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct HttpConfig {
     pub listen: String,
+    /// HTTPS when set.
+    pub tls: Option<TlsFiles>,
+    /// Built web UI. Default `/usr/share/kairox/ui` when it exists.
+    pub ui_dir: Option<PathBuf>,
+}
+
+/// PEM certificate chain and private key. Reloaded on SIGHUP.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsFiles {
+    pub cert_file: PathBuf,
+    pub key_file: PathBuf,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TelnetConfig {
+    pub enabled: bool,
+    pub listen: String,
+    /// Accept only TLS on the telnet port when set.
+    pub tls: Option<TlsFiles>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct StorageConfig {
     pub backend: Backend,
-    #[allow(dead_code)] // read once the Cassandra backend lands (phase 1)
     pub cassandra: Option<CassandraConfig>,
+}
+
+/// Write-ahead log in front of the Cassandra backend.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WalSettings {
+    /// Default `<data_dir>/wal`. Must be a local disk.
+    pub dir: Option<PathBuf>,
+    /// Disk budget; writes get 503 when it is used up. Default 10 GiB.
+    pub max_bytes: u64,
+    /// Segment size. Default 64 MiB.
+    pub segment_bytes: u64,
+    /// `fsync` (default) or `os`.
+    pub sync: SyncMode,
+    /// Cap on points/s replayed into Cassandra (0 = no cap).
+    pub replay_points_per_sec: u64,
+}
+
+impl Default for WalSettings {
+    fn default() -> Self {
+        WalSettings {
+            dir: None,
+            max_bytes: 10 << 30,
+            segment_bytes: 64 << 20,
+            sync: SyncMode::Fsync,
+            replay_points_per_sec: 0,
+        }
+    }
+}
+
+impl Default for TelnetConfig {
+    fn default() -> Self {
+        TelnetConfig { enabled: true, listen: "0.0.0.0:4242".into(), tls: None }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -49,7 +107,7 @@ pub enum Backend {
     /// In-memory with a local WAL. Development and demos only.
     #[default]
     Memory,
-    /// Cassandra 5.0.7+ (phase 1).
+    /// Cassandra 5.0.7+, with the write-ahead log in front.
     Cassandra,
 }
 
@@ -67,7 +125,7 @@ impl Default for NodeConfig {
 
 impl Default for HttpConfig {
     fn default() -> Self {
-        HttpConfig { listen: "0.0.0.0:8080".into() }
+        HttpConfig { listen: "0.0.0.0:8080".into(), tls: None, ui_dir: None }
     }
 }
 
@@ -86,11 +144,34 @@ impl Config {
             }
             None => Config::default(),
         };
+        if let Ok(v) = std::env::var("KAIROX_TELNET_LISTEN") {
+            cfg.telnet.listen = v;
+        }
+        if let Ok(v) = std::env::var("KAIROX_CASSANDRA") {
+            let cps: Vec<String> = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            match cfg.storage.cassandra.as_mut() {
+                Some(c) => c.contact_points = cps,
+                None => cfg.storage.cassandra = Some(CassandraConfig::new(cps)),
+            }
+            cfg.storage.backend = Backend::Cassandra;
+        }
         if let Ok(v) = std::env::var("KAIROX_LISTEN") {
             cfg.http.listen = v;
         }
         if let Some(v) = std::env::var_os("KAIROX_DATA_DIR") {
             cfg.node.data_dir = PathBuf::from(v);
+        }
+        if let Some(v) = std::env::var_os("KAIROX_UI_DIR") {
+            cfg.http.ui_dir = Some(PathBuf::from(v));
+        }
+        if let Ok(v) = std::env::var("KAIROX_ACCESS_MODE") {
+            cfg.security.access_mode = toml::Value::String(v.clone())
+                .try_into()
+                .map_err(|_| format!("KAIROX_ACCESS_MODE: unknown mode '{v}'"))?;
+        }
+        if cfg.http.ui_dir.is_none() {
+            let default = PathBuf::from(DEFAULT_UI_DIR);
+            cfg.http.ui_dir = Some(default).filter(|d| d.join("index.html").exists());
         }
         Ok((cfg, path))
     }
@@ -105,5 +186,51 @@ mod tests {
         let text = include_str!("../../../deploy/config/kairox.toml");
         let cfg: Config = toml::from_str(text).expect("deploy/config/kairox.toml must parse");
         assert_eq!(cfg.node.data_dir, PathBuf::from("/var/lib/kairox"));
+        assert!(cfg.telnet.enabled);
+        assert_eq!(cfg.wal.max_bytes, 10 << 30);
+    }
+
+    #[test]
+    fn cassandra_section_parses() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [storage]
+            backend = "cassandra"
+            [storage.cassandra]
+            contact_points = ["c1:9042"]
+            replication = { dc_write = 3 }
+            [wal]
+            max_bytes = 1000
+            sync = "os"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.storage.backend, Backend::Cassandra);
+        let c = cfg.storage.cassandra.unwrap();
+        assert_eq!(c.replication.get("dc_write"), Some(&3));
+        assert_eq!(cfg.wal.sync, SyncMode::Os);
+    }
+
+    #[test]
+    fn tls_sections_parse() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [http]
+            listen = "0.0.0.0:8443"
+            tls = { cert_file = "/etc/kairox/tls/server.pem", key_file = "/etc/kairox/tls/server.key" }
+            [telnet.tls]
+            cert_file = "a.pem"
+            key_file = "a.key"
+            [security]
+            access_mode = "authenticated"
+            [storage.cassandra]
+            contact_points = ["c1:9042"]
+            tls = { ca_file = "/etc/kairox/tls/ca.pem", verify_hostname = false }
+            "#,
+        )
+        .unwrap();
+        assert!(cfg.http.tls.is_some() && cfg.telnet.tls.is_some());
+        assert_eq!(cfg.security.access_mode, AccessMode::Authenticated);
+        assert!(!cfg.storage.cassandra.unwrap().tls.unwrap().verify_hostname);
     }
 }

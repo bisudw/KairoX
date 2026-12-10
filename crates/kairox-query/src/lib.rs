@@ -1,10 +1,13 @@
-//! `POST /api/v1/datapoints/query`: request parsing, execution and the
-//! sum / avg / min / max / count range aggregators (from the kairos-rs
-//! prototype). Phase 1 adds the remaining phase-1 aggregators with
-//! KairosDB's exact bucketing rules; see docs/features.md.
+//! KairosDB query JSON: `POST /api/v1/datapoints/query`, `.../query/tags`
+//! and `.../delete`. Validation, tag filters, group by tag, the aggregator
+//! chain ([`agg`]), limit and order.
 
-use kairox_core::{RelTime, Tags, Value};
-use kairox_storage::Storage;
+pub mod agg;
+pub mod time;
+
+use agg::{Aggregator, AggregatorSpec};
+use kairox_core::{RelTime, Value};
+use kairox_storage::{Storage, TagFilter};
 use serde::Deserialize;
 use serde_json::{Map, Value as J, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,8 +17,14 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum QueryError {
     /// The request is invalid; maps to HTTP 400 with these messages.
     Invalid(Vec<String>),
-    /// The backend failed; maps to HTTP 500.
-    Storage(String),
+    /// The backend failed; maps to HTTP 500 (or 503 when unavailable).
+    Storage(kairox_core::Error),
+}
+
+impl From<kairox_core::Error> for QueryError {
+    fn from(e: kairox_core::Error) -> Self {
+        QueryError::Storage(e)
+    }
 }
 
 #[derive(Deserialize)]
@@ -26,10 +35,9 @@ pub struct QueryRequest {
     pub end_relative: Option<RelTime>,
     #[serde(default)]
     pub metrics: Vec<MetricQuery>,
-    // Accepted for compatibility, not used.
+    /// Accepted for compatibility; the query cache arrives in phase 2.
     #[allow(dead_code)]
     pub cache_time: Option<i64>,
-    #[allow(dead_code)]
     pub time_zone: Option<String>,
 }
 
@@ -53,15 +61,6 @@ pub enum TagValues {
     Many(Vec<String>),
 }
 
-impl TagValues {
-    fn contains(&self, v: &str) -> bool {
-        match self {
-            TagValues::One(s) => s == v,
-            TagValues::Many(l) => l.iter().any(|s| s == v),
-        }
-    }
-}
-
 #[derive(Deserialize)]
 pub struct GroupBy {
     pub name: String,
@@ -69,30 +68,41 @@ pub struct GroupBy {
     pub tags: Vec<String>,
 }
 
-#[derive(Deserialize)]
-pub struct AggregatorSpec {
-    pub name: String,
-    pub sampling: Option<RelTime>,
-    #[serde(default)]
-    pub align_sampling: bool,
-    #[serde(default)]
-    pub align_start_time: bool,
-    #[serde(default)]
-    pub align_end_time: bool,
+/// A validated query.
+struct Plan<'a> {
+    start: i64,
+    end: i64,
+    metrics: Vec<(&'a MetricQuery, TagFilter, Vec<Aggregator>)>,
 }
 
-/// Run a query. `now` is the current time in ms (passed in for testability).
-pub async fn execute<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: i64) -> Result<J, QueryError> {
+fn filter_of(m: &MetricQuery) -> TagFilter {
+    TagFilter {
+        tags: m
+            .tags
+            .iter()
+            .map(|(k, v)| {
+                let vals = match v {
+                    TagValues::One(s) => vec![s.clone()],
+                    TagValues::Many(l) => l.clone(),
+                };
+                (k.clone(), vals)
+            })
+            .collect(),
+    }
+}
+
+fn plan(req: &QueryRequest, now: i64, check_aggregators: bool) -> Result<Plan<'_>, QueryError> {
+    let tz = time::parse_tz(req.time_zone.as_deref()).map_err(|e| QueryError::Invalid(vec![format!("query.{e}")]))?;
     let start = match (req.start_absolute, req.start_relative) {
         (Some(s), _) => s,
-        (None, Some(r)) => now - r.millis(),
+        (None, Some(r)) => time::relative(now, r, tz),
         (None, None) => {
             return Err(QueryError::Invalid(vec!["query.start_time relative or absolute time must be set".into()]));
         }
     };
     let end = match (req.end_absolute, req.end_relative) {
         (Some(e), _) => e,
-        (None, Some(r)) => now - r.millis(),
+        (None, Some(r)) => time::relative(now, r, tz),
         (None, None) => now,
     };
     if end < start {
@@ -103,58 +113,110 @@ pub async fn execute<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: i64
     }
 
     let mut errors = Vec::new();
+    let mut metrics = Vec::new();
     for (i, m) in req.metrics.iter().enumerate() {
         if m.name.is_empty() {
             errors.push(format!("query.metric[{i}].name may not be empty."));
         }
-        for (j, a) in m.aggregators.iter().enumerate() {
-            if Agg::parse(&a.name).is_none() {
-                errors.push(format!("query.metric[{i}].aggregators[{j}] invalid aggregator name '{}'", a.name));
+        let mut aggs = Vec::new();
+        if check_aggregators {
+            for (j, a) in m.aggregators.iter().enumerate() {
+                match Aggregator::parse(a, tz) {
+                    Ok(a) => aggs.push(a),
+                    Err(e) => errors.push(format!("query.metric[{i}].aggregators[{j}] {e}")),
+                }
+            }
+            for (j, g) in m.group_by.iter().enumerate() {
+                if g.name != "tag" {
+                    errors.push(format!("query.metric[{i}].group_by[{j}] unsupported group_by '{}'", g.name));
+                }
+            }
+            if let Some(o) = m.order.as_deref().filter(|o| *o != "asc" && *o != "desc") {
+                errors.push(format!("query.metric[{i}].order must be 'asc' or 'desc', not '{o}'"));
             }
         }
-        for (j, g) in m.group_by.iter().enumerate() {
-            if g.name != "tag" {
-                errors.push(format!("query.metric[{i}].group_by[{j}] unsupported group_by '{}'", g.name));
-            }
-        }
+        metrics.push((m, filter_of(m), aggs));
     }
     if !errors.is_empty() {
         return Err(QueryError::Invalid(errors));
     }
+    Ok(Plan { start, end, metrics })
+}
 
+/// Run a query. `now` is the current time in ms (passed in for testability).
+pub async fn execute<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: i64) -> Result<J, QueryError> {
+    let p = plan(&req, now, true)?;
     let mut queries = Vec::new();
-    for m in &req.metrics {
-        queries.push(run_metric(store, m, start, end).await?);
+    for (m, filter, aggs) in &p.metrics {
+        queries.push(run_metric(store, m, filter, aggs, p.start, p.end).await?);
     }
     Ok(json!({ "queries": queries }))
+}
+
+/// `POST /api/v1/datapoints/query/tags`: the tags of matching series, one
+/// result per metric, without values.
+pub async fn query_tags<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: i64) -> Result<J, QueryError> {
+    let p = plan(&req, now, false)?;
+    let mut queries = Vec::new();
+    for (m, filter, _) in &p.metrics {
+        let mut tags: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for t in store.series(&m.name, filter, p.start, p.end).await? {
+            for (k, v) in t {
+                tags.entry(k).or_default().insert(v);
+            }
+        }
+        let tags: Map<String, J> = tags.into_iter().map(|(k, v)| (k, json!(v))).collect();
+        queries.push(json!({"results": [{"name": m.name, "tags": tags, "values": []}]}));
+    }
+    Ok(json!({ "queries": queries }))
+}
+
+/// `POST /api/v1/datapoints/delete`: delete the points the query matches.
+/// Aggregators, group_by and limit are ignored, as in KairosDB.
+pub async fn delete<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: i64) -> Result<(), QueryError> {
+    let p = plan(&req, now, false)?;
+    for (m, filter, _) in &p.metrics {
+        store.delete_range(&m.name, p.start, p.end, filter).await?;
+    }
+    Ok(())
 }
 
 struct Group {
     key: BTreeMap<String, String>,
     tags: BTreeMap<String, BTreeSet<String>>,
-    points: Vec<(i64, Value)>,
+    /// (timestamp, series rank, value). Points with equal timestamps keep
+    /// series (tag) order; KairosDB leaves that order undefined (heap merge).
+    points: Vec<(i64, usize, Value)>,
+    series: usize,
 }
 
-async fn run_metric<S: Storage + ?Sized>(store: &S, m: &MetricQuery, start: i64, end: i64) -> Result<J, QueryError> {
+async fn run_metric<S: Storage + ?Sized>(
+    store: &S,
+    m: &MetricQuery,
+    filter: &TagFilter,
+    aggs: &[Aggregator],
+    start: i64,
+    end: i64,
+) -> Result<J, QueryError> {
     let group_tags: Vec<String> = m.group_by.iter().flat_map(|g| g.tags.iter().cloned()).collect();
-    let filter = |t: &Tags| -> bool { m.tags.iter().all(|(k, want)| t.get(k).is_some_and(|v| want.contains(v))) };
 
     let mut groups: BTreeMap<Vec<Option<String>>, Group> = BTreeMap::new();
     let mut sample_size = 0usize;
-    let series = store.scan(&m.name, start, end, &filter).await.map_err(|e| QueryError::Storage(e.to_string()))?;
-    for sd in series {
+    for sd in store.scan(&m.name, start, end, filter).await? {
         let tags = &sd.tags;
         let key: Vec<Option<String>> = group_tags.iter().map(|g| tags.get(g).cloned()).collect();
         let g = groups.entry(key).or_insert_with(|| Group {
             key: group_tags.iter().filter_map(|k| tags.get(k).map(|v| (k.clone(), v.clone()))).collect(),
             tags: BTreeMap::new(),
             points: Vec::new(),
+            series: 0,
         });
         for (k, v) in tags {
             g.tags.entry(k.clone()).or_default().insert(v.clone());
         }
-        sample_size += sd.points.len();
-        g.points.extend(sd.points);
+        let rank = g.series;
+        g.series += 1;
+        g.points.extend(sd.points.into_iter().map(|(t, v)| (t, rank, v)));
     }
 
     let desc = m.order.as_deref() == Some("desc");
@@ -163,25 +225,25 @@ async fn run_metric<S: Storage + ?Sized>(store: &S, m: &MetricQuery, start: i64,
         // KairosDB returns one empty result for an unknown or empty metric.
         results.push(json!({
             "name": m.name,
-            "group_by": [{"name": "type", "type": "number"}],
             "tags": {},
             "values": [],
         }));
     }
     for (_, mut g) in groups {
-        // Stable sort keeps series order for equal timestamps.
-        g.points.sort_by_key(|p| p.0);
+        g.points.sort_unstable_by_key(|p| (p.0, p.1));
+        let mut values: Vec<(i64, Value)> = g.points.into_iter().map(|p| (p.0, p.2)).collect();
         if let Some(limit) = m.limit {
             if desc {
-                let n = g.points.len();
-                g.points.drain(..n.saturating_sub(limit));
+                let n = values.len();
+                values.drain(..n.saturating_sub(limit));
             } else {
-                g.points.truncate(limit);
+                values.truncate(limit);
             }
         }
-        let mut values: Vec<(i64, Value)> = g.points;
-        for spec in &m.aggregators {
-            values = aggregate(&values, spec, start, end);
+        // KairosDB counts the points read after the limit.
+        sample_size += values.len();
+        for a in aggs {
+            values = a.apply(&values, start);
         }
         if desc {
             values.reverse();
@@ -202,73 +264,4 @@ async fn run_metric<S: Storage + ?Sized>(store: &S, m: &MetricQuery, start: i64,
         }));
     }
     Ok(json!({ "sample_size": sample_size, "results": results }))
-}
-
-#[derive(Clone, Copy)]
-enum Agg {
-    Sum,
-    Avg,
-    Min,
-    Max,
-    Count,
-}
-
-impl Agg {
-    fn parse(s: &str) -> Option<Agg> {
-        Some(match s {
-            "sum" => Agg::Sum,
-            "avg" => Agg::Avg,
-            "min" => Agg::Min,
-            "max" => Agg::Max,
-            "count" => Agg::Count,
-            _ => return None,
-        })
-    }
-}
-
-/// Range aggregation. Input must be sorted by timestamp.
-///
-/// Buckets are `sampling` wide. They start at the query start time, or at a
-/// multiple of the sampling width when `align_sampling` is set. The output
-/// timestamp is the bucket start (`align_start_time`), the bucket end
-/// (`align_end_time`) or, by default, the first point's timestamp in the bucket.
-/// GUESS: with no `sampling`, one bucket spans the whole query range.
-fn aggregate(points: &[(i64, Value)], spec: &AggregatorSpec, start: i64, end: i64) -> Vec<(i64, Value)> {
-    let agg = Agg::parse(&spec.name).expect("validated");
-    let width = spec.sampling.map(|s| s.millis()).filter(|w| *w > 0).unwrap_or((end - start).saturating_add(1).max(1));
-    let origin = if spec.align_sampling { start - start.rem_euclid(width) } else { start };
-
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < points.len() {
-        let bucket = (points[i].0 - origin).div_euclid(width);
-        let b_start = origin + bucket * width;
-        let b_end = b_start + width;
-        let first_ts = points[i].0;
-        let (mut sum, mut min, mut max, mut n) = (0.0f64, f64::INFINITY, f64::NEG_INFINITY, 0u64);
-        while i < points.len() && points[i].0 < b_end {
-            let v = points[i].1.as_f64();
-            sum += v;
-            min = min.min(v);
-            max = max.max(v);
-            n += 1;
-            i += 1;
-        }
-        let ts = if spec.align_start_time {
-            b_start
-        } else if spec.align_end_time {
-            b_end
-        } else {
-            first_ts
-        };
-        let v = match agg {
-            Agg::Sum => Value::Double(sum),
-            Agg::Avg => Value::Double(sum / n as f64),
-            Agg::Min => Value::Double(min),
-            Agg::Max => Value::Double(max),
-            Agg::Count => Value::Long(n as i64),
-        };
-        out.push((ts, v));
-    }
-    out
 }

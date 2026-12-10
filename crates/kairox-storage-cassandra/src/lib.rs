@@ -1,22 +1,79 @@
-//! Cassandra backend (phase 1, not implemented yet).
+//! Cassandra backend for the KairoX storage traits.
 //!
-//! Target: Apache Cassandra 5.0.7 or later (5.0.7 fixes CVE-2026-27314).
-//! Proposed schema (docs/architecture.md, "Cassandra schema"):
+//! Target: Apache Cassandra 5.0.7 or later (5.0.7 fixes CVE-2026-27314),
+//! through the `scylla` driver (CQL protocol v4+).
 //!
-//! | Table          | Primary key                                    | Holds                                   |
-//! |----------------|------------------------------------------------|-----------------------------------------|
-//! | `series`       | `((metric, shard), series_id)`                 | tag map of each series, shard 0..63     |
-//! | `tag_index`    | `((metric, tag_key, tag_value, day), series_id)` | series carrying a tag pair on a day   |
-//! | `points`       | `((series_id, day), block_start)`              | Gorilla-compressed block + count/min/max/sum |
-//! | `metric_names` | `((bucket), name)`                             | metric name list for the UI             |
+//! # Schema
 //!
-//! Writes go to datacenter `dc_write` at `LOCAL_QUORUM`; reads come from
-//! `dc_read`. Security data lives in its own keyspace, `kairos_security`.
+//! | Table          | Primary key                                   | Holds                                      |
+//! |----------------|-----------------------------------------------|--------------------------------------------|
+//! | `series`       | `((metric, shard), series_id)`                | tag map of each series; shard 0..63        |
+//! | `tag_index`    | `((metric, tag_key, tag_value), series_id)`   | series carrying a tag pair                 |
+//! | `series_rows`  | `((series_id), row_time)`                     | 3-week rows of a series that hold points   |
+//! | `points`       | `((series_id, row_time), ts)`                 | one row per point, 9-byte encoded value    |
+//! | `string_index` | `((kind), value)`                             | metric names, tag names, tag values        |
+//!
+//! `series_id` is the XXH3-64 hash of the metric name and sorted tags.
+//! Rows are 3 weeks wide like KairosDB's, so a partition holds at most
+//! ~1.8 million points of one series at 1 point per second. Tag filters are
+//! resolved through `tag_index` with roaring bitmaps (OR within a key, AND
+//! across keys).
+//!
+//! Points are stored one per clustering row: overwrites and deletes are
+//! native and exact. Compressed blocks (Gorilla) for raw history are a later
+//! optimisation behind the same traits.
+//!
+//! The index writes are cached per node: a series, row or name is written to
+//! Cassandra the first time a node sees it and again after the cache is
+//! reset (every 5 minutes, and after a delete on this node).
+//!
+//! Writes and reads use `LOCAL_QUORUM`. Writes prefer `write_datacenter`;
+//! reads prefer `read_datacenter` (defaults to the write one). Security data
+//! will live in its own keyspace, `kairos_security`.
+//!
+//! The session is connected lazily: if Cassandra is down when KairoX starts,
+//! calls fail with `Unavailable` and the next call tries again, so the
+//! write-ahead log can buffer until Cassandra is up.
 
+use async_trait::async_trait;
+use futures::{StreamExt, TryStreamExt, stream};
+use kairox_core::{Error, Result, Tags, Timestamp, Value, WriteBatch};
+use kairox_storage::{MetaStore, PointStore, SeriesData, SeriesIndex, TagFilter};
+use roaring::RoaringTreemap;
+use scylla::client::execution_profile::{ExecutionProfile, ExecutionProfileHandle};
+use scylla::client::session::Session;
+use scylla::client::session_builder::SessionBuilder;
+use scylla::policies::load_balancing::DefaultPolicy;
+use scylla::statement::Consistency;
+use scylla::statement::batch::{Batch, BatchType};
+use scylla::statement::prepared::PreparedStatement;
 use serde::Deserialize;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tokio::sync::OnceCell;
+
+pub mod tls;
+
+/// Partitions of the `series` table per metric.
+pub const SHARDS: i32 = 64;
+/// Width of a `points` partition: 3 weeks, as in KairosDB.
+pub const ROW_WIDTH: i64 = 1_814_400_000;
+/// Points per unlogged batch (all in one partition).
+const POINTS_PER_BATCH: usize = 100;
+/// Above this many series ids from the tag index, read whole `series` shards.
+const SHARD_SCAN_THRESHOLD: u64 = 2_000;
+const CACHE_TTL: Duration = Duration::from_secs(300);
+const CACHE_MAX: usize = 4_000_000;
+
+const KIND_METRIC: &str = "metric_names";
+const KIND_TAG_NAME: &str = "tag_names";
+const KIND_TAG_VALUE: &str = "tag_values";
 
 /// Connection settings, read from `[storage.cassandra]` in kairox.toml.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CassandraConfig {
     /// Contact points, e.g. `["cass-1:9042", "cass-2:9042"]`.
     pub contact_points: Vec<String>,
@@ -26,17 +83,849 @@ pub struct CassandraConfig {
     /// Datacenter used for writes. Default `dc_write`.
     #[serde(default = "default_write_dc")]
     pub write_datacenter: String,
-    /// Datacenter used for reads. Default `dc_read`.
-    #[serde(default = "default_read_dc")]
-    pub read_datacenter: String,
+    /// Datacenter used for reads. Defaults to `write_datacenter`.
+    #[serde(default)]
+    pub read_datacenter: Option<String>,
+    /// Replication per datacenter when KairoX creates the keyspace.
+    /// Default: 1 in the write datacenter (development). Use 3 in production.
+    #[serde(default)]
+    pub replication: BTreeMap<String, u32>,
+    /// Create the keyspace and tables on start. Default true.
+    #[serde(default = "yes")]
+    pub create_schema: bool,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    /// Requests in flight per write or query call. Default 256.
+    #[serde(default = "default_concurrency")]
+    pub concurrency: usize,
+    /// Per-request timeout in milliseconds. Default 12,000.
+    #[serde(default = "default_timeout")]
+    pub request_timeout_ms: u64,
+    /// Keyspace for security records (admin password hash, API key
+    /// hashes), shared by all nodes. Default `kairos_security`.
+    #[serde(default = "default_security_keyspace")]
+    pub security_keyspace: String,
+    /// TLS to Cassandra (client-to-node encryption).
+    #[serde(default)]
+    pub tls: Option<tls::CassandraTls>,
 }
 
 fn default_keyspace() -> String {
     "kairox".into()
 }
+fn default_security_keyspace() -> String {
+    "kairos_security".into()
+}
 fn default_write_dc() -> String {
     "dc_write".into()
 }
-fn default_read_dc() -> String {
-    "dc_read".into()
+fn yes() -> bool {
+    true
+}
+fn default_concurrency() -> usize {
+    256
+}
+fn default_timeout() -> u64 {
+    12_000
+}
+
+impl CassandraConfig {
+    pub fn new(contact_points: Vec<String>) -> Self {
+        CassandraConfig {
+            contact_points,
+            keyspace: default_keyspace(),
+            write_datacenter: default_write_dc(),
+            read_datacenter: None,
+            replication: BTreeMap::new(),
+            create_schema: true,
+            username: None,
+            password: None,
+            concurrency: default_concurrency(),
+            request_timeout_ms: default_timeout(),
+            security_keyspace: default_security_keyspace(),
+            tls: None,
+        }
+    }
+
+    fn read_dc(&self) -> &str {
+        self.read_datacenter.as_deref().unwrap_or(&self.write_datacenter)
+    }
+}
+
+/// Row start of a timestamp (works for negative timestamps too).
+pub fn row_time(ts: Timestamp) -> i64 {
+    ts - ts.rem_euclid(ROW_WIDTH)
+}
+
+/// Stable id of a series: XXH3-64 of the metric and its sorted tags.
+pub fn series_id(metric: &str, tags: &Tags) -> i64 {
+    use std::hash::Hasher;
+    let mut h = twox_hash::XxHash3_64::new();
+    h.write(metric.as_bytes());
+    for (k, v) in tags {
+        h.write(&[0]);
+        h.write(k.as_bytes());
+        h.write(&[0x1f]);
+        h.write(v.as_bytes());
+    }
+    h.finish() as i64
+}
+
+fn shard_of(id: i64) -> i32 {
+    ((id as u64) % SHARDS as u64) as i32
+}
+
+fn encode_value(v: Value) -> Vec<u8> {
+    let mut b = Vec::with_capacity(9);
+    match v {
+        Value::Long(l) => {
+            b.push(0);
+            b.extend_from_slice(&l.to_be_bytes());
+        }
+        Value::Double(d) => {
+            b.push(1);
+            b.extend_from_slice(&d.to_be_bytes());
+        }
+    }
+    b
+}
+
+fn decode_value(b: &[u8]) -> Option<Value> {
+    let (&kind, rest) = b.split_first()?;
+    let raw: [u8; 8] = rest.try_into().ok()?;
+    match kind {
+        0 => Some(Value::Long(i64::from_be_bytes(raw))),
+        1 => Some(Value::Double(f64::from_be_bytes(raw))),
+        _ => None,
+    }
+}
+
+fn err(e: impl std::fmt::Display) -> Error {
+    Error::Storage(format!("cassandra: {e}"))
+}
+
+fn unavailable(e: impl std::fmt::Display) -> Error {
+    Error::Unavailable(format!("cassandra: {e}"))
+}
+
+struct Stmts {
+    ins_series: PreparedStatement,
+    ins_tag_index: PreparedStatement,
+    ins_series_row: PreparedStatement,
+    ins_point: PreparedStatement,
+    ins_string: PreparedStatement,
+    sel_series_shard: PreparedStatement,
+    sel_series_one: PreparedStatement,
+    sel_tag_index: PreparedStatement,
+    sel_series_rows: PreparedStatement,
+    sel_series_rows_all: PreparedStatement,
+    sel_points: PreparedStatement,
+    sel_strings: PreparedStatement,
+    del_points_range: PreparedStatement,
+    del_points_partition: PreparedStatement,
+    del_series_rows: PreparedStatement,
+    del_tag_index: PreparedStatement,
+    del_series_shard: PreparedStatement,
+    del_string: PreparedStatement,
+    release_version: PreparedStatement,
+}
+
+struct KvStmts {
+    all: PreparedStatement,
+    put: PreparedStatement,
+    del: PreparedStatement,
+}
+
+#[derive(Default)]
+struct Caches {
+    since: Option<Instant>,
+    series: HashSet<i64>,
+    rows: HashSet<(i64, i64)>,
+    strings: HashSet<(&'static str, String)>,
+}
+
+impl Caches {
+    fn maybe_reset(&mut self) {
+        let size = self.series.len() + self.rows.len() + self.strings.len();
+        if self.since.is_none_or(|t| t.elapsed() > CACHE_TTL) || size > CACHE_MAX {
+            *self = Caches { since: Some(Instant::now()), ..Default::default() };
+        }
+    }
+}
+
+struct Connected {
+    session: Session,
+    st: Stmts,
+    write: ExecutionProfileHandle,
+}
+
+pub struct CassandraStore {
+    cfg: CassandraConfig,
+    conn: OnceCell<Connected>,
+    /// Security statements, prepared on first use (and retried after a
+    /// failure) so a missing security table never blocks data access.
+    kv: OnceCell<KvStmts>,
+    caches: Mutex<Caches>,
+}
+
+impl CassandraStore {
+    /// Create the store; connects on first use.
+    pub fn new(cfg: CassandraConfig) -> Self {
+        CassandraStore { cfg, conn: OnceCell::new(), kv: OnceCell::new(), caches: Mutex::new(Caches::default()) }
+    }
+
+    /// Create the store and connect now (fails if Cassandra is unreachable).
+    pub async fn connect(cfg: CassandraConfig) -> Result<Self> {
+        let s = Self::new(cfg);
+        s.conn().await?;
+        Ok(s)
+    }
+
+    pub fn config(&self) -> &CassandraConfig {
+        &self.cfg
+    }
+
+    async fn kv(&self, c: &Connected) -> Result<&KvStmts> {
+        self.kv
+            .get_or_try_init(|| async {
+                let sks = &self.cfg.security_keyspace;
+                let prep = |q: String| async {
+                    let mut p = c.session.prepare(q).await.map_err(|e| {
+                        Error::Storage(format!("security table {sks}.kv: {e} (create it or set create_schema = true)"))
+                    })?;
+                    p.set_execution_profile_handle(Some(c.write.clone()));
+                    Ok::<_, Error>(p)
+                };
+                Ok(KvStmts {
+                    all: prep(format!("SELECT k, v FROM {sks}.kv")).await?,
+                    put: prep(format!("INSERT INTO {sks}.kv (k, v) VALUES (?, ?)")).await?,
+                    del: prep(format!("DELETE FROM {sks}.kv WHERE k = ?")).await?,
+                })
+            })
+            .await
+    }
+
+    /// Every security record (`kairos_security.kv`).
+    pub async fn kv_list(&self) -> Result<Vec<(String, String)>> {
+        let c = self.conn().await?;
+        let kv = self.kv(c).await?;
+        let mut rows = c
+            .session
+            .execute_iter(kv.all.clone(), ())
+            .await
+            .map_err(unavailable)?
+            .rows_stream::<(String, String)>()
+            .map_err(err)?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next().await {
+            out.push(r.map_err(unavailable)?);
+        }
+        Ok(out)
+    }
+
+    pub async fn kv_put(&self, key: &str, value: &str) -> Result<()> {
+        let c = self.conn().await?;
+        c.session.execute_unpaged(&self.kv(c).await?.put, (key, value)).await.map_err(unavailable)?;
+        Ok(())
+    }
+
+    pub async fn kv_delete(&self, key: &str) -> Result<()> {
+        let c = self.conn().await?;
+        c.session.execute_unpaged(&self.kv(c).await?.del, (key,)).await.map_err(unavailable)?;
+        Ok(())
+    }
+
+    async fn conn(&self) -> Result<&Connected> {
+        self.conn.get_or_try_init(|| connect(&self.cfg)).await
+    }
+
+    fn caches(&self) -> std::sync::MutexGuard<'_, Caches> {
+        let mut c = self.caches.lock().unwrap_or_else(|e| e.into_inner());
+        c.maybe_reset();
+        c
+    }
+
+    fn reset_caches(&self) {
+        *self.caches.lock().unwrap_or_else(|e| e.into_inner()) = Caches::default();
+    }
+
+    /// Run futures with at most `concurrency` in flight; first error wins.
+    async fn run<F, T>(&self, futs: Vec<F>) -> Result<Vec<T>>
+    where
+        F: Future<Output = Result<T>>,
+    {
+        stream::iter(futs).buffer_unordered(self.cfg.concurrency.max(1)).try_collect().await
+    }
+
+    /// Series ids and tags of `metric` matching `filter`.
+    async fn resolve(&self, c: &Connected, metric: &str, filter: &TagFilter) -> Result<Vec<(i64, Tags)>> {
+        if filter.tags.is_empty() {
+            return self.all_series(c, metric, None).await;
+        }
+        let mut set: Option<RoaringTreemap> = None;
+        for (key, values) in &filter.tags {
+            let futs: Vec<_> = values
+                .iter()
+                .map(|v| async move {
+                    let mut ids = RoaringTreemap::new();
+                    let mut rows = c
+                        .session
+                        .execute_iter(c.st.sel_tag_index.clone(), (metric, key.as_str(), v.as_str()))
+                        .await
+                        .map_err(err)?
+                        .rows_stream::<(i64,)>()
+                        .map_err(err)?;
+                    while let Some(r) = rows.next().await {
+                        ids.insert(r.map_err(err)?.0 as u64);
+                    }
+                    Ok::<_, Error>(ids)
+                })
+                .collect();
+            let mut union = RoaringTreemap::new();
+            for ids in self.run(futs).await? {
+                union |= ids;
+            }
+            set = Some(match set {
+                None => union,
+                Some(s) => s & union,
+            });
+            if set.as_ref().is_some_and(|s| s.is_empty()) {
+                return Ok(Vec::new());
+            }
+        }
+        let ids = set.unwrap_or_default();
+        let found = if ids.len() > SHARD_SCAN_THRESHOLD {
+            self.all_series(c, metric, Some(&ids)).await?
+        } else {
+            let futs: Vec<_> = ids
+                .iter()
+                .map(|id| async move {
+                    let id = id as i64;
+                    let r = c
+                        .session
+                        .execute_unpaged(&c.st.sel_series_one, (metric, shard_of(id), id))
+                        .await
+                        .map_err(err)?
+                        .into_rows_result()
+                        .map_err(err)?;
+                    let tags = r.maybe_first_row::<(BTreeMap<String, String>,)>().map_err(err)?;
+                    Ok::<_, Error>(tags.map(|t| (id, t.0)))
+                })
+                .collect();
+            self.run(futs).await?.into_iter().flatten().collect()
+        };
+        Ok(found.into_iter().filter(|(_, t)| filter.matches(t)).collect())
+    }
+
+    async fn all_series(&self, c: &Connected, metric: &str, only: Option<&RoaringTreemap>) -> Result<Vec<(i64, Tags)>> {
+        let futs: Vec<_> = (0..SHARDS)
+            .map(|shard| async move {
+                let mut out = Vec::new();
+                let mut rows = c
+                    .session
+                    .execute_iter(c.st.sel_series_shard.clone(), (metric, shard))
+                    .await
+                    .map_err(err)?
+                    .rows_stream::<(i64, BTreeMap<String, String>)>()
+                    .map_err(err)?;
+                while let Some(r) = rows.next().await {
+                    let (id, tags) = r.map_err(err)?;
+                    if only.is_none_or(|s| s.contains(id as u64)) {
+                        out.push((id, tags));
+                    }
+                }
+                Ok::<_, Error>(out)
+            })
+            .collect();
+        Ok(self.run(futs).await?.into_iter().flatten().collect())
+    }
+
+    /// Row starts of `id` that may hold points in `[start, end]`.
+    async fn rows_in_range(&self, c: &Connected, id: i64, start: Timestamp, end: Timestamp) -> Result<Vec<i64>> {
+        let mut out = Vec::new();
+        let mut rows = c
+            .session
+            .execute_iter(c.st.sel_series_rows.clone(), (id, row_time(start), row_time(end)))
+            .await
+            .map_err(err)?
+            .rows_stream::<(i64,)>()
+            .map_err(err)?;
+        while let Some(r) = rows.next().await {
+            out.push(r.map_err(err)?.0);
+        }
+        Ok(out)
+    }
+
+    async fn read_series(&self, c: &Connected, id: i64, start: Timestamp, end: Timestamp) -> Result<Vec<(i64, Value)>> {
+        let mut points = Vec::new();
+        for row in self.rows_in_range(c, id, start, end).await? {
+            let mut rows = c
+                .session
+                .execute_iter(c.st.sel_points.clone(), (id, row, start, end))
+                .await
+                .map_err(err)?
+                .rows_stream::<(i64, Vec<u8>)>()
+                .map_err(err)?;
+            while let Some(r) = rows.next().await {
+                let (ts, v) = r.map_err(err)?;
+                match decode_value(&v) {
+                    Some(v) => points.push((ts, v)),
+                    None => tracing::warn!(series_id = id, ts, "cassandra: skipping undecodable value"),
+                }
+            }
+        }
+        Ok(points)
+    }
+
+    async fn strings(&self, kind: &str) -> Result<Vec<String>> {
+        let c = self.conn().await?;
+        let mut out = Vec::new();
+        let mut rows = c
+            .session
+            .execute_iter(c.st.sel_strings.clone(), (kind,))
+            .await
+            .map_err(err)?
+            .rows_stream::<(String,)>()
+            .map_err(err)?;
+        while let Some(r) = rows.next().await {
+            out.push(r.map_err(err)?.0);
+        }
+        Ok(out)
+    }
+}
+
+fn profile(dc: &str, timeout: Duration) -> ExecutionProfileHandle {
+    let policy = DefaultPolicy::builder().prefer_datacenter(dc.to_string()).permit_dc_failover(true).build();
+    ExecutionProfile::builder()
+        .load_balancing_policy(policy)
+        .consistency(Consistency::LocalQuorum)
+        .request_timeout(Some(timeout))
+        .build()
+        .into_handle()
+}
+
+async fn connect(cfg: &CassandraConfig) -> Result<Connected> {
+    let timeout = Duration::from_millis(cfg.request_timeout_ms);
+    let write = profile(&cfg.write_datacenter, timeout);
+    let read = profile(cfg.read_dc(), timeout);
+    let mut b = SessionBuilder::new()
+        .known_nodes(&cfg.contact_points)
+        .connection_timeout(Duration::from_secs(5))
+        .default_execution_profile_handle(write.clone());
+    if let (Some(u), Some(p)) = (&cfg.username, &cfg.password) {
+        b = b.user(u, p);
+    }
+    if let Some(t) = &cfg.tls {
+        b = b.tls_context(Some(t.client_config()?));
+    }
+    let session = b.build().await.map_err(unavailable)?;
+    let ks = &cfg.keyspace;
+    let sks = &cfg.security_keyspace;
+    for k in [ks, sks] {
+        if !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || k.is_empty() {
+            return Err(Error::Storage(format!("invalid keyspace name: {k}")));
+        }
+    }
+    if cfg.create_schema {
+        create_schema(&session, cfg).await?;
+    }
+    let prep = |q: String, h: &ExecutionProfileHandle| {
+        let session = &session;
+        let h = h.clone();
+        async move {
+            let mut p = session.prepare(q).await.map_err(err)?;
+            p.set_execution_profile_handle(Some(h));
+            Ok::<_, Error>(p)
+        }
+    };
+    let (w, r) = (&write, &read);
+    let st = Stmts {
+        ins_series: prep(format!("INSERT INTO {ks}.series (metric, shard, series_id, tags) VALUES (?, ?, ?, ?)"), w)
+            .await?,
+        ins_tag_index: prep(
+            format!("INSERT INTO {ks}.tag_index (metric, tag_key, tag_value, series_id) VALUES (?, ?, ?, ?)"),
+            w,
+        )
+        .await?,
+        ins_series_row: prep(format!("INSERT INTO {ks}.series_rows (series_id, row_time) VALUES (?, ?)"), w).await?,
+        ins_point: prep(format!("INSERT INTO {ks}.points (series_id, row_time, ts, v) VALUES (?, ?, ?, ?)"), w).await?,
+        ins_string: prep(format!("INSERT INTO {ks}.string_index (kind, value) VALUES (?, ?)"), w).await?,
+        sel_series_shard: prep(format!("SELECT series_id, tags FROM {ks}.series WHERE metric = ? AND shard = ?"), r)
+            .await?,
+        sel_series_one: prep(
+            format!("SELECT tags FROM {ks}.series WHERE metric = ? AND shard = ? AND series_id = ?"),
+            r,
+        )
+        .await?,
+        sel_tag_index: prep(
+            format!("SELECT series_id FROM {ks}.tag_index WHERE metric = ? AND tag_key = ? AND tag_value = ?"),
+            r,
+        )
+        .await?,
+        sel_series_rows: prep(
+            format!("SELECT row_time FROM {ks}.series_rows WHERE series_id = ? AND row_time >= ? AND row_time <= ?"),
+            r,
+        )
+        .await?,
+        sel_series_rows_all: prep(format!("SELECT row_time FROM {ks}.series_rows WHERE series_id = ?"), w).await?,
+        sel_points: prep(
+            format!("SELECT ts, v FROM {ks}.points WHERE series_id = ? AND row_time = ? AND ts >= ? AND ts <= ?"),
+            r,
+        )
+        .await?,
+        sel_strings: prep(format!("SELECT value FROM {ks}.string_index WHERE kind = ?"), r).await?,
+        del_points_range: prep(
+            format!("DELETE FROM {ks}.points WHERE series_id = ? AND row_time = ? AND ts >= ? AND ts <= ?"),
+            w,
+        )
+        .await?,
+        del_points_partition: prep(format!("DELETE FROM {ks}.points WHERE series_id = ? AND row_time = ?"), w).await?,
+        del_series_rows: prep(format!("DELETE FROM {ks}.series_rows WHERE series_id = ?"), w).await?,
+        del_tag_index: prep(
+            format!("DELETE FROM {ks}.tag_index WHERE metric = ? AND tag_key = ? AND tag_value = ? AND series_id = ?"),
+            w,
+        )
+        .await?,
+        del_series_shard: prep(format!("DELETE FROM {ks}.series WHERE metric = ? AND shard = ?"), w).await?,
+        del_string: prep(format!("DELETE FROM {ks}.string_index WHERE kind = ? AND value = ?"), w).await?,
+        release_version: prep("SELECT release_version FROM system.local".into(), r).await?,
+    };
+    tracing::info!(contact_points = ?cfg.contact_points, keyspace = %ks, "connected to cassandra");
+    Ok(Connected { session, st, write })
+}
+
+async fn create_schema(session: &Session, cfg: &CassandraConfig) -> Result<()> {
+    let ks = &cfg.keyspace;
+    let mut repl = cfg.replication.clone();
+    if repl.is_empty() {
+        repl.insert(cfg.write_datacenter.clone(), 1);
+        if cfg.read_dc() != cfg.write_datacenter {
+            repl.insert(cfg.read_dc().to_string(), 1);
+        }
+    }
+    let repl: Vec<String> = repl.iter().map(|(dc, rf)| format!("'{}': {rf}", dc.replace('\'', "''"))).collect();
+    let sks = &cfg.security_keyspace;
+    let ddl = [
+        format!(
+            "CREATE KEYSPACE IF NOT EXISTS {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', {}}}",
+            repl.join(", ")
+        ),
+        format!(
+            "CREATE TABLE IF NOT EXISTS {ks}.series (metric text, shard int, series_id bigint, \
+             tags frozen<map<text, text>>, PRIMARY KEY ((metric, shard), series_id))"
+        ),
+        format!(
+            "CREATE TABLE IF NOT EXISTS {ks}.tag_index (metric text, tag_key text, tag_value text, \
+             series_id bigint, PRIMARY KEY ((metric, tag_key, tag_value), series_id))"
+        ),
+        format!(
+            "CREATE TABLE IF NOT EXISTS {ks}.series_rows (series_id bigint, row_time bigint, \
+             PRIMARY KEY ((series_id), row_time))"
+        ),
+        format!(
+            "CREATE TABLE IF NOT EXISTS {ks}.points (series_id bigint, row_time bigint, ts bigint, v blob, \
+             PRIMARY KEY ((series_id, row_time), ts)) WITH CLUSTERING ORDER BY (ts ASC)"
+        ),
+        format!("CREATE TABLE IF NOT EXISTS {ks}.string_index (kind text, value text, PRIMARY KEY ((kind), value))"),
+        format!(
+            "CREATE KEYSPACE IF NOT EXISTS {sks} WITH replication = {{'class': 'NetworkTopologyStrategy', {}}}",
+            repl.join(", ")
+        ),
+        format!("CREATE TABLE IF NOT EXISTS {sks}.kv (k text PRIMARY KEY, v text)"),
+    ];
+    for q in ddl {
+        session.query_unpaged(q, &[]).await.map_err(err)?;
+    }
+    session.await_schema_agreement().await.map_err(err)?;
+    Ok(())
+}
+
+#[async_trait]
+impl SeriesIndex for CassandraStore {
+    async fn metric_names(&self) -> Result<Vec<String>> {
+        self.strings(KIND_METRIC).await
+    }
+
+    async fn tag_names(&self) -> Result<Vec<String>> {
+        self.strings(KIND_TAG_NAME).await
+    }
+
+    async fn tag_values(&self) -> Result<Vec<String>> {
+        self.strings(KIND_TAG_VALUE).await
+    }
+
+    async fn series(&self, metric: &str, filter: &TagFilter, start: Timestamp, end: Timestamp) -> Result<Vec<Tags>> {
+        if start > end {
+            return Ok(Vec::new());
+        }
+        let c = self.conn().await?;
+        let series = self.resolve(c, metric, filter).await?;
+        let futs: Vec<_> = series
+            .into_iter()
+            .map(|(id, tags)| async move {
+                let rows = self.rows_in_range(c, id, start, end).await?;
+                Ok::<_, Error>((!rows.is_empty()).then_some(tags))
+            })
+            .collect();
+        let mut out: Vec<Tags> = self.run(futs).await?.into_iter().flatten().collect();
+        out.sort();
+        Ok(out)
+    }
+}
+
+#[async_trait]
+impl PointStore for CassandraStore {
+    async fn write(&self, batches: Vec<WriteBatch>) -> Result<()> {
+        let c = self.conn().await?;
+        // Stage 1: index entries this node has not written recently.
+        let mut new_series: HashMap<i64, (&str, &Tags)> = HashMap::new();
+        let mut new_rows: HashSet<(i64, i64)> = HashSet::new();
+        let mut new_strings: HashSet<(&'static str, String)> = HashSet::new();
+        let mut parts: HashMap<(i64, i64), Vec<(i64, Value)>> = HashMap::new();
+        {
+            let caches = self.caches();
+            for b in &batches {
+                let id = series_id(&b.name, &b.tags);
+                if !caches.series.contains(&id) {
+                    new_series.insert(id, (&b.name, &b.tags));
+                    for s in std::iter::once((KIND_METRIC, b.name.as_str()))
+                        .chain(b.tags.keys().map(|k| (KIND_TAG_NAME, k.as_str())))
+                        .chain(b.tags.values().map(|v| (KIND_TAG_VALUE, v.as_str())))
+                    {
+                        let key = (s.0, s.1.to_string());
+                        if !caches.strings.contains(&key) {
+                            new_strings.insert(key);
+                        }
+                    }
+                }
+                for &(ts, v) in &b.points {
+                    let row = row_time(ts);
+                    if !caches.rows.contains(&(id, row)) {
+                        new_rows.insert((id, row));
+                    }
+                    parts.entry((id, row)).or_default().push((ts, v));
+                }
+            }
+        }
+
+        let st = &c.st;
+        let s = &c.session;
+        let mut index: Vec<std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>> = Vec::new();
+        for (&id, &(metric, tags)) in &new_series {
+            index.push(Box::pin(async move {
+                s.execute_unpaged(&st.ins_series, (metric, shard_of(id), id, tags)).await.map_err(unavailable)?;
+                Ok(())
+            }));
+            for (k, v) in tags {
+                index.push(Box::pin(async move {
+                    s.execute_unpaged(&st.ins_tag_index, (metric, k.as_str(), v.as_str(), id))
+                        .await
+                        .map_err(unavailable)?;
+                    Ok(())
+                }));
+            }
+        }
+        for &(id, row) in &new_rows {
+            index.push(Box::pin(async move {
+                s.execute_unpaged(&st.ins_series_row, (id, row)).await.map_err(unavailable)?;
+                Ok(())
+            }));
+        }
+        for (kind, value) in &new_strings {
+            index.push(Box::pin(async move {
+                s.execute_unpaged(&st.ins_string, (*kind, value.as_str())).await.map_err(unavailable)?;
+                Ok(())
+            }));
+        }
+        self.run(index).await?;
+        {
+            let mut caches = self.caches();
+            caches.series.extend(new_series.keys());
+            caches.rows.extend(new_rows);
+            caches.strings.extend(new_strings);
+        }
+
+        // Stage 2: points, as unlogged batches within one partition.
+        let mut writes: Vec<std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>> = Vec::new();
+        for ((id, row), pts) in &parts {
+            for chunk in pts.chunks(POINTS_PER_BATCH) {
+                let (id, row) = (*id, *row);
+                writes.push(Box::pin(async move {
+                    if chunk.len() == 1 {
+                        let (ts, v) = chunk[0];
+                        s.execute_unpaged(&st.ins_point, (id, row, ts, encode_value(v))).await.map_err(unavailable)?;
+                    } else {
+                        let mut batch = Batch::new(BatchType::Unlogged);
+                        for _ in chunk {
+                            batch.append_statement(st.ins_point.clone());
+                        }
+                        let values: Vec<(i64, i64, i64, Vec<u8>)> =
+                            chunk.iter().map(|&(ts, v)| (id, row, ts, encode_value(v))).collect();
+                        s.batch(&batch, values).await.map_err(unavailable)?;
+                    }
+                    Ok(())
+                }));
+            }
+        }
+        self.run(writes).await?;
+        Ok(())
+    }
+
+    async fn scan(
+        &self,
+        metric: &str,
+        start: Timestamp,
+        end: Timestamp,
+        filter: &TagFilter,
+    ) -> Result<Vec<SeriesData>> {
+        if start > end {
+            return Ok(Vec::new());
+        }
+        let c = self.conn().await?;
+        let series = self.resolve(c, metric, filter).await?;
+        let futs: Vec<_> = series
+            .into_iter()
+            .map(|(id, tags)| async move {
+                let points = self.read_series(c, id, start, end).await?;
+                Ok::<_, Error>((!points.is_empty()).then_some(SeriesData { tags, points }))
+            })
+            .collect();
+        let mut out: Vec<SeriesData> = self.run(futs).await?.into_iter().flatten().collect();
+        out.sort_by(|a, b| a.tags.cmp(&b.tags));
+        Ok(out)
+    }
+
+    async fn delete_range(&self, metric: &str, start: Timestamp, end: Timestamp, filter: &TagFilter) -> Result<()> {
+        if start > end {
+            return Ok(());
+        }
+        let c = self.conn().await?;
+        let series = self.resolve(c, metric, filter).await?;
+        let futs: Vec<_> = series
+            .into_iter()
+            .map(|(id, _)| async move {
+                for row in self.rows_in_range(c, id, start, end).await? {
+                    // `series_rows` entries stay: other nodes may have them cached.
+                    if start <= row && row + ROW_WIDTH - 1 <= end {
+                        c.session.execute_unpaged(&c.st.del_points_partition, (id, row)).await.map_err(err)?;
+                    } else {
+                        c.session.execute_unpaged(&c.st.del_points_range, (id, row, start, end)).await.map_err(err)?;
+                    }
+                }
+                Ok::<_, Error>(())
+            })
+            .collect();
+        self.run(futs).await?;
+        Ok(())
+    }
+
+    async fn delete_metric(&self, metric: &str) -> Result<()> {
+        let c = self.conn().await?;
+        let series = self.all_series(c, metric, None).await?;
+        let futs: Vec<_> = series
+            .iter()
+            .map(|(id, tags)| async move {
+                let id = *id;
+                let mut rows = c
+                    .session
+                    .execute_iter(c.st.sel_series_rows_all.clone(), (id,))
+                    .await
+                    .map_err(err)?
+                    .rows_stream::<(i64,)>()
+                    .map_err(err)?;
+                while let Some(r) = rows.next().await {
+                    let row = r.map_err(err)?.0;
+                    c.session.execute_unpaged(&c.st.del_points_partition, (id, row)).await.map_err(err)?;
+                }
+                c.session.execute_unpaged(&c.st.del_series_rows, (id,)).await.map_err(err)?;
+                for (k, v) in tags {
+                    c.session
+                        .execute_unpaged(&c.st.del_tag_index, (metric, k.as_str(), v.as_str(), id))
+                        .await
+                        .map_err(err)?;
+                }
+                Ok::<_, Error>(())
+            })
+            .collect();
+        self.run(futs).await?;
+        let shards: Vec<_> = (0..SHARDS)
+            .map(|shard| async move {
+                c.session.execute_unpaged(&c.st.del_series_shard, (metric, shard)).await.map_err(err)?;
+                Ok::<_, Error>(())
+            })
+            .collect();
+        self.run(shards).await?;
+        c.session.execute_unpaged(&c.st.del_string, (KIND_METRIC, metric)).await.map_err(err)?;
+        self.reset_caches();
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl MetaStore for CassandraStore {
+    async fn health(&self) -> Result<()> {
+        let c = self.conn().await?;
+        c.session.execute_unpaged(&c.st.release_version, &[]).await.map_err(unavailable)?;
+        Ok(())
+    }
+
+    async fn status(&self) -> Vec<String> {
+        let version = async {
+            let c = self.conn().await?;
+            let r = c
+                .session
+                .execute_unpaged(&c.st.release_version, &[])
+                .await
+                .map_err(unavailable)?
+                .into_rows_result()
+                .map_err(err)?;
+            let v = r.maybe_first_row::<(String,)>().map_err(err)?;
+            Ok::<_, Error>(v.map(|v| v.0).unwrap_or_default())
+        };
+        match version.await {
+            Ok(v) => vec![format!(
+                "Datastore-Query: OK (Cassandra {v}, keyspace {}, write dc {})",
+                self.cfg.keyspace, self.cfg.write_datacenter
+            )],
+            Err(e) => vec![format!("Datastore-Query: FAIL ({e})")],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_and_ids() {
+        assert_eq!(row_time(0), 0);
+        assert_eq!(row_time(ROW_WIDTH - 1), 0);
+        assert_eq!(row_time(ROW_WIDTH), ROW_WIDTH);
+        assert_eq!(row_time(-1), -ROW_WIDTH);
+        let t: Tags = [("a".to_string(), "b".to_string())].into();
+        assert_eq!(series_id("m", &t), series_id("m", &t.clone()));
+        assert_ne!(series_id("m", &t), series_id("m2", &t));
+        let t2: Tags = [("a".to_string(), "bc".to_string())].into();
+        assert_ne!(series_id("m", &t), series_id("m", &t2));
+        assert!((0..SHARDS).contains(&shard_of(series_id("m", &t))));
+    }
+
+    #[test]
+    fn value_codec() {
+        for v in [Value::Long(i64::MIN), Value::Long(7), Value::Double(-0.5), Value::Double(f64::MAX)] {
+            assert_eq!(decode_value(&encode_value(v)), Some(v));
+        }
+        assert_eq!(decode_value(&[3, 0, 0, 0, 0, 0, 0, 0, 0]), None);
+        assert_eq!(decode_value(&[0, 1]), None);
+    }
+
+    #[test]
+    fn config_defaults() {
+        let c = CassandraConfig::new(vec!["127.0.0.1:9042".into()]);
+        assert_eq!(c.keyspace, "kairox");
+        assert_eq!(c.read_dc(), "dc_write");
+        assert!(c.create_schema);
+    }
 }

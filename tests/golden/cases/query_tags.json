@@ -1,0 +1,38 @@
+{
+ "data": "series_data",
+ "path": "/api/v1/datapoints/query/tags",
+ "query": {
+  "end_absolute": 1704078000000,
+  "metrics": [
+   {
+    "name": "golden.main",
+    "tags": {
+     "dc": "x"
+    }
+   }
+  ],
+  "start_absolute": 1704067200000
+ },
+ "response": {
+  "queries": [
+   {
+    "results": [
+     {
+      "name": "golden.main",
+      "tags": {
+       "dc": [
+        "x"
+       ],
+       "host": [
+        "a",
+        "b"
+       ]
+      },
+      "values": []
+     }
+    ]
+   }
+  ]
+ },
+ "status": 200
+}
