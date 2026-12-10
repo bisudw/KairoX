@@ -1,0 +1,26 @@
+# Rust
+/target
+
+# Runtime data
+/data
+*.wal
+
+# Frontend
+node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
+
+# Editors and OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Local secrets and config
+.env
+.env.*
+!.env.example
+.claude/settings.local.json

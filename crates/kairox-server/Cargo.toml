@@ -1,0 +1,28 @@
+[package]
+name = "kairox-server"
+description = "The kairox binary: one executable that runs in ingest, query, coordinator or all roles."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kairox"
+path = "src/main.rs"
+
+[dependencies]
+axum.workspace = true
+kairox-api.workspace = true
+kairox-auth.workspace = true
+kairox-cluster.workspace = true
+kairox-storage.workspace = true
+kairox-storage-cassandra.workspace = true
+serde.workspace = true
+tokio.workspace = true
+toml = "0.9"
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

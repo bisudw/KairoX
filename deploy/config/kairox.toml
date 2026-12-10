@@ -1,0 +1,25 @@
+# KairoX node configuration. Installed as /etc/kairox/kairox.toml.
+# Environment variables override: KAIROX_LISTEN, KAIROX_DATA_DIR.
+
+[node]
+# ingest | query | coordinator | all
+role = "all"
+# WAL and local state. Must be on a local disk (not NFS).
+data_dir = "/var/lib/kairox"
+
+[http]
+listen = "0.0.0.0:8080"
+
+[storage]
+# memory (dev/demo only) | cassandra (phase 1)
+backend = "memory"
+
+# [storage.cassandra]
+# contact_points = ["cassandra-1:9042", "cassandra-2:9042", "cassandra-3:9042"]
+# keyspace = "kairox"
+# write_datacenter = "dc_write"
+# read_datacenter = "dc_read"
+
+[security]
+# passwordless | mixed | authenticated. The admin password is always required.
+access_mode = "passwordless"

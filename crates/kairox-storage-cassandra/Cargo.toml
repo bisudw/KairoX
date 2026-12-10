@@ -1,0 +1,16 @@
+[package]
+name = "kairox-storage-cassandra"
+description = "Cassandra 5.0.7+ backend for the KairoX storage traits (phase 1)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+# Phase 1: scylla (driver), roaring (tag bitmaps), xxhash-rust (series ids),
+# a Gorilla block codec. Added when the backend is implemented.
+
+[lints]
+workspace = true

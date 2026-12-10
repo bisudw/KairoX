@@ -1,0 +1,103 @@
+# KairoX feature list
+
+Phase numbers follow [roadmap.md](roadmap.md). Status: ✅ done (prototype
+level), 🚧 in progress, ⏳ planned.
+
+## KairosDB compatibility
+
+| Feature | Phase | Status |
+|---|---|---|
+| `POST /api/v1/datapoints` (JSON, gzip, array or single object) | 0 | ✅ |
+| `POST /api/v1/datapoints/query` with tag filters | 0 | ✅ |
+| `GET /api/v1/metricnames`, `version`, `health/check` | 0 | ✅ |
+| Telnet `put` / `putm` parser | 0 | ✅ |
+| Telnet TCP listener | 1 | ⏳ |
+| `POST /api/v1/datapoints/query/tags` | 1 | ⏳ |
+| Delete datapoints and metrics | 1 | ⏳ |
+| Group by tag | 0 | ✅ |
+| Group by time, value, bin | 2 | ⏳ |
+| Aggregators `sum avg min max count` | 0 | ✅ (bucketing to verify) |
+| Remaining 10 phase-1 aggregators | 1 | ⏳ |
+| Remaining 8 aggregators (all 23) | 2 | ⏳ |
+| Exact KairosDB bucketing rules, calendar months and years, `time_zone` | 1 | ⏳ |
+| Rollups (API and UI) | 2 | ⏳ |
+| Metadata, features and admin APIs | 2 | ⏳ |
+| Query cache, kill query | 2 | ⏳ |
+| Golden tests against a real KairosDB 1.3 | 0 | ⏳ |
+| Import from an existing KairosDB keyspace | 2 | ⏳ |
+| Graphite ingest | — | Dropped ([ADR 0003](adr/0003-drop-graphite.md)) |
+
+## Storage
+
+| Feature | Phase | Status |
+|---|---|---|
+| Storage traits (`SeriesIndex`, `PointStore`, `MetaStore`) and conformance suite | 0 | ✅ |
+| In-memory backend with WAL (dev/demo) | 0 | ✅ |
+| Cassandra 5.0.7+ backend, compressed blocks, real tag index | 1 | ⏳ |
+| Binary WAL: CRC, group commit, circuit breaker, replay, backpressure | 1 | ⏳ |
+| Separate `dc_write` / `dc_read` datacenters | 3 | ⏳ |
+| Postgres backend | 4 | ⏳ |
+
+## Web UI
+
+| Feature | Phase | Status |
+|---|---|---|
+| App shell (React, Vite, Tabler, light/dark) | 0 | 🚧 |
+| Query explorer replacing KairosDB `index.html` | 1 | ⏳ |
+| Rollups pages | 2 | ⏳ |
+| Settings, security and connectors pages | 2 | ⏳ |
+| Cluster page (nodes, shards, buffers) | 3 | ⏳ |
+
+## Security
+
+| Feature | Phase | Status |
+|---|---|---|
+| Access modes: passwordless, mixed, authenticated | 1 | 🚧 (config only) |
+| Mandatory admin password (Argon2id), setup token on first start | 1 | ⏳ |
+| API keys (Bearer on REST, `auth` line on telnet) | 1 | ⏳ |
+| HTTPS and Cassandra TLS | 1 | ⏳ |
+| Users, groups, per-metric ACL (exact, prefix, glob) | 2 | 🚧 (pattern matcher) |
+| Audit log | 2 | ⏳ |
+| Node-to-node mTLS, client-certificate login | 3–4 | ⏳ |
+
+## Cluster
+
+| Feature | Phase | Status |
+|---|---|---|
+| Node roles: ingest, query, coordinator, all | 3 | 🚧 (config only) |
+| Discovery: seeds, DNS, Kubernetes, mDNS, Cassandra registry | 3 | ⏳ |
+| Gossip membership (`chitchat`) | 3 | ⏳ |
+| 4,096 virtual shards, rendezvous hashing, gRPC forwarding | 3 | ⏳ |
+| Optional Kafka / Redpanda tier | 3 | ⏳ |
+| WAL replication to a peer | 4 | ⏳ |
+
+## Industrial historian
+
+| Feature | Phase | Status |
+|---|---|---|
+| Data quality per value (OPC UA severities) | 1–2 | 🚧 (type only) |
+| Source and server timestamps | 2 | ⏳ |
+| Corrections that keep originals | 2 | ⏳ |
+| Annotations | 2 | ⏳ |
+| Historian aggregates: `twa`, `interpolate`, `at_time`, `duration_in_state` | 2 | ⏳ |
+| String, boolean and state values | 2 | ⏳ |
+| Connector gRPC interface and SDK | 2 | 🚧 (types only) |
+| Deadband and swinging-door compression | 3 | ⏳ |
+| ISA-95 asset hierarchy | 3 | ⏳ |
+| Clock drift warnings | 1 | ⏳ |
+
+## Connectors (separate releases)
+
+OPC UA client, MQTT / Sparkplug B, OTLP, edge store-and-forward agent, OPC UA
+Historical Access server, Modbus TCP.
+
+## Operations (Linux)
+
+| Feature | Phase | Status |
+|---|---|---|
+| Docker image (Debian slim, non-root, tini) | 0 | ✅ |
+| systemd unit with hardening | 0 | ✅ |
+| TOML config at `/etc/kairox/kairox.toml`, env overrides | 0 | ✅ |
+| Graceful shutdown on SIGTERM | 0 | ✅ |
+| Prometheus metrics endpoint | 1 | ⏳ |
+| Helm chart | 3 | ⏳ |

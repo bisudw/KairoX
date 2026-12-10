@@ -1,0 +1,26 @@
+[package]
+name = "kairox-benches"
+description = "Ingest and query micro-benchmarks for KairoX."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[[bench]]
+name = "ingest"
+path = "ingest.rs"
+harness = false
+
+[dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+kairox-ingest.workspace = true
+criterion = "0.7"
+
+[lints]
+workspace = true
