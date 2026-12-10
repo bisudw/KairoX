@@ -1,0 +1,149 @@
+# KairoX development plan
+
+KairoX rebuilds KairosDB in Rust as an industrial-grade, Linux-first
+time-series historian. This page is the working plan in the repo; the full
+design rationale is in the project's build-plan document, and decisions are
+recorded in [adr/](adr/).
+
+- Feature status: [features.md](features.md)
+- Architecture: [architecture.md](architecture.md)
+- Phase gates and timing: [roadmap.md](roadmap.md)
+- Releases: [releasing.md](releasing.md)
+
+## Goals
+
+1. **Drop-in for KairosDB 1.3**: same REST, telnet and query JSON, proven by
+   golden tests against a real KairosDB.
+2. **Industrial historian**: data quality, source and server timestamps,
+   corrections that keep originals, historian aggregates, asset hierarchy,
+   connectors for plant protocols.
+3. **Scale**: sized for 1 billion points per hour (about 280,000/s) with 10x
+   headroom by adding nodes; separate ingest and query paths.
+4. **Secure by default**: admin password always required, API keys, ACLs,
+   TLS everywhere, audit log; IEC 62443 and 21 CFR Part 11 controls.
+5. **Linux-first operations**: Docker, systemd, Kubernetes, UI for cluster
+   and settings.
+
+## Key decisions
+
+| Decision | ADR |
+|---|---|
+| Cassandra 5.0.7+ first, behind storage traits; Postgres later | [0002](adr/0002-cassandra-first-storage-abstraction.md) |
+| No Graphite ingest | [0003](adr/0003-drop-graphite.md) |
+| OPC UA, MQTT, etc. as separate gRPC connectors | [0004](adr/0004-connectors-over-grpc.md) |
+| UI: npm, React, Vite, Tabler | [0005](adr/0005-frontend-react-vite-tabler.md) |
+| Access modes, local accounts, API keys, per-metric ACL in `kairos_security` | [0006](adr/0006-security-model.md) |
+| Gossip discovery, local WAL, split read/write clusters | [0007](adr/0007-gossip-wal-split-clusters.md) |
+| Linux-first | [0008](adr/0008-linux-first.md) |
+
+## Work by phase
+
+Each item below is a GitHub issue in the matching milestone (created from
+`.github/planning/backlog.json`). Tick boxes here only for a quick overview;
+the issues are the source of truth for status.
+
+### Phase 0: Foundations
+
+Workspace with storage traits, golden-test harness against KairosDB 1.3, benchmarks, Linux CI. Gate: golden harness green on the prototype's features.
+
+- [x] Cargo workspace, storage traits, UI shell, docs, Linux packaging, CI
+- [ ] Golden-test harness against KairosDB 1.3 in Docker
+- [ ] Ingest and query benchmarks with baseline numbers
+- [ ] Add LICENSE file (Apache-2.0)
+- [ ] Serve the built UI from the Rust server
+
+### Phase 1: Compatible core
+
+REST + telnet ingest, binary WAL, Cassandra backend, tag index, 15 aggregators, query explorer UI, TLS, admin password and API keys. Gate: an existing KairosDB client and dashboard work unchanged.
+
+- [ ] Telnet listener (put/putm, version, backpressure)
+- [ ] Binary WAL: segments, CRC, group commit, replay
+- [ ] Cassandra 5.0.7+ backend with block schema
+- [ ] Tag index with roaring bitmaps
+- [ ] Exact KairosDB bucketing rules, calendar months/years, time_zone
+- [ ] Phase-1 aggregators (15 total)
+- [ ] POST /api/v1/datapoints/query/tags
+- [ ] Delete datapoints and metrics
+- [ ] Query explorer UI: tag filters, group_by, aggregator chain, uPlot charts
+- [ ] OpenAPI spec (utoipa) and generated TypeScript types
+- [ ] HTTPS and TLS to Cassandra
+- [ ] Mandatory admin password with first-start setup token
+- [ ] API keys (Bearer on REST, auth line on telnet)
+- [ ] Access modes: passwordless, mixed, authenticated
+- [ ] Prometheus metrics endpoint
+- [ ] Data quality code stored with every value
+- [ ] Clock drift warning
+
+### Phase 2: Full parity
+
+All 23 aggregators, all groupers, rollups, metadata/admin APIs, import, users/groups/ACL/audit, settings UI, connector interface, historian features. Gate: all KairosDB 1.3 golden tests pass.
+
+- [ ] Remaining 8 aggregators (all 23)
+- [ ] Group by time, value and bin
+- [ ] Rollups: API, scheduler and UI pages
+- [ ] Metadata, features and admin APIs
+- [ ] Query cache and kill query
+- [ ] Import from an existing KairosDB keyspace
+- [ ] Users, groups and per-metric ACL
+- [ ] Audit log
+- [ ] Every setting editable in the UI
+- [ ] Benchmark: auth on vs off
+- [ ] Connector gRPC interface and kairox-connector-sdk
+- [ ] Source and server timestamps
+- [ ] Corrections that keep originals
+- [ ] Annotations
+- [ ] Historian aggregates: twa, interpolate, at_time, duration_in_state
+- [ ] String, boolean and state values
+
+### Phase 3: Scale-out
+
+Node roles, 4,096-shard routing, gossip and discovery, dc_write/dc_read split, cluster UI, Kafka tier, mTLS, 1B points/hour load test, ISA-95, compression. Gate: 280k points/s with one node down.
+
+- [ ] Node roles: ingest, query, coordinator
+- [ ] 4,096-shard routing with rendezvous hashing and gRPC forwarding
+- [ ] Gossip membership and auto-discovery (seeds, DNS, Kubernetes, mDNS)
+- [ ] dc_write / dc_read split
+- [ ] Cluster management UI
+- [ ] Optional Kafka / Redpanda tier
+- [ ] Node-to-node mTLS
+- [ ] Load test at 1 billion points per hour
+- [ ] ISA-95 asset hierarchy
+- [ ] Deadband and swinging-door compression
+- [ ] Helm chart
+
+### Phase 4: Hardening
+
+WAL peer replication, ACL tag conditions, client certs, query limits, Postgres backend, e-signatures, IEC 62443 SL2 readiness.
+
+- [ ] WAL replication to a peer node
+- [ ] Tag conditions in ACL rules
+- [ ] Client-certificate login
+- [ ] Per-user query limits
+- [ ] Postgres backend
+- [ ] Electronic signatures and validation package
+- [ ] IEC 62443 SL2 readiness review
+
+### Connectors
+
+Separately released connectors over the gRPC plugin interface.
+
+- [ ] OPC UA client connector
+- [ ] MQTT and Sparkplug B connector
+- [ ] OTLP metrics connector
+- [ ] Edge store-and-forward agent
+- [ ] OPC UA Historical Access server
+- [ ] Modbus TCP connector
+
+## Open questions
+
+Each answer changes sizing or scope. Working guesses in brackets.
+
+- How many active series (unique metric + tag combinations)? (Up to 10 million.)
+- Raw retention, and do rollups replace raw after that? (30 days raw, 2 years of 1-minute rollups.)
+- Must KairoX read an existing KairosDB keyspace, or is one-time import enough? (Import is enough.)
+- Apache Cassandra or ScyllaDB? (Apache Cassandra.)
+- Where will production run: Kubernetes, VMs or bare metal? (Kubernetes; Linux in any case.)
+- Acknowledge writes after WAL fsync or after memory? (After fsync by default.)
+- `percentile`: match KairosDB's sampling above 1,028 points, or exact / t-digest? (Exact up to 100,000, t-digest above.)
+- Team size and target date for phase 1. (3 Rust and 1 frontend engineer.)
+- Test and deploy server: being prepared; CI/CD to it to be added when ready.
