@@ -14,7 +14,7 @@ description: Every planned KairoX feature with its phase and current status.
 | `POST /api/v1/datapoints` (JSON, gzip, array or single object) | 0 | <span class="kx-ok">Done</span> |
 | `POST /api/v1/datapoints/query` with tag filters | 0 | <span class="kx-ok">Done</span> |
 | `metricnames` (with `?prefix=`), `tagnames`, `tagvalues`, `version`, `health/check`, `health/status` | 0–1 | <span class="kx-ok">Done</span> |
-| Telnet listener (`put`, `putm`, `version`, batching, backpressure) | 1 | <span class="kx-ok">Done</span> |
+| Telnet ingest | — | Removed (use REST) |
 | `POST /api/v1/datapoints/query/tags` | 1 | <span class="kx-ok">Done</span> |
 | Delete data points and metrics | 1 | <span class="kx-ok">Done</span> |
 | Group by tag | 0 | <span class="kx-ok">Done</span> |
@@ -58,8 +58,8 @@ description: Every planned KairoX feature with its phase and current status.
 |---|---|---|
 | Access modes: passwordless, mixed, authenticated | 1 | <span class="kx-ok">Done</span> |
 | Mandatory admin password (Argon2id), setup token | 1 | <span class="kx-ok">Done</span> |
-| API keys (Bearer or Basic on REST, `auth` on telnet) | 1 | <span class="kx-ok">Done</span> |
-| HTTPS, telnet TLS, Cassandra TLS with optional client certificate | 1 | <span class="kx-ok">Done</span> |
+| API keys (Bearer or Basic on REST) | 1 | <span class="kx-ok">Done</span> |
+| HTTPS, Cassandra TLS with optional client certificate | 1 | <span class="kx-ok">Done</span> |
 | Users, groups, per-metric ACL | 2 | <span class="kx-wip">In progress</span> (pattern matcher) |
 | Audit log | 2 | <span class="kx-plan">Planned</span> |
 | Node-to-node mTLS, client-certificate login | 3–4 | <span class="kx-plan">Planned</span> |

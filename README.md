@@ -2,13 +2,13 @@
 
 KairoX is an industrial-grade time-series historian written in Rust. It is a
 drop-in replacement for [KairosDB](https://kairosdb.github.io/) 1.3: same REST
-API, telnet protocol and query JSON. On top of that it adds a modern web UI,
+API and query JSON. On top of that it adds a modern web UI,
 security, clustering and features plant and process data needs.
 
 - **Linux-first.** Production runs on Linux (Docker image, systemd unit).
   Windows and macOS are supported for development.
 - **Cassandra 5.0.7+ first**, behind a storage layer so Postgres can follow.
-- **REST and telnet ingest** in core. OPC UA, MQTT and other plant protocols
+- **REST ingest** in core. OPC UA, MQTT and other plant protocols
   come as separate connectors over a gRPC plugin interface.
 - **Web UI** built with React, TypeScript, Vite and the Tabler (Bootstrap 5) theme.
 - **Security** with local accounts, API keys and per-metric ACLs.
@@ -47,7 +47,7 @@ crates/
   kairox-wal                write-ahead log (buffering while Cassandra is down)
   kairox-storage            storage traits, in-memory backend, conformance suite
   kairox-storage-cassandra  Cassandra 5 backend (phase 1)
-  kairox-ingest             REST JSON and telnet parsers
+  kairox-ingest             REST JSON parser
   kairox-query              query engine: filters, group_by, aggregators
   kairox-auth               access modes, API keys, ACLs
   kairox-cluster            node roles, discovery, gossip, shards (phase 3)

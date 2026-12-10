@@ -49,8 +49,8 @@ function ApiKeys() {
       </Card.Header>
       <Card.Body>
         <p className="text-secondary">
-          Send a key as <code>Authorization: Bearer &lt;key&gt;</code>, as the password of HTTP Basic auth, or on
-          telnet as a first line <code>auth &lt;key&gt;</code>. KairoX stores only a hash: copy the key when it is shown.
+          Send a key as <code>Authorization: Bearer &lt;key&gt;</code> or as the password of HTTP Basic auth.
+          KairoX stores only a hash: copy the key when it is shown.
         </p>
         <Form
           onSubmit={(e) => {

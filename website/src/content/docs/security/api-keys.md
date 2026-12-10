@@ -34,12 +34,6 @@ curl -H "Authorization: Bearer kx_..." localhost:8080/api/v1/metricnames
 curl -u reader:kx_... localhost:8080/api/v1/metricnames
 ```
 
-```text
-# telnet, first line
-auth kx_...
-put boiler.temp 1700000000 482.6 site=north
-```
-
 ## List and revoke
 
 ```sh
@@ -47,8 +41,7 @@ curl -u admin:"$ADMIN_PASSWORD" localhost:8080/api/v1/apikeys
 curl -u admin:"$ADMIN_PASSWORD" -X DELETE localhost:8080/api/v1/apikeys/<id>
 ```
 
-Revocation reaches every node within 30 seconds and also closes telnet
-connections that logged in with the key.
+Revocation reaches every node within 30 seconds.
 
 ## Performance
 

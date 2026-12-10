@@ -44,8 +44,9 @@ Still open: a LICENSE file (Apache-2.0) and published baseline benchmark numbers
 The phase 1 core engine was merged in
 [pull request 7](https://github.com/bisudw/KairoX/pull/7). Delivered:
 
-- **Ingest:** telnet listener (`put`, `putm`, `version`, batching,
-  backpressure), REST with gzip, ingest limits
+- **Ingest:** REST with gzip, `503` backpressure, ingest limits.
+  Telnet ingest was built, then dropped because no one used it; REST is
+  the single ingest protocol in core.
 - **Durability:** binary WAL with segments, CRC, group commit, circuit
   breaker, replay, disk budget with `503` backpressure, dead-letter directory
 - **Storage:** Cassandra 5.0.7+ backend with a roaring-bitmap tag index;
@@ -56,7 +57,7 @@ The phase 1 core engine was merged in
 - **UI:** query explorer with tag filters, group by, aggregator chain,
   uPlot charts, table view and shareable URLs
 - **Security:** mandatory admin password (Argon2id) with first-start setup
-  token, API keys, access modes, HTTPS, telnet TLS, Cassandra TLS with
+  token, API keys, access modes, HTTPS, Cassandra TLS with
   optional client certificates, security headers
 
 Remaining before the phase 1 gate:

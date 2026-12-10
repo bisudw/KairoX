@@ -33,8 +33,7 @@ to 20,000 points.
 1. Writes fail, and a **circuit breaker** backs off (up to 10 seconds between
    attempts) instead of hammering the cluster.
 2. The WAL keeps accepting writes up to `max_bytes` (10 GiB by default).
-3. When the budget is used up, the node answers **`503`** on REST and pauses
-   reading telnet connections. Clients slow down; nothing is silently dropped.
+3. When the budget is used up, the node answers **`503`**. Clients slow down; nothing is silently dropped.
 4. When Cassandra returns, the WAL is **replayed oldest first**, optionally
    capped by `replay_points_per_sec` so catch-up does not overload the
    cluster.

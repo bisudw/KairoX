@@ -10,8 +10,7 @@ level), 🚧 in progress, ⏳ planned.
 | `POST /api/v1/datapoints` (JSON, gzip, array or single object) | 0 | ✅ |
 | `POST /api/v1/datapoints/query` with tag filters | 0 | ✅ |
 | `GET /api/v1/metricnames` (with `?prefix=`), `tagnames`, `tagvalues`, `version`, `health/check`, `health/status` | 0–1 | ✅ |
-| Telnet `put` / `putm` parser | 0 | ✅ |
-| Telnet TCP listener (`put`, `putm`, `version`, batching, backpressure) | 1 | ✅ |
+| Telnet protocol | — | ❌ dropped (ADR 0010); REST is the only core ingest path |
 | `POST /api/v1/datapoints/query/tags` | 1 | ✅ |
 | Delete datapoints (`POST /api/v1/datapoints/delete`) and metrics (`DELETE /api/v1/metric/{name}`) | 1 | ✅ |
 | Group by tag | 0 | ✅ |
@@ -56,8 +55,8 @@ level), 🚧 in progress, ⏳ planned.
 |---|---|---|
 | Access modes: passwordless, mixed, authenticated | 1 | ✅ (mixed acts as passwordless until ACLs, phase 2) |
 | Mandatory admin password (Argon2id), setup token on first start | 1 | ✅ |
-| API keys (Bearer or Basic on REST, `auth` line on telnet) | 1 | ✅ |
-| HTTPS (reload on SIGHUP), telnet TLS, Cassandra TLS with optional client certificate | 1 | ✅ |
+| API keys (Bearer or Basic on REST) | 1 | ✅ |
+| HTTPS (reload on SIGHUP), Cassandra TLS with optional client certificate | 1 | ✅ |
 | Users, groups, per-metric ACL (exact, prefix, glob) | 2 | 🚧 (pattern matcher) |
 | Audit log | 2 | ⏳ |
 | Node-to-node mTLS, client-certificate login | 3–4 | ⏳ |
@@ -86,7 +85,7 @@ level), 🚧 in progress, ⏳ planned.
 | Connector gRPC interface and SDK | 2 | 🚧 (types only) |
 | Deadband and swinging-door compression | 3 | ⏳ |
 | ISA-95 asset hierarchy | 3 | ⏳ |
-| Clock drift warnings | 1 | ⏳ |
+| Clock drift warnings (`max_clock_drift_secs`, `kairox_future_points_total`) | 1 | ✅ |
 
 ## Connectors (separate releases)
 
@@ -101,5 +100,6 @@ Historical Access server, Modbus TCP.
 | systemd unit with hardening | 0 | ✅ |
 | TOML config at `/etc/kairox/kairox.toml`, env overrides | 0 | ✅ |
 | Graceful shutdown on SIGTERM | 0 | ✅ |
-| Prometheus metrics endpoint | 1 | ⏳ |
+| Prometheus metrics endpoint (`GET /metrics`) | 1 | ✅ |
+| Query slots so heavy queries never hold up writes; optional separate UI/admin port | 1 | ✅ |
 | Helm chart | 3 | ⏳ |

@@ -1,5 +1,5 @@
 # KairoX node configuration. Installed as /etc/kairox/kairox.toml.
-# Environment variables override: KAIROX_LISTEN, KAIROX_TELNET_LISTEN,
+# Environment variables override: KAIROX_LISTEN, KAIROX_ADMIN_LISTEN,
 # KAIROX_DATA_DIR, KAIROX_CASSANDRA (comma-separated contact points; selects
 # the cassandra backend), KAIROX_ACCESS_MODE, KAIROX_UI_DIR.
 
@@ -13,19 +13,21 @@ data_dir = "/var/lib/kairox"
 listen = "0.0.0.0:8080"
 # Web UI files; default /usr/share/kairox/ui when present.
 # ui_dir = "/usr/share/kairox/ui"
+# Serve the web UI and the login / API key endpoints on their own port, so
+# `listen` carries only the data API and /metrics and the admin side can be
+# firewalled off. Default: everything on `listen`.
+# admin_listen = "127.0.0.1:8081"
+# Queries running at once (default 2 x CPUs); more wait up to
+# query_queue_timeout_secs for a slot, then get 503. Writes never wait.
+# max_concurrent_queries = 16
+# query_queue_timeout_secs = 10
+# Log a warning and count points timestamped more than this many seconds
+# ahead of the server clock (kairox_future_points_total).
+# max_clock_drift_secs = 300
 
 # HTTPS. PEM files; the certificate file holds the chain. Send SIGHUP to
 # reload after renewing (systemctl reload kairox).
 # [http.tls]
-# cert_file = "/etc/kairox/tls/server.pem"
-# key_file = "/etc/kairox/tls/server.key"
-
-[telnet]
-# KairosDB telnet protocol: put, putm, version.
-enabled = true
-listen = "0.0.0.0:4242"
-# TLS on the telnet port (plain-text clients can no longer connect).
-# [telnet.tls]
 # cert_file = "/etc/kairox/tls/server.pem"
 # key_file = "/etc/kairox/tls/server.key"
 

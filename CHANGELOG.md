@@ -15,14 +15,13 @@ All notable changes to KairoX are recorded here. The format follows
   with fsync, torn-tail repair, checkpoint, disk budget with 503 backpressure.
 - `BufferedStore`: writes acknowledged after the WAL, background flush into
   the backend with circuit breaker, replay after restart or outage.
-- Telnet listener on port 4242 (`put`, `putm`, `version`, `exit`).
 - `POST /api/v1/datapoints/query/tags`, `POST /api/v1/datapoints/delete`,
   `DELETE /api/v1/metric/{name}`, `GET /api/v1/tagnames`, `GET /api/v1/tagvalues`,
   `GET /api/v1/health/status`, `?prefix=` on `metricnames`.
 - Aggregators `dev`, `diff`, `div`, `first`, `last`, `least_squares`,
   `percentile`, `rate`, `sampler`, `scale` (15 in total).
 - Calendar-aware sampling (days, weeks, months, years) and `time_zone`.
-- `[telnet]` and `[wal]` config sections; `KAIROX_CASSANDRA` env var.
+- `[wal]` config section; `KAIROX_CASSANDRA` env var.
 - CI job running the backend and end-to-end tests against Cassandra 5.0.7.
 - Benchmarks: aggregators, WAL group commit, Cassandra ingest throughput,
   REST writes with authentication on and off.
@@ -34,8 +33,8 @@ All notable changes to KairoX are recorded here. The format follows
   `passwordless`, `mixed`, `authenticated`. Records live in
   `kairos_security.kv` (Cassandra) or `<data_dir>/security.json` (memory).
 - `GET/POST /api/v1/auth/*`, `GET/POST /api/v1/apikeys`,
-  `DELETE /api/v1/apikeys/{id}`; telnet `auth <key>`.
-- TLS: `[http.tls]` (HTTPS, certificate reloaded on SIGHUP), `[telnet.tls]`,
+  `DELETE /api/v1/apikeys/{id}`.
+- TLS: `[http.tls]` (HTTPS, certificate reloaded on SIGHUP),
   `[storage.cassandra.tls]` with optional client certificate and
   `verify_hostname`. rustls with the aws-lc-rs provider.
 - Web UI: query explorer with tag filters, group by, the aggregator chain,
@@ -50,6 +49,21 @@ All notable changes to KairoX are recorded here. The format follows
   at most 256 tags per series.
 - Security headers on every response (`X-Frame-Options`, `nosniff`,
   `Referrer-Policy`, HSTS on HTTPS).
+- `GET /metrics` in Prometheus text format: writes, points, queries,
+  rejected queries, clock drift, WAL backlog, backend state.
+- Query slots (`[http] max_concurrent_queries`, `query_queue_timeout_secs`):
+  heavy queries wait for a slot or get 503 and never hold up writes.
+- `[http] admin_listen`: serve the web UI and the login and API key
+  endpoints on a separate port that can be firewalled off.
+- Clock drift warning: points timestamped more than `max_clock_drift_secs`
+  ahead of the server clock are counted and logged once a minute.
+- `LICENSE` (Apache-2.0).
+
+### Removed
+
+- The telnet protocol (`put`, `putm`, `version`, `exit`, `auth`, port 4242,
+  `[telnet]` config, `KAIROX_TELNET_LISTEN`). REST is the only core ingest
+  path (ADR 0010). A `[telnet]` section now stops the server at start-up.
 
 ### Changed
 
@@ -61,7 +75,6 @@ All notable changes to KairoX are recorded here. The format follows
 - NaN and infinite values are rejected on ingest, like KairosDB 1.3.
 - Unknown `/api/...` paths answer 404 JSON instead of the UI page.
 - Argon2 runs on the blocking pool, at most 4 at a time.
-- A revoked API key also ends telnet connections that logged in with it.
 - A missing `kairos_security.kv` table no longer stops data reads and writes.
 - Time zones and calendar arithmetic use jiff with a bundled tz database
   (chrono and chrono-tz are unmaintained, RUSTSEC-2026-0543/0555).
@@ -78,7 +91,7 @@ All notable changes to KairoX are recorded here. The format follows
 - Query engine with tag filters, group by tag, and `sum`, `avg`, `min`, `max`, `count`.
 - Async storage traits (`SeriesIndex`, `PointStore`, `MetaStore`), conformance
   suite, and an in-memory backend with a JSON write-ahead log.
-- Telnet `put` / `putm` parser and ACL metric-pattern matcher.
+- ACL metric-pattern matcher.
 - Web UI shell (React, TypeScript, Vite, Tabler) with a query explorer.
 - Linux deployment: Docker image, docker-compose with Cassandra 5.0.7,
   hardened systemd unit, `/etc/kairox/kairox.toml` config.

@@ -12,7 +12,7 @@ recorded in [adr/](adr/).
 
 ## Goals
 
-1. **Drop-in for KairosDB 1.3**: same REST, telnet and query JSON, proven by
+1. **Drop-in for KairosDB 1.3**: same REST API and query JSON, proven by
    golden tests against a real KairosDB.
 2. **Industrial historian**: data quality, source and server timestamps,
    corrections that keep originals, historian aggregates, asset hierarchy,
@@ -49,14 +49,13 @@ Workspace with storage traits, golden-test harness against KairosDB 1.3, benchma
 - [x] Cargo workspace, storage traits, UI shell, docs, Linux packaging, CI
 - [ ] Golden-test harness against KairosDB 1.3 in Docker
 - [ ] Ingest and query benchmarks with baseline numbers
-- [ ] Add LICENSE file (Apache-2.0)
-- [ ] Serve the built UI from the Rust server
+- [x] Add LICENSE file (Apache-2.0)
+- [x] Serve the built UI from the Rust server
 
 ### Phase 1: Compatible core
 
-REST + telnet ingest, binary WAL, Cassandra backend, tag index, 15 aggregators, query explorer UI, TLS, admin password and API keys. Gate: an existing KairosDB client and dashboard work unchanged.
+REST ingest, binary WAL, Cassandra backend, tag index, 15 aggregators, query explorer UI, TLS, admin password and API keys. Gate: an existing KairosDB client and dashboard work unchanged.
 
-- [x] Telnet listener (put/putm, version, backpressure)
 - [x] Binary WAL: segments, CRC, group commit, replay
 - [x] Cassandra 5.0.7+ backend (one row per point; Gorilla blocks to follow)
 - [x] Tag index with roaring bitmaps
@@ -68,11 +67,12 @@ REST + telnet ingest, binary WAL, Cassandra backend, tag index, 15 aggregators, 
 - [ ] OpenAPI spec (utoipa) and generated TypeScript types
 - [x] HTTPS and TLS to Cassandra
 - [x] Mandatory admin password with first-start setup token
-- [x] API keys (Bearer on REST, auth line on telnet)
+- [x] API keys (Bearer or Basic on REST)
 - [x] Access modes: passwordless, mixed, authenticated
-- [ ] Prometheus metrics endpoint
+- [x] Prometheus metrics endpoint
+- [x] Query slots and optional separate UI/admin listener
 - [ ] Data quality code stored with every value
-- [ ] Clock drift warning
+- [x] Clock drift warning
 
 ### Phase 2: Full parity
 

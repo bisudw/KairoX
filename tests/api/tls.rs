@@ -1,15 +1,12 @@
-//! HTTPS and telnet over TLS with a throwaway self-signed certificate.
+//! HTTPS with a throwaway CA-signed certificate.
 
-use kairox_api::telnet::{TelnetStats, serve};
-use kairox_api::tls::{TlsAcceptor, provider, server_config};
-use kairox_auth::{AccessMode, Security};
+use kairox_api::tls::{provider, server_config};
 use kairox_storage::memory::MemoryStore;
-use kairox_storage::{PointStore, TagFilter};
 use rustls::pki_types::{CertificateDer, ServerName};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 struct Pki {
@@ -49,33 +46,8 @@ fn connector(p: &Pki) -> TlsConnector {
 }
 
 #[tokio::test]
-async fn telnet_over_tls() {
-    let p = pki();
-    let store = Arc::new(MemoryStore::new());
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let acceptor = TlsAcceptor::from(server_config(&p.cert, &p.key, &[]).unwrap());
-    let security = Arc::new(Security::in_memory(AccessMode::Passwordless));
-    let stats = Arc::new(TelnetStats::default());
-    tokio::spawn(serve(listener, store.clone(), security, Some(acceptor), stats, std::future::pending()));
-
-    let tcp = TcpStream::connect(addr).await.unwrap();
-    let mut s = connector(&p).connect(ServerName::try_from("localhost").unwrap(), tcp).await.unwrap();
-    s.write_all(b"put tls.m 1700000000 1 h=a\nversion\n").await.unwrap();
-    let mut buf = [0u8; 64];
-    let n = tokio::time::timeout(Duration::from_secs(5), s.read(&mut buf)).await.unwrap().unwrap();
-    assert!(String::from_utf8_lossy(&buf[..n]).starts_with("KairoX "));
-    assert_eq!(store.scan("tls.m", 0, i64::MAX, &TagFilter::all()).await.unwrap().len(), 1);
-
-    // A plain-text client gets nothing stored.
-    let mut plain = TcpStream::connect(addr).await.unwrap();
-    plain.write_all(b"put tls.plain 1700000000 1 h=a\n").await.unwrap();
-    let _ = tokio::time::timeout(Duration::from_secs(5), plain.read(&mut buf)).await;
-    assert!(store.scan("tls.plain", 0, i64::MAX, &TagFilter::all()).await.unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn https() {
+    kairox_api::tls::install_default_provider();
     let p = pki();
     let cfg = server_config(&p.cert, &p.key, &[b"http/1.1"]).unwrap();
     let app = kairox_api::router(Arc::new(MemoryStore::new()));

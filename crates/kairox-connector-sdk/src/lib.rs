@@ -1,6 +1,6 @@
 //! Connector SDK (phase 2; ADR 0004).
 //!
-//! Protocol support beyond REST and telnet (OPC UA, MQTT / Sparkplug B,
+//! Protocol support beyond REST (OPC UA, MQTT / Sparkplug B,
 //! OTLP, Modbus, ...) ships as separate connectors with their own release
 //! cycle. A connector is a separate process that talks to a KairoX node over
 //! a versioned gRPC API (`proto/kairox/connector/v1/connector.proto`, to be

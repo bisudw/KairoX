@@ -14,7 +14,7 @@ pub const VIRTUAL_SHARDS: u16 = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NodeRole {
-    /// Accept REST, telnet and connector writes; own shards; keep WAL and tails.
+    /// Accept REST and connector writes; own shards; keep WAL and tails.
     Ingest,
     /// Serve queries and the UI; never write points.
     Query,

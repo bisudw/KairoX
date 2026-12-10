@@ -4,7 +4,8 @@ description: What KairoX keeps from KairosDB 1.3, what it changes and what it dr
 ---
 
 KairoX aims to be a drop-in replacement for KairosDB 1.3. Clients that use the
-public REST API or the telnet protocol should work unchanged.
+public REST API should work unchanged. Clients that write over KairosDB's
+telnet protocol need to switch to REST (see below).
 
 ## What stays the same
 
@@ -15,7 +16,6 @@ public REST API or the telnet protocol should work unchanged.
 | `POST /api/v1/datapoints/query/tags` | Same response shape |
 | `POST /api/v1/datapoints/delete`, `DELETE /api/v1/metric/{name}` | Same semantics |
 | `GET /api/v1/metricnames`, `tagnames`, `tagvalues`, `version`, `health/check`, `health/status` | Same paths; `metricnames` supports `?prefix=` |
-| Telnet `put` and `putm` on port 4242 | `put` timestamps below 3,000,000,000 are seconds, as in KairosDB |
 | Aggregator bucketing | Buckets count from the start of the query start's day, week, month or year in the query time zone |
 
 Behaviour is checked by golden tests: 43 request and response pairs recorded
@@ -49,5 +49,8 @@ These KairosDB features are planned for [phase 2](../../project/roadmap/):
 
 ## What is dropped
 
-- **Graphite ingest** (the kairos-carbon plugin). Use REST, telnet or a
-  connector instead. See [ADR 0003](../../architecture/decisions/).
+- **Telnet ingest** (`put` and `putm` on port 4242). Send data with
+  [`POST /api/v1/datapoints`](../../api/write/) instead; batch many points
+  per request and use gzip for high rates.
+- **Graphite ingest** (the kairos-carbon plugin). Use REST or a connector
+  instead. See [ADR 0003](../../architecture/decisions/).

@@ -40,7 +40,6 @@ the security pages, API key management and password changes.
 |---|---|
 | REST | `Authorization: Bearer kx_...`, or Basic with the admin password, or Basic with any user and an API key as the password |
 | Web UI | Login form, then the `kairox_session` cookie |
-| Telnet | `auth kx_...` line (first line in `authenticated` mode) |
 
 ## Where security data lives
 
@@ -55,7 +54,7 @@ revoked on one node stops working on every node within 30 seconds.
 ## Defence in depth
 
 - Security headers on every response, HSTS over HTTPS
-- TLS for HTTP, telnet and Cassandra (see [TLS](../../security/tls/))
+- TLS for HTTP and Cassandra (see [TLS](../../security/tls/))
 - A hardened systemd unit with no capabilities (see [systemd](../../install/systemd/))
 - Ingest limits on name lengths and tag counts
 

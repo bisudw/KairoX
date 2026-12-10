@@ -6,7 +6,6 @@
 //! (OPC UA, MQTT, ...) arrive through connectors (ADR 0004).
 
 pub mod json;
-pub mod telnet;
 
 /// Longest metric name, tag name or tag value, in bytes. Cassandra partition
 /// keys are limited to 64 KiB and the tag index key holds all three, so

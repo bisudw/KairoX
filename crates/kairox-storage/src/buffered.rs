@@ -346,6 +346,30 @@ impl<S: Storage + 'static> MetaStore for BufferedStore<S> {
         ));
         v
     }
+
+    fn metrics(&self) -> Vec<crate::Metric> {
+        let s = self.stats();
+        let m = |name, help, counter, value: u64| crate::Metric { name, help, counter, value: value as f64 };
+        let mut v = self.inner.metrics();
+        v.extend([
+            m(
+                "kairox_wal_backlog_records",
+                "WAL records not yet written to the backend",
+                false,
+                s.head_lsn.saturating_sub(s.flushed_lsn),
+            ),
+            m("kairox_wal_bytes", "WAL size on disk", false, s.wal_bytes),
+            m("kairox_backend_up", "1 when the backend accepts writes", false, u64::from(s.backend_ok)),
+            m("kairox_flushed_points_total", "Points written from the WAL to the backend", true, s.flushed_points),
+            m(
+                "kairox_dead_letter_records_total",
+                "WAL records moved to the dead-letter directory",
+                true,
+                s.dead_letter_records,
+            ),
+        ]);
+        v
+    }
 }
 
 #[cfg(test)]

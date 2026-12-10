@@ -8,11 +8,11 @@ code-level map. Decisions with trade-offs are recorded in [adr/](adr/).
 `kairox` runs as `ingest`, `query`, `coordinator` or `all` (small installs).
 
 ```
-             load balancer (HTTP L7, telnet L4)
+             load balancer (HTTP L7)          
                  |                      |
         +--------+-------+     +--------+-------+
         | ingest nodes   |     | query nodes    |---- UI, query API
-        | REST, telnet,  |     | plan, fan out, |
+        | REST,          |     | plan, fan out, |
         | connectors     |<----| aggregate      |  (unflushed tails)
         | WAL + tails    |     +--------+-------+
         +--------+-------+              |
@@ -44,11 +44,12 @@ Rules:
   the traits in `kairox-storage`.
 - Parsers (`kairox-ingest`) are pure functions so they can be fuzzed and
   benchmarked.
-- Network listeners live in `kairox-api` (HTTP now; telnet and gRPC later).
+- Network listeners live in `kairox-api` (HTTP now; gRPC later). There is
+  no telnet listener (ADR 0010).
 
 ## Write path
 
-1. A client posts JSON (or a telnet line, or a connector batch).
+1. A client posts JSON (or a connector sends a batch).
 2. `kairox-ingest` parses it into `WriteBatch`es and validates it.
 3. ACL check per distinct metric (phase 2); a denied metric rejects the whole batch.
 4. The batch is appended to the local WAL (`kairox-wal`). The client gets
@@ -59,8 +60,19 @@ Rules:
    and Gorilla blocks are a later optimisation.
 6. If Cassandra is down, a circuit breaker backs off (up to 10 s) and the WAL
    keeps filling up to a disk budget, then the node returns 503
-   (backpressure; telnet connections pause). When Cassandra returns, the WAL
+   (backpressure). When Cassandra returns, the WAL
    is replayed oldest first, optionally at a capped rate.
+
+## Isolation between ingest and queries
+
+One HTTP port (8080) serves writes, queries and, by default, the web UI.
+Static UI files cost next to nothing; the queries the UI sends are ordinary
+queries. Queries run under a fixed number of slots (`max_concurrent_queries`,
+default 2 x CPUs). A query that finds no free slot within
+`query_queue_timeout_secs` gets 503, so a burst of heavy queries cannot
+starve writes, which never wait for a slot. `admin_listen` moves the UI and
+the login and API key endpoints to a second port that can be firewalled
+off. Dedicated ingest and query nodes (phase 3) separate them fully.
 
 ## Read path
 
@@ -101,10 +113,8 @@ Phase 1 as built:
   `Bearer <key>`, Basic (admin password, or any user with a key as the
   password; a successful Argon2 check is cached for 5 minutes), or the
   `kairox_session` cookie (HttpOnly, SameSite=Strict, Secure on HTTPS).
-- Telnet: `auth <key>` with write permission, required as the first command
-  in authenticated mode; a wrong key closes the connection in any mode.
-- TLS uses rustls with the aws-lc-rs provider (TLS 1.2 and 1.3) for HTTPS,
-  telnet and Cassandra. Users, groups, per-metric ACLs and the audit log
+- TLS uses rustls with the aws-lc-rs provider (TLS 1.2 and 1.3) for HTTPS
+  and Cassandra. Users, groups, per-metric ACLs and the audit log
   follow in phase 2.
 
 ## Cluster

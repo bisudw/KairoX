@@ -1,7 +1,7 @@
 //! Security: setup, login, API keys and access modes over the REST API.
 
 use axum::{Router, body::Body, http::Request};
-use kairox_api::{ApiOptions, router_with};
+use kairox_api::{Api, ApiOptions, Limits, router_with};
 use kairox_auth::{AccessMode, Security};
 use kairox_integration_tests::send_full;
 use kairox_storage::memory::MemoryStore;
@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 fn app(mode: AccessMode) -> (Router, Arc<Security>) {
     let security = Arc::new(Security::in_memory(mode));
-    let opts = ApiOptions { security: security.clone(), secure_cookie: true, ui_dir: None };
-    (router_with(Arc::new(MemoryStore::new()), opts), security)
+    let opts = ApiOptions { security: security.clone(), secure_cookie: true, ui_dir: None, admin: true };
+    (router_with(Api::new(Arc::new(MemoryStore::new()), Limits::default()), opts), security)
 }
 
 fn req(method: &str, path: &str, auth: Option<&str>, cookie: Option<&str>, body: Option<Value>) -> Request<Body> {
@@ -162,8 +162,8 @@ async fn ui_is_served_but_unknown_api_paths_are_404() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("index.html"), "<html>ui</html>").unwrap();
     let security = Arc::new(Security::in_memory(AccessMode::Passwordless));
-    let opts = ApiOptions { security, secure_cookie: false, ui_dir: Some(dir.path().to_path_buf()) };
-    let app = router_with(Arc::new(MemoryStore::new()), opts);
+    let opts = ApiOptions { security, secure_cookie: false, ui_dir: Some(dir.path().to_path_buf()), admin: true };
+    let app = router_with(Api::new(Arc::new(MemoryStore::new()), Limits::default()), opts);
     let res =
         tower::ServiceExt::oneshot(app.clone(), req("GET", "/explorer/deep/link", None, None, None)).await.unwrap();
     assert_eq!(res.status(), 200, "client-side routes fall back to index.html");

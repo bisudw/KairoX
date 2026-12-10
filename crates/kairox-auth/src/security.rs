@@ -473,11 +473,6 @@ impl Security {
             Err(AuthError::Forbidden(format!("{need:?} access denied")))
         }
     }
-
-    /// Telnet `auth <key>`: the key must allow writes.
-    pub fn telnet_key_ok(&self, secret: &str) -> bool {
-        matches!(self.key_principal(secret), Some(Principal::ApiKey { permission, .. }) if permission.allows(Permission::Write))
-    }
 }
 
 #[cfg(test)]
@@ -532,7 +527,6 @@ mod tests {
         let basic = format!("Basic {}", STANDARD.encode(format!("x:{rw_secret}")));
         let p = s.authenticate(Some(&basic), None).await.unwrap();
         assert!(s.authorize(&p, Need::Write).is_ok());
-        assert!(s.telnet_key_ok(&rw_secret) && !s.telnet_key_ok(&ro_secret));
         assert!(s.authenticate(Some("Bearer kx_nope"), None).await.is_err());
 
         assert_eq!(s.list_keys().len(), 2);
@@ -546,10 +540,9 @@ mod tests {
         let store: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
         let s = Security::open(AccessMode::Authenticated, store.clone()).await;
         s.setup(&s.setup_token().unwrap(), "correct horse battery").await.unwrap();
-        let (_, secret) = s.create_key("k", Permission::Write).await.unwrap();
+        s.create_key("k", Permission::Write).await.unwrap();
         let s2 = Security::open(AccessMode::Authenticated, store).await;
         assert!(s2.admin_set() && s2.setup_token().is_none());
         assert!(s2.login("admin", "correct horse battery").await.is_ok());
-        assert!(s2.telnet_key_ok(&secret));
     }
 }

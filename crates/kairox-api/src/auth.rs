@@ -40,6 +40,9 @@ pub struct AuthState {
 
 /// What a request needs, from its method and path.
 pub fn need_for(method: &Method, path: &str) -> Need {
+    if path == "/metrics" {
+        return Need::Read;
+    }
     let Some(api) = path.strip_prefix("/api/v1/") else {
         // The web UI's static files: the UI logs in through the API.
         return Need::Nothing;

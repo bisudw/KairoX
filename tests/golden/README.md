@@ -20,7 +20,7 @@ Run KairosDB 1.3.0 with its default H2 datastore (Java 8), on port 18080:
 
 ```sh
 tar xzf kairosdb-1.3.0-1.tar.gz && cd kairosdb
-sed -i 's/port: 8080/port: 18080/; s/port: 4242/port: 14242/' conf/kairosdb.conf
+sed -i 's/port: 8080/port: 18080/; s/port: 4242/port: 14242/' conf/kairosdb.conf  # KairosDB's own telnet port, unused
 JAVA_HOME=/path/to/jdk8 bin/kairosdb.sh run
 python3 tests/golden/record.py http://127.0.0.1:18080
 ```

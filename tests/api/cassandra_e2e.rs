@@ -1,4 +1,4 @@
-//! End to end on the production stack: REST and telnet into the WAL, the
+//! End to end on the production stack: REST into the WAL, the
 //! WAL flushed into a real Cassandra, queries back out.
 //!
 //! Set `KAIROX_TEST_CASSANDRA=host:9042` to run; skipped otherwise.

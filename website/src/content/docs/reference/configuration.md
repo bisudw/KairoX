@@ -21,8 +21,12 @@ In phase 2 every setting will also be editable in the web UI.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `listen` | `"0.0.0.0:8080"` | Address for the REST API and UI |
+| `listen` | `"0.0.0.0:8080"` | Address for the REST API, `/metrics` and (by default) the UI |
 | `ui_dir` | `/usr/share/kairox/ui` if present | Built web UI files |
+| `admin_listen` | not set | Separate address for the web UI and the login, password and API key endpoints, e.g. `"127.0.0.1:8081"`. When set, `listen` serves only the data API and `/metrics` |
+| `max_concurrent_queries` | 2 × CPUs | Queries running at once; writes never wait for a slot |
+| `query_queue_timeout_secs` | `10` | How long a query waits for a slot before it gets 503 |
+| `max_clock_drift_secs` | `300` | Points further ahead of the server clock are counted (`kairox_future_points_total`) and logged once a minute |
 
 ### `[http.tls]`
 
@@ -33,16 +37,6 @@ In phase 2 every setting will also be editable in the web UI.
 
 When set, the port serves HTTPS only. Send `SIGHUP` (`systemctl reload
 kairox`) after renewing the files. See [TLS](../../security/tls/).
-
-## `[telnet]`
-
-| Key | Default | Meaning |
-|---|---|---|
-| `enabled` | `true` | Run the telnet listener |
-| `listen` | `"0.0.0.0:4242"` | Address |
-
-`[telnet.tls]` takes `cert_file` and `key_file`. When set, plain-text clients
-can no longer connect.
 
 ## `[storage]`
 
@@ -102,13 +96,6 @@ data_dir = "/var/lib/kairox"
 listen = "0.0.0.0:8443"
 
 [http.tls]
-cert_file = "/etc/kairox/tls/server.pem"
-key_file = "/etc/kairox/tls/server.key"
-
-[telnet]
-listen = "0.0.0.0:4242"
-
-[telnet.tls]
 cert_file = "/etc/kairox/tls/server.pem"
 key_file = "/etc/kairox/tls/server.key"
 

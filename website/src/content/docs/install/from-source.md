@@ -59,12 +59,12 @@ crates/
   kairox-wal                write-ahead log
   kairox-storage            storage traits, in-memory backend, conformance suite
   kairox-storage-cassandra  Cassandra 5 backend
-  kairox-ingest             REST JSON and telnet parsers
+  kairox-ingest             REST JSON parser
   kairox-query              query engine: filters, group_by, aggregators
   kairox-auth               access modes, API keys, ACLs
   kairox-cluster            node roles, discovery, gossip, shards
   kairox-connector-sdk      SDK for OPC UA / MQTT / ... connectors
-  kairox-api                HTTP and telnet listeners (axum)
+  kairox-api                HTTP API (axum)
   kairox-server             the kairox binary and its config
 frontend/                   web UI (React, TypeScript, Vite, Tabler)
 tests/                      API integration tests, KairosDB golden tests
