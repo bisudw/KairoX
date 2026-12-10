@@ -63,5 +63,8 @@ nosniff` and `Referrer-Policy: no-referrer`. Over HTTPS, responses also carry
 
 ## OpenAPI
 
-An OpenAPI spec generated from the server code (utoipa), with TypeScript
-types for the UI, is planned to finish phase 1.
+The server describes its API in OpenAPI 3.1 at `GET /api/v1/openapi.json`
+(no credentials needed). Load it into Swagger UI, Postman or a client
+generator. The same file is in the repository as
+[`docs/openapi.json`](https://github.com/bisudw/KairoX/blob/main/docs/openapi.json),
+and the web UI generates its TypeScript types from it.

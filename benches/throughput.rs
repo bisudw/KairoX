@@ -10,7 +10,7 @@
 //! 2. Cassandra (when `KAIROX_TEST_CASSANDRA` is set): points written
 //!    through the WAL and flushed into Cassandra, then a 1-hour query.
 
-use kairox_core::{Value, WriteBatch};
+use kairox_core::{Point, Value, WriteBatch};
 use kairox_storage::buffered::{BufferConfig, BufferedStore};
 use kairox_storage::{PointStore, TagFilter};
 use kairox_storage_cassandra::{CassandraConfig, CassandraStore};
@@ -26,7 +26,7 @@ fn batches(series: usize, per_series: usize, offset: usize) -> Vec<WriteBatch> {
             name: "bench.cpu".into(),
             tags: [("host".to_string(), format!("h{s}")), ("dc".to_string(), format!("dc{}", s % 4))].into(),
             points: (0..per_series)
-                .map(|i| (BASE + ((offset + i) as i64) * 1000, Value::Double((offset + i) as f64)))
+                .map(|i| Point::new(BASE + ((offset + i) as i64) * 1000, Value::Double((offset + i) as f64)))
                 .collect(),
         })
         .collect()

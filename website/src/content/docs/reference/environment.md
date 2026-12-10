@@ -10,7 +10,7 @@ They are handy in containers.
 |---|---|---|
 | `KAIROX_CONFIG` | Path of the config file (when `--config` is not given) | `/etc/kairox/kairox.toml` |
 | `KAIROX_LISTEN` | `[http] listen` | `0.0.0.0:8080` |
-| `KAIROX_TELNET_LISTEN` | `[telnet] listen` | `0.0.0.0:4242` |
+| `KAIROX_ADMIN_LISTEN` | `[http] admin_listen` | `127.0.0.1:8081` |
 | `KAIROX_DATA_DIR` | `[node] data_dir` | `/var/lib/kairox` |
 | `KAIROX_CASSANDRA` | Selects the Cassandra backend and sets `contact_points` (comma-separated) | `c1:9042,c2:9042,c3:9042` |
 | `KAIROX_ACCESS_MODE` | `[security] access_mode` | `authenticated` |

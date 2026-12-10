@@ -1,4 +1,4 @@
-//! TLS for the HTTP and telnet listeners (rustls with the aws-lc-rs
+//! TLS for the HTTP listeners (rustls with the aws-lc-rs
 //! provider; TLS 1.2 and 1.3 only).
 //!
 //! Certificates and keys are PEM files. The certificate file holds the
@@ -10,7 +10,6 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use std::path::Path;
 use std::sync::Arc;
-pub use tokio_rustls::TlsAcceptor;
 
 /// The crypto provider used everywhere, so the choice never depends on
 /// which rustls features other crates enable.

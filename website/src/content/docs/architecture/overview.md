@@ -10,11 +10,11 @@ installs run one or a few `all` nodes; large installs split the roles so
 ingest and dashboards scale independently (phase 3).
 
 ```
-             load balancer (HTTP L7, telnet L4)
+                  load balancer (HTTP)
                  |                      |
         +--------+-------+     +--------+-------+
         | ingest nodes   |     | query nodes    |---- UI, query API
-        | REST, telnet,  |     | plan, fan out, |
+        | REST,          |     | plan, fan out, |
         | connectors     |<----| aggregate      |  (unflushed tails)
         | WAL + tails    |     +--------+-------+
         +--------+-------+              |
@@ -30,7 +30,7 @@ leader election uses a Cassandra lightweight-transaction lease.
 
 ## Write path
 
-1. A client posts JSON, sends a telnet line, or a connector sends a batch.
+1. A client posts JSON, or a connector sends a batch.
 2. The ingest parser turns it into write batches and validates them.
 3. ACL check per distinct metric (phase 2). A denied metric rejects the
    whole batch.

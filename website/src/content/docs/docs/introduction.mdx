@@ -10,8 +10,8 @@ measurements such as temperatures, pressures, flow rates, energy readings and
 machine counters, and answers questions about them over time: averages per
 shift, rates of change, percentiles, totals per day.
 
-It is a **drop-in replacement for KairosDB 1.3**. The REST endpoints, the
-telnet `put` protocol and the query JSON are the same, so existing collectors,
+It is a **drop-in replacement for KairosDB 1.3**. The REST endpoints and
+the query JSON are the same, so existing collectors,
 scripts and dashboards keep working when you point them at KairoX.
 
 ## Why a new engine
@@ -51,7 +51,7 @@ API and rebuilds everything behind it.
 ## Project status
 
 KairoX is in active development. Phase 1, the compatible core engine, is
-merged: REST and telnet ingest, the binary WAL, the Cassandra 5 backend with
+merged: REST ingest, the binary WAL, the Cassandra 5 backend with
 a tag index, 15 aggregators, the query explorer UI, TLS and API keys. Phase 2
 works towards full KairosDB parity. See the [roadmap](../../project/roadmap/).
 

@@ -54,8 +54,9 @@ export default defineConfig({
             { label: 'Writing data', slug: 'api/write' },
             { label: 'Querying data', slug: 'api/query' },
             { label: 'Metadata and deletes', slug: 'api/metadata' },
-            { label: 'Telnet protocol', slug: 'api/telnet' },
             { label: 'Auth and API key endpoints', slug: 'api/auth' },
+            { label: 'Monitoring', slug: 'api/monitoring' },
+            { label: 'Export, import and backup', slug: 'api/jobs' },
           ],
         },
         {

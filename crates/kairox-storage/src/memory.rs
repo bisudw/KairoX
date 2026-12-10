@@ -4,16 +4,19 @@
 
 use crate::{MetaStore, PointStore, SeriesData, SeriesIndex, TagFilter};
 use async_trait::async_trait;
-use kairox_core::{Point, Result, Tags, Timestamp, Value, WriteBatch};
+use kairox_core::{Point, Quality, Result, Tags, Timestamp, Value, WriteBatch};
 use kairox_wal::{Wal, WalConfig, codec};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::RwLock;
 
+/// One series: timestamp -> (value, quality).
+type Series = BTreeMap<Timestamp, (Value, Quality)>;
+
 #[derive(Default)]
 struct Index {
-    /// metric -> tag set -> timestamp -> value
-    metrics: HashMap<String, BTreeMap<Tags, BTreeMap<Timestamp, Value>>>,
+    /// metric -> tag set -> series
+    metrics: HashMap<String, BTreeMap<Tags, Series>>,
     tag_names: BTreeSet<String>,
     tag_values: BTreeSet<String>,
 }
@@ -28,7 +31,12 @@ impl Index {
                 self.tag_values.insert(v.clone());
             }
         }
-        self.metrics.entry(name).or_default().entry(tags).or_default().extend(points);
+        self.metrics
+            .entry(name)
+            .or_default()
+            .entry(tags)
+            .or_default()
+            .extend(points.into_iter().map(|p| (p.ts, (p.value, p.quality))));
     }
 }
 
@@ -81,7 +89,7 @@ impl MemoryStore {
                     self.apply_delete_metric(&d.name);
                 } else {
                     let (start, end) = match d.points.as_slice() {
-                        [(s, _), (e, _)] => (*s, *e),
+                        [s, e] => (s.ts, e.ts),
                         _ => return Err(bad()),
                     };
                     let filter = TagFilter { tags: d.tags.into_iter().map(|(k, v)| (k, split_values(&v))).collect() };
@@ -199,7 +207,7 @@ impl PointStore for MemoryStore {
             .filter(|(tags, _)| filter.matches(tags))
             .map(|(tags, pts)| SeriesData {
                 tags: tags.clone(),
-                points: pts.range(start..=end).map(|(t, v)| (*t, *v)).collect(),
+                points: pts.range(start..=end).map(|(&ts, &(value, quality))| Point { ts, value, quality }).collect(),
             })
             .filter(|s| !s.points.is_empty())
             .collect())
@@ -210,7 +218,7 @@ impl PointStore for MemoryStore {
             let rec = WriteBatch {
                 name: metric.to_string(),
                 tags: filter.tags.iter().map(|(k, v)| (k.clone(), v.join("\u{1}"))).collect(),
-                points: vec![(start, Value::Long(0)), (end, Value::Long(0))],
+                points: vec![Point::new(start, Value::Long(0)), Point::new(end, Value::Long(0))],
             };
             self.log(REC_DELETE_RANGE, &[rec]).await?;
         }

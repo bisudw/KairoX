@@ -48,6 +48,26 @@ The body is an array of metric objects, or a single metric object.
 A series is the metric name plus its full set of tags. Writing the same
 series and timestamp again overwrites the value.
 
+## Data quality
+
+KairoX stores a quality with every value: `good`, `uncertain` or `bad`
+(the OPC UA severities). Values are good unless you say otherwise. Add the
+quality as a third element of a data point, or as a `quality` field next
+to `value`:
+
+```json
+[
+  {"name": "boiler.temp", "tags": {"site": "plant1"},
+   "datapoints": [[1700000000000, 81.2], [1700000001000, 0, "bad"]]},
+  {"name": "boiler.flow", "tags": {"site": "plant1"},
+   "timestamp": 1700000000000, "value": 3.4, "quality": "uncertain"}
+]
+```
+
+A number is read as an OPC UA StatusCode: its top two bits give the
+severity (`0x80340000` is bad). KairosDB clients that never send a quality
+keep working unchanged.
+
 ## Compression
 
 Send `Content-Encoding: gzip` with a gzipped body:

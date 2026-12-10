@@ -16,14 +16,20 @@ Expected responses are recorded once and committed, so CI needs no KairosDB.
 
 ## Re-recording
 
-Run KairosDB 1.3.0 with its default H2 datastore (Java 8), on port 18080:
+With Docker and python3:
 
 ```sh
-tar xzf kairosdb-1.3.0-1.tar.gz && cd kairosdb
-sed -i 's/port: 8080/port: 18080/; s/port: 4242/port: 14242/' conf/kairosdb.conf
-JAVA_HOME=/path/to/jdk8 bin/kairosdb.sh run
-python3 tests/golden/record.py http://127.0.0.1:18080
+tests/golden/record-in-docker.sh          # re-record tests/golden/cases
+tests/golden/record-in-docker.sh --check  # re-record, then replay against KairoX
 ```
+
+It builds `tests/golden/docker/Dockerfile` (KairosDB 1.3.0 with its default
+H2 datastore on Java 8, port 18080), runs `record.py` against it and
+removes the container. The `Golden (KairosDB 1.3)` workflow runs the
+`--check` form monthly and on demand.
+
+Without Docker, run KairosDB 1.3.0 yourself on port 18080 and call
+`python3 tests/golden/record.py http://127.0.0.1:18080`.
 
 ## What the cases established (KairosDB 1.3.0)
 

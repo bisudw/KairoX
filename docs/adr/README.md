@@ -14,3 +14,5 @@ ADR that supersedes it instead). Template: [0000-template.md](0000-template.md).
 | [0007](0007-gossip-wal-split-clusters.md) | Gossip discovery, local WAL, split read/write clusters | Accepted |
 | [0008](0008-linux-first.md) | Linux-first | Accepted |
 | [0009](0009-cargo-workspace-layout.md) | Cargo workspace layout | Accepted |
+| [0010](0010-drop-telnet.md) | Drop the telnet protocol (amends 0003, 0004, 0006) | Accepted |
+| [0011](0011-background-jobs.md) | Background jobs for export, import and backup | Accepted |

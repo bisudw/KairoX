@@ -14,7 +14,7 @@ description: Every planned KairoX feature with its phase and current status.
 | `POST /api/v1/datapoints` (JSON, gzip, array or single object) | 0 | <span class="kx-ok">Done</span> |
 | `POST /api/v1/datapoints/query` with tag filters | 0 | <span class="kx-ok">Done</span> |
 | `metricnames` (with `?prefix=`), `tagnames`, `tagvalues`, `version`, `health/check`, `health/status` | 0–1 | <span class="kx-ok">Done</span> |
-| Telnet listener (`put`, `putm`, `version`, batching, backpressure) | 1 | <span class="kx-ok">Done</span> |
+| Telnet ingest | — | Removed (use REST) |
 | `POST /api/v1/datapoints/query/tags` | 1 | <span class="kx-ok">Done</span> |
 | Delete data points and metrics | 1 | <span class="kx-ok">Done</span> |
 | Group by tag | 0 | <span class="kx-ok">Done</span> |
@@ -27,6 +27,8 @@ description: Every planned KairoX feature with its phase and current status.
 | Metadata, features and admin APIs | 2 | <span class="kx-plan">Planned</span> |
 | Query cache, kill query | 2 | <span class="kx-plan">Planned</span> |
 | Import from an existing KairosDB keyspace | 2 | <span class="kx-plan">Planned</span> |
+| Export to JSON lines (KairosDB export format), CSV or Parquet as a background job | 2 | <span class="kx-ok">Done</span> |
+| Import KairoX and KairosDB export files, write bodies, CSV and Parquet, with dry run | 2 | <span class="kx-ok">Done</span> |
 | Graphite ingest | — | Dropped |
 
 ## Storage
@@ -48,6 +50,7 @@ description: Every planned KairoX feature with its phase and current status.
 | App shell (React, Vite, Tabler, light and dark) | 0 | <span class="kx-wip">In progress</span> |
 | Query explorer | 1 | <span class="kx-ok">Done</span> |
 | Setup, login, API key and password pages | 1 | <span class="kx-ok">Done</span> |
+| Jobs page: export, import, backup, progress, downloads | 2 | <span class="kx-ok">Done</span> |
 | Rollups pages | 2 | <span class="kx-plan">Planned</span> |
 | Settings and connectors pages | 2 | <span class="kx-plan">Planned</span> |
 | Cluster page (nodes, shards, buffers) | 3 | <span class="kx-plan">Planned</span> |
@@ -58,8 +61,8 @@ description: Every planned KairoX feature with its phase and current status.
 |---|---|---|
 | Access modes: passwordless, mixed, authenticated | 1 | <span class="kx-ok">Done</span> |
 | Mandatory admin password (Argon2id), setup token | 1 | <span class="kx-ok">Done</span> |
-| API keys (Bearer or Basic on REST, `auth` on telnet) | 1 | <span class="kx-ok">Done</span> |
-| HTTPS, telnet TLS, Cassandra TLS with optional client certificate | 1 | <span class="kx-ok">Done</span> |
+| API keys (Bearer or Basic on REST) | 1 | <span class="kx-ok">Done</span> |
+| HTTPS, Cassandra TLS with optional client certificate | 1 | <span class="kx-ok">Done</span> |
 | Users, groups, per-metric ACL | 2 | <span class="kx-wip">In progress</span> (pattern matcher) |
 | Audit log | 2 | <span class="kx-plan">Planned</span> |
 | Node-to-node mTLS, client-certificate login | 3–4 | <span class="kx-plan">Planned</span> |
@@ -79,7 +82,7 @@ description: Every planned KairoX feature with its phase and current status.
 
 | Feature | Phase | Status |
 |---|---|---|
-| Data quality per value (OPC UA severities) | 1–2 | <span class="kx-wip">In progress</span> (type only) |
+| Data quality per value (OPC UA severities) | 1–2 | <span class="kx-ok">Done</span> (stored, returned on raw queries, bad values left out of aggregates) |
 | Source and server timestamps | 2 | <span class="kx-plan">Planned</span> |
 | Corrections that keep originals | 2 | <span class="kx-plan">Planned</span> |
 | Annotations | 2 | <span class="kx-plan">Planned</span> |
@@ -88,7 +91,7 @@ description: Every planned KairoX feature with its phase and current status.
 | Connector gRPC interface and SDK | 2 | <span class="kx-wip">In progress</span> (types only) |
 | Deadband and swinging-door compression | 3 | <span class="kx-plan">Planned</span> |
 | ISA-95 asset hierarchy | 3 | <span class="kx-plan">Planned</span> |
-| Clock drift warnings | 1 | <span class="kx-plan">Planned</span> |
+| Clock drift warnings | 1 | <span class="kx-ok">Done</span> |
 
 ## Operations
 
@@ -98,5 +101,9 @@ description: Every planned KairoX feature with its phase and current status.
 | systemd unit with hardening | 0 | <span class="kx-ok">Done</span> |
 | TOML config with environment overrides | 0 | <span class="kx-ok">Done</span> |
 | Graceful shutdown on SIGTERM, TLS reload on SIGHUP | 0–1 | <span class="kx-ok">Done</span> |
-| Prometheus metrics endpoint | 1 | <span class="kx-plan">Planned</span> |
+| Prometheus metrics endpoint (`GET /metrics`) | 1 | <span class="kx-ok">Done</span> |
+| Query slots so heavy queries never hold up writes; optional separate UI/admin port | 1 | <span class="kx-ok">Done</span> |
+| Encrypted configuration and security backup, with preview and restore | 2 | <span class="kx-ok">Done</span> |
+| Scheduled jobs, job files in S3, Azure or GCS | 2 | <span class="kx-plan">Planned</span> |
+| Cassandra snapshot backup and restore from the UI | 3 | <span class="kx-plan">Planned</span> |
 | Helm chart | 3 | <span class="kx-plan">Planned</span> |

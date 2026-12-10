@@ -3,14 +3,19 @@
 //! Panics on the first failure (call it from a `#[test]`).
 
 use crate::{Storage, TagFilter};
-use kairox_core::{Tags, Value, WriteBatch};
+use kairox_core::{Point, Quality, Tags, Value, WriteBatch};
 
 fn tags(pairs: &[(&str, &str)]) -> Tags {
     pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
 
 fn batch(name: &str, t: &[(&str, &str)], points: Vec<(i64, Value)>) -> WriteBatch {
-    WriteBatch { name: name.into(), tags: tags(t), points }
+    WriteBatch { name: name.into(), tags: tags(t), points: points.into_iter().map(|(t, v)| Point::new(t, v)).collect() }
+}
+
+/// Timestamps and values of `points`, for comparisons.
+fn tv(points: &[Point]) -> Vec<(i64, Value)> {
+    points.iter().map(|p| (p.ts, p.value)).collect()
 }
 
 pub async fn run_all<S: Storage + ?Sized>(s: &S) {
@@ -22,6 +27,7 @@ pub async fn run_all<S: Storage + ?Sized>(s: &S) {
     series_lookup(s).await;
     delete_range(s).await;
     delete_metric_then_rewrite(s).await;
+    quality_round_trip(s).await;
     s.health().await.expect("health");
 }
 
@@ -34,7 +40,7 @@ async fn write_then_scan<S: Storage + ?Sized>(s: &S) {
     let got = s.scan("conf.cpu", 0, 10_000, &TagFilter::all()).await.expect("scan");
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].tags, tags(&[("host", "a")]));
-    assert_eq!(got[0].points, vec![(1000, Value::Long(1)), (2000, Value::Double(2.5))]);
+    assert_eq!(tv(&got[0].points), vec![(1000, Value::Long(1)), (2000, Value::Double(2.5))]);
 }
 
 async fn overwrite_same_timestamp<S: Storage + ?Sized>(s: &S) {
@@ -42,7 +48,7 @@ async fn overwrite_same_timestamp<S: Storage + ?Sized>(s: &S) {
         s.write(vec![batch("conf.ow", &[("host", "ow")], vec![(5, Value::Long(v))])]).await.expect("write");
     }
     let got = s.scan("conf.ow", 0, 10, &TagFilter::all()).await.expect("scan");
-    assert_eq!(got[0].points, vec![(5, Value::Long(2))], "same series + timestamp overwrites");
+    assert_eq!(tv(&got[0].points), vec![(5, Value::Long(2))], "same series + timestamp overwrites");
 }
 
 async fn tag_filter_and_range<S: Storage + ?Sized>(s: &S) {
@@ -55,7 +61,7 @@ async fn tag_filter_and_range<S: Storage + ?Sized>(s: &S) {
     .expect("write");
     let got = s.scan("conf.f", 0, 5, &TagFilter::all().with("dc", &["x"])).await.expect("scan");
     assert_eq!(got.len(), 1);
-    assert_eq!(got[0].points, vec![(1, Value::Long(1))], "range is inclusive and filtered");
+    assert_eq!(tv(&got[0].points), vec![(1, Value::Long(1))], "range is inclusive and filtered");
 
     let f = TagFilter::all().with("dc", &["x", "z"]).with("host", &["1"]);
     let got = s.scan("conf.f", 0, 5, &f).await.unwrap();
@@ -63,7 +69,7 @@ async fn tag_filter_and_range<S: Storage + ?Sized>(s: &S) {
 
     let got = s.scan("conf.f", 9, 9, &TagFilter::all()).await.expect("scan");
     assert_eq!(got.len(), 1, "series without points in range are left out");
-    assert_eq!(got[0].points, vec![(9, Value::Long(9))]);
+    assert_eq!(tv(&got[0].points), vec![(9, Value::Long(9))]);
 
     assert!(s.scan("conf.f", 0, 5, &TagFilter::all().with("dc", &["nope"])).await.unwrap().is_empty());
     assert!(s.scan("conf.missing", 0, 5, &TagFilter::all()).await.expect("scan").is_empty());
@@ -80,7 +86,7 @@ async fn long_ranges_and_extremes<S: Storage + ?Sized>(s: &S) {
     pts.sort_by_key(|p| p.0);
     let got = s.scan("conf.long", i64::MIN / 2, i64::MAX / 2, &TagFilter::all()).await.expect("scan");
     assert_eq!(got.len(), 1);
-    assert_eq!(got[0].points, pts, "all points back, sorted");
+    assert_eq!(tv(&got[0].points), pts, "all points back, sorted");
     let all = TagFilter::all();
     let mid = s.scan("conf.long", 1_600_000_000_000 + 100 * DAY, 1_600_000_000_000 + 199 * DAY, &all);
     assert_eq!(mid.await.expect("scan")[0].points.len(), 100);
@@ -116,7 +122,7 @@ async fn delete_range<S: Storage + ?Sized>(s: &S) {
     .expect("write");
     s.delete_range("conf.del", 20, 50, &TagFilter::all()).await.expect("delete_range");
     let got = s.scan("conf.del", 0, 100, &TagFilter::all().with("dc", &["y"])).await.unwrap();
-    let ts: Vec<i64> = got[0].points.iter().map(|p| p.0).collect();
+    let ts: Vec<i64> = got[0].points.iter().map(|p| p.ts).collect();
     assert_eq!(ts, vec![0, 10, 60, 70, 80, 90], "inclusive range deleted");
     s.delete_range("conf.del", 0, 100, &TagFilter::all().with("dc", &["x"])).await.expect("delete_range");
     let got = s.scan("conf.del", 0, 100, &TagFilter::all()).await.unwrap();
@@ -138,6 +144,24 @@ async fn delete_metric_then_rewrite<S: Storage + ?Sized>(s: &S) {
     assert!(s.metric_names().await.unwrap().contains(&"conf.again".to_string()));
     let got = s.scan("conf.again", 0, 10, &TagFilter::all().with("h", &["1"])).await.unwrap();
     assert_eq!(got.len(), 1);
-    assert_eq!(got[0].points, vec![(2, Value::Long(2))]);
+    assert_eq!(tv(&got[0].points), vec![(2, Value::Long(2))]);
     s.delete_metric("conf.never-written").await.expect("deleting an unknown metric is fine");
+}
+
+/// Quality codes are stored with each value and come back unchanged.
+async fn quality_round_trip<S: Storage + ?Sized>(s: &S) {
+    let points = vec![
+        Point::new(1, Value::Long(1)),
+        Point::with_quality(2, Value::Double(2.5), Quality::Uncertain),
+        Point::with_quality(3, Value::Long(-3), Quality::Bad),
+    ];
+    s.write(vec![WriteBatch { name: "conf.quality".into(), tags: tags(&[("h", "1")]), points: points.clone() }])
+        .await
+        .expect("write");
+    let got = s.scan("conf.quality", 0, 10, &TagFilter::all()).await.unwrap();
+    assert_eq!(got[0].points, points, "quality kept per value");
+    // Overwriting a point replaces its quality too.
+    s.write(vec![batch("conf.quality", &[("h", "1")], vec![(3, Value::Long(3))])]).await.expect("write");
+    let got = s.scan("conf.quality", 3, 3, &TagFilter::all()).await.unwrap();
+    assert_eq!(got[0].points, vec![Point::new(3, Value::Long(3))]);
 }

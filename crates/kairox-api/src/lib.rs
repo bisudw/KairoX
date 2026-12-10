@@ -1,4 +1,4 @@
-//! KairosDB-compatible REST API and telnet listener.
+//! KairosDB-compatible REST API.
 //!
 //! | Endpoint                               | Notes                                          |
 //! |----------------------------------------|------------------------------------------------|
@@ -13,15 +13,21 @@
 //! | `GET    /api/v1/version`               |                                                |
 //! | `GET    /api/v1/health/check`          | 204 when storage is healthy, else 503          |
 //! | `GET    /api/v1/health/status`         | JSON list of status lines                      |
+//! | `GET    /metrics`                      | Prometheus text format                         |
 //!
-//! Security endpoints and the access rules are in [`auth`]. Telnet (`put`,
-//! `putm`, `version`, `auth`) is served by [`telnet::serve`]. Anything
+//! Security endpoints and the access rules are in [`auth`]. Anything
 //! outside `/api/` is served from the built web UI, when configured.
 //!
-//! TODO: OpenAPI spec (`utoipa`).
+//! Queries share a fixed number of slots ([`Limits`]) so a burst of heavy
+//! queries (from the UI or any client) cannot starve ingestion.
+//!
+//! The API is described in OpenAPI 3.1 ([`openapi`]), served at
+//! `GET /api/v1/openapi.json`.
 
 pub mod auth;
-pub mod telnet;
+pub mod jobs;
+pub mod metrics;
+pub mod openapi;
 pub mod tls;
 
 use axum::{
@@ -35,11 +41,14 @@ use axum::{
 use kairox_auth::{AccessMode, Security};
 use kairox_query::QueryError;
 use kairox_storage::Storage;
+use metrics::Metrics;
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::Ordering::Relaxed;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::Semaphore;
 use tower_http::decompression::RequestDecompressionLayer;
 
 pub type AppState = Arc<dyn Storage>;
@@ -49,7 +58,58 @@ const BODY_LIMIT: usize = 64 << 20;
 
 pub const VERSION: &str = concat!("KairoX ", env!("CARGO_PKG_VERSION"));
 
-/// How the HTTP API is served.
+/// Query admission and ingest checks.
+#[derive(Debug, Clone)]
+pub struct Limits {
+    /// Queries (query, query/tags, delete) running at once.
+    pub max_concurrent_queries: usize,
+    /// How long a query waits for a slot before it gets 503.
+    pub query_queue_timeout: Duration,
+    /// Points further ahead of the server clock than this are counted and
+    /// logged as clock drift (they are still stored).
+    pub max_clock_drift: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        Limits {
+            max_concurrent_queries: cpus * 2,
+            query_queue_timeout: Duration::from_secs(10),
+            max_clock_drift: Duration::from_secs(300),
+        }
+    }
+}
+
+/// State shared by every listener of one node.
+pub struct Api {
+    store: AppState,
+    metrics: Metrics,
+    query_slots: Semaphore,
+    limits: Limits,
+    /// Last clock drift warning (ms since epoch), to log at most once a minute.
+    last_drift_log: std::sync::atomic::AtomicI64,
+}
+
+impl Api {
+    pub fn new(store: AppState, limits: Limits) -> Arc<Api> {
+        Arc::new(Api {
+            store,
+            metrics: Metrics::default(),
+            query_slots: Semaphore::new(limits.max_concurrent_queries.max(1)),
+            limits,
+            last_drift_log: Default::default(),
+        })
+    }
+
+    pub fn metrics(&self) -> &Metrics {
+        &self.metrics
+    }
+}
+
+type Ctx = Arc<Api>;
+
+/// How one HTTP listener is served.
 #[derive(Clone)]
 pub struct ApiOptions {
     pub security: Arc<Security>,
@@ -57,24 +117,38 @@ pub struct ApiOptions {
     pub secure_cookie: bool,
     /// Directory of the built web UI (`frontend/dist`); `None` serves no UI.
     pub ui_dir: Option<PathBuf>,
+    /// Serve the login, password and API key endpoints. Off on the data
+    /// listener when a separate admin listener is configured.
+    pub admin: bool,
+    /// Background jobs (export, import, backup), served with the admin
+    /// endpoints. `None` serves no job endpoints.
+    pub jobs: Option<kairox_jobs::Jobs>,
 }
 
 /// The API in passwordless mode with in-memory security records and no UI
 /// (tests and embedding).
 pub fn router(store: AppState) -> Router {
     router_with(
-        store,
+        Api::new(store, Limits::default()),
         ApiOptions {
             security: Arc::new(Security::in_memory(AccessMode::Passwordless)),
             secure_cookie: false,
             ui_dir: None,
+            admin: true,
+            jobs: None,
         },
     )
 }
 
-pub fn router_with(store: AppState, opts: ApiOptions) -> Router {
+pub fn router_with(api: Arc<Api>, opts: ApiOptions) -> Router {
     let auth_state = auth::AuthState { security: opts.security.clone(), secure_cookie: opts.secure_cookie };
-    let mut app = data_routes(store).merge(auth::routes(auth_state.clone()));
+    let mut app = data_routes(api);
+    if opts.admin {
+        app = app.merge(auth::routes(auth_state.clone()));
+        if let Some(j) = opts.jobs {
+            app = app.merge(jobs::routes(jobs::JobsState { jobs: j, security: opts.security.clone() }));
+        }
+    }
     // Unknown API paths answer 404 JSON, never the UI's index.html.
     app = app.route("/api/{*rest}", axum::routing::any(api_not_found));
     if let Some(dir) = opts.ui_dir {
@@ -99,7 +173,7 @@ pub fn router_with(store: AppState, opts: ApiOptions) -> Router {
         .layer(axum::extract::DefaultBodyLimit::max(BODY_LIMIT))
 }
 
-fn data_routes(store: AppState) -> Router {
+fn data_routes(api: Ctx) -> Router {
     Router::new()
         .route("/api/v1/datapoints", post(write))
         .route("/api/v1/datapoints/query", post(query))
@@ -110,9 +184,11 @@ fn data_routes(store: AppState) -> Router {
         .route("/api/v1/tagnames", get(tag_names))
         .route("/api/v1/tagvalues", get(tag_values))
         .route("/api/v1/version", get(version))
+        .route("/api/v1/openapi.json", get(openapi_json))
         .route("/api/v1/health/check", get(health))
         .route("/api/v1/health/status", get(status))
-        .with_state(store)
+        .route("/metrics", get(prometheus))
+        .with_state(api)
 }
 
 async fn api_not_found(uri: axum::http::Uri) -> Response {
@@ -152,56 +228,129 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-async fn write(State(store): State<AppState>, body: Bytes) -> Response {
-    let body = match parse_json(&body) {
+async fn write(State(api): State<Ctx>, body: Bytes) -> Response {
+    let m = &api.metrics;
+    m.write_requests.fetch_add(1, Relaxed);
+    let batches = match parse_json(&body)
+        .and_then(|b| kairox_ingest::json::parse(&b).map_err(|e| errors(StatusCode::BAD_REQUEST, e)))
+    {
         Ok(b) => b,
-        Err(r) => return r,
+        Err(r) => {
+            m.write_rejected.fetch_add(1, Relaxed);
+            return r;
+        }
     };
-    let batches = match kairox_ingest::json::parse(&body) {
-        Ok(b) => b,
-        Err(e) => return errors(StatusCode::BAD_REQUEST, e),
-    };
-    match store.write(batches).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => storage_error(e),
+    let points: usize = batches.iter().map(|b| b.points.len()).sum();
+    check_clock_drift(&api, &batches);
+    match api.store.write(batches).await {
+        Ok(()) => {
+            m.points_received.fetch_add(points as u64, Relaxed);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => {
+            if matches!(e, kairox_core::Error::Unavailable(_)) {
+                m.write_unavailable.fetch_add(1, Relaxed);
+            }
+            storage_error(e)
+        }
     }
 }
 
-async fn query(State(store): State<AppState>, body: Bytes) -> Response {
+/// Count points stamped further ahead of the server clock than
+/// `max_clock_drift` and log the worst one at most once a minute. A client
+/// whose clock runs ahead writes data that later queries for "now" miss.
+fn check_clock_drift(api: &Api, batches: &[kairox_core::WriteBatch]) {
+    let now = now_ms();
+    let limit = now + api.limits.max_clock_drift.as_millis() as i64;
+    let mut ahead = 0u64;
+    let mut worst: Option<(&str, i64)> = None;
+    for b in batches {
+        for ts in b.points.iter().map(|p| p.ts) {
+            if ts > limit {
+                ahead += 1;
+                if worst.is_none_or(|(_, w)| ts > w) {
+                    worst = Some((&b.name, ts));
+                }
+            }
+        }
+    }
+    let Some((metric, ts)) = worst else { return };
+    let m = &api.metrics;
+    m.future_points.fetch_add(ahead, Relaxed);
+    m.max_future_ms.fetch_max(ts - now, Relaxed);
+    let last = api.last_drift_log.load(Relaxed);
+    if now - last >= 60_000 && api.last_drift_log.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
+        tracing::warn!(
+            metric,
+            points = ahead,
+            ahead_seconds = (ts - now) / 1000,
+            "clock drift: points are timestamped ahead of the server clock; check the sender's clock (NTP)"
+        );
+    }
+}
+
+/// Wait for a query slot; 503 when none frees up in time.
+async fn query_slot(api: &Api) -> Result<tokio::sync::SemaphorePermit<'_>, Response> {
+    match tokio::time::timeout(api.limits.query_queue_timeout, api.query_slots.acquire()).await {
+        Ok(Ok(p)) => Ok(p),
+        _ => {
+            api.metrics.queries_rejected.fetch_add(1, Relaxed);
+            Err(errors(StatusCode::SERVICE_UNAVAILABLE, vec!["too many queries are running; retry shortly".into()]))
+        }
+    }
+}
+
+/// Run one query under a slot, with metrics.
+async fn run_query<T>(api: &Api, f: impl Future<Output = Result<T, QueryError>>) -> Result<T, Response> {
+    let _slot = query_slot(api).await?;
+    let m = &api.metrics;
+    m.queries.fetch_add(1, Relaxed);
+    m.queries_in_flight.fetch_add(1, Relaxed);
+    let t = Instant::now();
+    let r = f.await;
+    m.queries_in_flight.fetch_sub(1, Relaxed);
+    m.query_micros.fetch_add(t.elapsed().as_micros() as u64, Relaxed);
+    r.map_err(|e| {
+        m.query_errors.fetch_add(1, Relaxed);
+        query_error(e)
+    })
+}
+
+async fn query(State(api): State<Ctx>, body: Bytes) -> Response {
     let req = match parse_query(&body) {
         Ok(r) => r,
         Err(r) => return r,
     };
-    match kairox_query::execute(store.as_ref(), req, now_ms()).await {
+    match run_query(&api, kairox_query::execute(api.store.as_ref(), req, now_ms())).await {
         Ok(v) => Json(v).into_response(),
-        Err(e) => query_error(e),
+        Err(r) => r,
     }
 }
 
-async fn query_tags(State(store): State<AppState>, body: Bytes) -> Response {
+async fn query_tags(State(api): State<Ctx>, body: Bytes) -> Response {
     let req = match parse_query(&body) {
         Ok(r) => r,
         Err(r) => return r,
     };
-    match kairox_query::query_tags(store.as_ref(), req, now_ms()).await {
+    match run_query(&api, kairox_query::query_tags(api.store.as_ref(), req, now_ms())).await {
         Ok(v) => Json(v).into_response(),
-        Err(e) => query_error(e),
+        Err(r) => r,
     }
 }
 
-async fn delete_points(State(store): State<AppState>, body: Bytes) -> Response {
+async fn delete_points(State(api): State<Ctx>, body: Bytes) -> Response {
     let req = match parse_query(&body) {
         Ok(r) => r,
         Err(r) => return r,
     };
-    match kairox_query::delete(store.as_ref(), req, now_ms()).await {
+    match run_query(&api, kairox_query::delete(api.store.as_ref(), req, now_ms())).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => query_error(e),
+        Err(r) => r,
     }
 }
 
-async fn delete_metric(State(store): State<AppState>, Path(name): Path<String>) -> Response {
-    match store.delete_metric(&name).await {
+async fn delete_metric(State(api): State<Ctx>, Path(name): Path<String>) -> Response {
+    match api.store.delete_metric(&name).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => storage_error(e),
     }
@@ -214,8 +363,8 @@ fn results(r: kairox_core::Result<Vec<String>>) -> Response {
     }
 }
 
-async fn metric_names(State(store): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Response {
-    let r = store.metric_names().await.map(|mut names| {
+async fn metric_names(State(api): State<Ctx>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let r = api.store.metric_names().await.map(|mut names| {
         if let Some(prefix) = q.get("prefix") {
             names.retain(|n| n.starts_with(prefix.as_str()));
         }
@@ -224,20 +373,25 @@ async fn metric_names(State(store): State<AppState>, Query(q): Query<HashMap<Str
     results(r)
 }
 
-async fn tag_names(State(store): State<AppState>) -> Response {
-    results(store.tag_names().await)
+async fn tag_names(State(api): State<Ctx>) -> Response {
+    results(api.store.tag_names().await)
 }
 
-async fn tag_values(State(store): State<AppState>) -> Response {
-    results(store.tag_values().await)
+async fn tag_values(State(api): State<Ctx>) -> Response {
+    results(api.store.tag_values().await)
+}
+
+async fn openapi_json() -> impl IntoResponse {
+    static SPEC: std::sync::LazyLock<String> = std::sync::LazyLock::new(openapi::json);
+    ([(axum::http::header::CONTENT_TYPE, "application/json")], SPEC.as_str())
 }
 
 async fn version() -> Json<serde_json::Value> {
     Json(json!({ "version": VERSION }))
 }
 
-async fn health(State(store): State<AppState>) -> StatusCode {
-    match store.health().await {
+async fn health(State(api): State<Ctx>) -> StatusCode {
+    match api.store.health().await {
         Ok(()) => StatusCode::NO_CONTENT,
         Err(e) => {
             tracing::warn!(error = %e, "health check failed");
@@ -246,6 +400,11 @@ async fn health(State(store): State<AppState>) -> StatusCode {
     }
 }
 
-async fn status(State(store): State<AppState>) -> Json<serde_json::Value> {
-    Json(json!(store.status().await))
+async fn status(State(api): State<Ctx>) -> Json<serde_json::Value> {
+    Json(json!(api.store.status().await))
+}
+
+async fn prometheus(State(api): State<Ctx>) -> Response {
+    let body = api.metrics.render(&api.store.metrics());
+    ([(axum::http::header::CONTENT_TYPE, "text/plain; version=0.0.4")], body).into_response()
 }

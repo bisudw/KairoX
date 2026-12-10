@@ -99,6 +99,21 @@ pub trait MetaStore: Send + Sync {
             Err(e) => vec![format!("Datastore-Query: FAIL ({e})")],
         }
     }
+
+    /// Backend gauges and counters for `GET /metrics`.
+    fn metrics(&self) -> Vec<Metric> {
+        Vec::new()
+    }
+}
+
+/// One Prometheus sample exported by a backend.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Metric {
+    /// Full name, e.g. `kairox_wal_backlog_records`.
+    pub name: &'static str,
+    pub help: &'static str,
+    pub counter: bool,
+    pub value: f64,
 }
 
 /// Everything a KairoX node needs from a backend.

@@ -1,0 +1,617 @@
+//! Background jobs (ADR 0011).
+//!
+//! A job is started over the API (the UI's Jobs page), runs on this node at
+//! low priority, reports progress, can be cancelled, and leaves files that
+//! can be downloaded until they expire. Kinds:
+//!
+//! - [`export`]: chosen metrics and a time range to JSON lines (KairosDB's
+//!   own export format), CSV or Parquet, with a manifest of checksums.
+//! - [`import`]: the same files, or a KairosDB write body, back in through
+//!   the normal write path. A dry run only validates.
+//! - [`backup`]: the security records and the config file in one
+//!   passphrase-encrypted file; [`backup::restore`] reads it back.
+//!
+//! Job records are small JSON documents in a [`SecretStore`]-shaped table
+//! (Cassandra `<keyspace>.jobs`, or a file for the memory backend), so they
+//! survive restarts. Files live under [`JobsConfig::dir`]. A job that was
+//! running when the node stopped starts again from the beginning (exports
+//! and imports overwrite, so a rerun gives the same result).
+
+pub mod backup;
+pub mod export;
+pub mod import;
+
+use kairox_auth::SecretStore;
+use kairox_core::{Error, Result};
+use kairox_storage::Storage;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::Semaphore;
+
+const RECORD_PREFIX: &str = "job/";
+
+/// Where and how jobs run.
+#[derive(Debug, Clone)]
+pub struct JobsConfig {
+    /// Job files (exports, uploads, backups), one directory per job.
+    pub dir: PathBuf,
+    /// Jobs running at once; the rest wait in the queue.
+    pub max_concurrent: usize,
+    /// Points per second each job may read or write, so jobs never crowd
+    /// out ingestion and queries. 0 = no limit.
+    pub points_per_sec: u64,
+    /// How long finished jobs and their files are kept.
+    pub retention: Duration,
+}
+
+impl JobsConfig {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        JobsConfig {
+            dir: dir.into(),
+            max_concurrent: 1,
+            points_per_sec: 500_000,
+            retention: Duration::from_secs(7 * 24 * 3600),
+        }
+    }
+}
+
+/// What a job does. Serialized with a `type` field.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum JobSpec {
+    Export(export::ExportSpec),
+    Import(import::ImportSpec),
+    ConfigBackup(backup::BackupSpec),
+}
+
+impl JobSpec {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            JobSpec::Export(_) => "export",
+            JobSpec::Import(_) => "import",
+            JobSpec::ConfigBackup(_) => "config_backup",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+impl Status {
+    pub fn finished(self) -> bool {
+        matches!(self, Status::Succeeded | Status::Failed | Status::Cancelled)
+    }
+}
+
+/// Work done so far. `total` is 0 until known.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Progress {
+    pub done: u64,
+    pub total: u64,
+    /// Points read (export) or written (import).
+    pub points: u64,
+}
+
+/// A file a job produced, downloadable until the job expires.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobFile {
+    pub name: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Job {
+    pub id: String,
+    pub spec: JobSpec,
+    pub status: Status,
+    /// Who started it: `admin`, `api_key:<id>` or `anonymous`.
+    pub owner: String,
+    /// Milliseconds since the epoch.
+    pub created: i64,
+    pub started: Option<i64>,
+    pub finished: Option<i64>,
+    /// When the job and its files are deleted.
+    pub expires: Option<i64>,
+    #[serde(default)]
+    pub progress: Progress,
+    #[serde(default)]
+    pub files: Vec<JobFile>,
+    pub error: Option<String>,
+    /// Kind-specific result, e.g. the points per metric of an export.
+    pub summary: Option<serde_json::Value>,
+}
+
+pub(crate) fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
+    use argon2::password_hash::rand_core::{OsRng, RngCore};
+    let mut b = [0u8; N];
+    OsRng.fill_bytes(&mut b);
+    b
+}
+
+pub(crate) fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Size and SHA-256 of a finished file.
+pub(crate) fn describe(path: &Path) -> Result<JobFile> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    let mut bytes = 0u64;
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        bytes += n as u64;
+        h.update(&buf[..n]);
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+    Ok(JobFile { name, bytes, sha256: hex(&h.finalize()) })
+}
+
+/// A file name a job may serve: no path separators, no leading dot.
+pub fn safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Handed to a running job: progress, cancellation and the rate limit.
+pub struct Ctx {
+    pub(crate) jobs: Arc<Inner>,
+    pub(crate) id: String,
+    dir: PathBuf,
+    cancel: Arc<AtomicBool>,
+    started: Instant,
+    last_save: Mutex<Instant>,
+}
+
+impl Ctx {
+    /// The job's own directory.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn store(&self) -> &Arc<dyn Storage> {
+        &self.jobs.store
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// `Err` when the job was cancelled; call between units of work.
+    pub fn check(&self) -> Result<()> {
+        if self.cancelled() { Err(Error::Storage("cancelled".into())) } else { Ok(()) }
+    }
+
+    /// Record progress; saved to the job table at most every 2 seconds.
+    pub async fn progress(&self, p: Progress) {
+        self.jobs.update(&self.id, |j| j.progress = p.clone());
+        let due = {
+            let mut last = self.last_save.lock().unwrap_or_else(|e| e.into_inner());
+            if last.elapsed() >= Duration::from_secs(2) {
+                *last = Instant::now();
+                true
+            } else {
+                false
+            }
+        };
+        if due {
+            self.jobs.save(&self.id).await;
+        }
+    }
+
+    /// Sleep as needed so `points` so far stays under the rate limit.
+    pub async fn pace(&self, points: u64) {
+        let rate = self.jobs.cfg.points_per_sec;
+        if rate == 0 {
+            return;
+        }
+        let due = Duration::from_secs_f64(points as f64 / rate as f64);
+        let elapsed = self.started.elapsed();
+        if due > elapsed {
+            tokio::time::sleep(due - elapsed).await;
+        }
+    }
+
+    pub(crate) fn config_text(&self) -> Option<&str> {
+        self.jobs.config_text.as_deref()
+    }
+
+    pub(crate) fn security_records(&self) -> &Arc<dyn SecretStore> {
+        &self.jobs.security_records
+    }
+}
+
+/// Why a job was not accepted.
+#[derive(Debug)]
+pub enum SubmitError {
+    /// The request is wrong; the message says why.
+    Invalid(String),
+    Storage(Error),
+}
+
+impl std::fmt::Display for SubmitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SubmitError::Invalid(m) => f.write_str(m),
+            SubmitError::Storage(e) => e.fmt(f),
+        }
+    }
+}
+
+impl From<Error> for SubmitError {
+    fn from(e: Error) -> Self {
+        SubmitError::Storage(e)
+    }
+}
+
+/// What a job returns when it succeeds.
+pub struct Outcome {
+    pub files: Vec<JobFile>,
+    pub summary: serde_json::Value,
+}
+
+pub(crate) struct Inner {
+    store: Arc<dyn Storage>,
+    /// Where job records are kept.
+    records: Arc<dyn SecretStore>,
+    /// The security records a configuration backup saves.
+    security_records: Arc<dyn SecretStore>,
+    config_text: Option<String>,
+    cfg: JobsConfig,
+    jobs: Mutex<BTreeMap<String, Job>>,
+    cancel: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// Secrets of queued jobs (backup passphrases), never written to disk.
+    secrets: Mutex<HashMap<String, String>>,
+    slots: Semaphore,
+}
+
+impl Inner {
+    fn update(&self, id: &str, f: impl FnOnce(&mut Job)) -> Option<Job> {
+        let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        let j = jobs.get_mut(id)?;
+        f(j);
+        Some(j.clone())
+    }
+
+    pub(crate) fn get(&self, id: &str) -> Option<Job> {
+        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
+    }
+
+    async fn save(&self, id: &str) {
+        let Some(job) = self.get(id) else { return };
+        let json = serde_json::to_string(&job).expect("job serializes");
+        if let Err(e) = self.records.put(&format!("{RECORD_PREFIX}{id}"), &json).await {
+            tracing::warn!(job = id, error = %e, "saving job record failed");
+        }
+    }
+}
+
+/// The jobs of one node.
+#[derive(Clone)]
+pub struct Jobs {
+    inner: Arc<Inner>,
+}
+
+impl Jobs {
+    /// Load job records, restart interrupted jobs and start the expiry
+    /// sweep. `records` keeps job records; `security_records` are the
+    /// records a configuration backup saves and a restore writes;
+    /// `config_text` is the config file included in backups.
+    pub async fn open(
+        store: Arc<dyn Storage>,
+        records: Arc<dyn SecretStore>,
+        security_records: Arc<dyn SecretStore>,
+        config_text: Option<String>,
+        cfg: JobsConfig,
+    ) -> Result<Jobs> {
+        std::fs::create_dir_all(&cfg.dir)?;
+        let jobs = Jobs {
+            inner: Arc::new(Inner {
+                store,
+                records,
+                security_records,
+                config_text,
+                slots: Semaphore::new(cfg.max_concurrent.max(1)),
+                cfg,
+                jobs: Mutex::default(),
+                cancel: Mutex::default(),
+                secrets: Mutex::default(),
+            }),
+        };
+        let mut restart = Vec::new();
+        let loaded = match jobs.inner.records.list().await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %e, "could not read job records; starting with none");
+                Vec::new()
+            }
+        };
+        for (k, v) in loaded {
+            if !k.starts_with(RECORD_PREFIX) {
+                continue;
+            }
+            let Ok(mut job) = serde_json::from_str::<Job>(&v) else {
+                tracing::warn!(key = k, "skipping unreadable job record");
+                continue;
+            };
+            if !job.status.finished() {
+                if matches!(job.spec, JobSpec::ConfigBackup(_)) {
+                    job.status = Status::Failed;
+                    job.error = Some("the node restarted before the backup finished; start it again".into());
+                    job.finished = Some(now_ms());
+                    job.expires = Some(now_ms() + jobs.inner.cfg.retention.as_millis() as i64);
+                } else {
+                    job.status = Status::Queued;
+                    job.progress = Progress::default();
+                    restart.push(job.id.clone());
+                }
+            }
+            let id = job.id.clone();
+            jobs.inner.jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), job);
+            if !restart.contains(&id) {
+                jobs.inner.save(&id).await;
+            }
+        }
+        for id in restart {
+            tracing::info!(job = id, "restarting a job interrupted by a restart");
+            jobs.spawn(id);
+        }
+        let weak = Arc::downgrade(&jobs.inner);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                let Some(inner) = weak.upgrade() else { break };
+                Jobs { inner }.sweep().await;
+            }
+        });
+        Ok(jobs)
+    }
+
+    pub fn config(&self) -> &JobsConfig {
+        &self.inner.cfg
+    }
+
+    /// The security records backups save and restores replace.
+    pub fn security_records(&self) -> &Arc<dyn SecretStore> {
+        &self.inner.security_records
+    }
+
+    /// A fresh job id and its directory (for uploads before [`Jobs::submit_with_id`]).
+    pub fn new_id(&self) -> Result<(String, PathBuf)> {
+        let id = hex(&random_bytes::<8>());
+        let dir = self.inner.cfg.dir.join(&id);
+        std::fs::create_dir_all(&dir)?;
+        Ok((id, dir))
+    }
+
+    /// Validate and queue a job.
+    pub async fn submit(&self, spec: JobSpec, owner: &str) -> std::result::Result<Job, SubmitError> {
+        let (id, _) = self.new_id()?;
+        self.submit_with_id(id, spec, owner).await
+    }
+
+    pub async fn submit_with_id(
+        &self,
+        id: String,
+        mut spec: JobSpec,
+        owner: &str,
+    ) -> std::result::Result<Job, SubmitError> {
+        if !safe_name(&id) {
+            return Err(SubmitError::Invalid("bad job id".into()));
+        }
+        match &mut spec {
+            JobSpec::Export(e) => e.validate().map_err(SubmitError::Invalid)?,
+            JobSpec::Import(_) => {
+                if !self.inner.cfg.dir.join(&id).join(import::UPLOAD).exists() {
+                    return Err(SubmitError::Invalid("no uploaded file for this import".into()));
+                }
+            }
+            JobSpec::ConfigBackup(b) => {
+                backup::check_passphrase(&b.passphrase).map_err(SubmitError::Invalid)?;
+                let p = std::mem::take(&mut b.passphrase);
+                self.inner.secrets.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), p);
+            }
+        }
+        let job = Job {
+            id: id.clone(),
+            spec,
+            status: Status::Queued,
+            owner: owner.to_string(),
+            created: now_ms(),
+            started: None,
+            finished: None,
+            expires: None,
+            progress: Progress::default(),
+            files: Vec::new(),
+            error: None,
+            summary: None,
+        };
+        self.inner.jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), job.clone());
+        self.inner.save(&id).await;
+        self.spawn(id);
+        Ok(job)
+    }
+
+    /// Every job, newest first.
+    pub fn list(&self) -> Vec<Job> {
+        let mut v: Vec<Job> = self.inner.jobs.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+        v.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| b.id.cmp(&a.id)));
+        v
+    }
+
+    pub fn get(&self, id: &str) -> Option<Job> {
+        self.inner.get(id)
+    }
+
+    /// Ask a queued or running job to stop. `false` if it already finished.
+    pub fn cancel(&self, id: &str) -> bool {
+        let Some(job) = self.inner.get(id) else { return false };
+        if job.status.finished() {
+            return false;
+        }
+        if let Some(c) = self.inner.cancel.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
+            c.store(true, Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Cancel if needed and remove the job with its files.
+    pub async fn delete(&self, id: &str) -> Result<bool> {
+        if self.inner.get(id).is_none() {
+            return Ok(false);
+        }
+        self.cancel(id);
+        self.inner.jobs.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        self.inner.records.delete(&format!("{RECORD_PREFIX}{id}")).await?;
+        let dir = self.inner.cfg.dir.join(id);
+        if dir.exists() {
+            std::fs::remove_dir_all(dir)?;
+        }
+        Ok(true)
+    }
+
+    /// Path of a finished job's file, if it exists.
+    pub fn file(&self, id: &str, name: &str) -> Option<PathBuf> {
+        let job = self.inner.get(id)?;
+        if job.status != Status::Succeeded || !safe_name(name) || !job.files.iter().any(|f| f.name == name) {
+            return None;
+        }
+        let p = self.inner.cfg.dir.join(id).join(name);
+        p.is_file().then_some(p)
+    }
+
+    /// Delete jobs past their expiry, and directories no job owns.
+    pub async fn sweep(&self) {
+        let now = now_ms();
+        let expired: Vec<String> = self
+            .list()
+            .into_iter()
+            .filter(|j| j.status.finished() && j.expires.is_some_and(|e| e <= now))
+            .map(|j| j.id)
+            .collect();
+        for id in expired {
+            if let Err(e) = self.delete(&id).await {
+                tracing::warn!(job = id, error = %e, "deleting an expired job failed");
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(&self.inner.cfg.dir) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                let old = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .map(|t| t.elapsed().unwrap_or_default() > Duration::from_secs(24 * 3600))
+                    .unwrap_or(false);
+                if old && self.inner.get(&name).is_none() {
+                    let _ = std::fs::remove_dir_all(e.path());
+                }
+            }
+        }
+    }
+
+    fn spawn(&self, id: String) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.inner.cancel.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), cancel.clone());
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let _slot = inner.slots.acquire().await.expect("semaphore open");
+            let dir = inner.cfg.dir.join(&id);
+            let Some(job) = inner.get(&id) else { return };
+            let finish = |status: Status, error: Option<String>, outcome: Option<Outcome>| {
+                let retention = inner.cfg.retention.as_millis() as i64;
+                inner.update(&id, |j| {
+                    j.status = status;
+                    j.error = error;
+                    j.finished = Some(now_ms());
+                    j.expires = Some(now_ms() + retention);
+                    if let Some(o) = outcome {
+                        j.files = o.files;
+                        j.summary = Some(o.summary);
+                    }
+                })
+            };
+            if cancel.load(Ordering::Relaxed) {
+                finish(Status::Cancelled, None, None);
+                inner.save(&id).await;
+                return;
+            }
+            inner.update(&id, |j| {
+                j.status = Status::Running;
+                j.started = Some(now_ms());
+            });
+            inner.save(&id).await;
+            tracing::info!(job = id, kind = job.spec.kind(), owner = job.owner, "job started");
+            let _ = std::fs::create_dir_all(&dir);
+            let ctx = Ctx {
+                jobs: inner.clone(),
+                id: id.clone(),
+                dir,
+                cancel: cancel.clone(),
+                started: Instant::now(),
+                last_save: Mutex::new(Instant::now()),
+            };
+            let result = match &job.spec {
+                JobSpec::Export(s) => export::run(&ctx, s).await,
+                JobSpec::Import(s) => import::run(&ctx, s).await,
+                JobSpec::ConfigBackup(_) => {
+                    let pass = inner.secrets.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                    match pass {
+                        Some(p) => backup::run(&ctx, &p).await,
+                        None => Err(Error::Storage("the passphrase is gone; start the backup again".into())),
+                    }
+                }
+            };
+            let done = match result {
+                _ if cancel.load(Ordering::Relaxed) => finish(Status::Cancelled, None, None),
+                Ok(o) => finish(Status::Succeeded, None, Some(o)),
+                Err(e) => finish(Status::Failed, Some(e.to_string()), None),
+            };
+            if let Some(j) = done {
+                tracing::info!(job = id, status = ?j.status, error = ?j.error, "job finished");
+                if j.status != Status::Succeeded {
+                    // Keep nothing half-written.
+                    let _ = std::fs::remove_dir_all(inner.cfg.dir.join(&id));
+                }
+            }
+            inner.save(&id).await;
+            inner.cancel.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        });
+    }
+
+    /// Wait until a job finishes (tests and tools).
+    pub async fn wait(&self, id: &str, timeout: Duration) -> Option<Job> {
+        let end = Instant::now() + timeout;
+        loop {
+            let j = self.get(id)?;
+            if j.status.finished() || Instant::now() >= end {
+                return Some(j);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

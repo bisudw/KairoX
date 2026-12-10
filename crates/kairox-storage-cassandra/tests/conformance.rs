@@ -54,7 +54,7 @@ async fn cassandra_tag_index_at_scale() {
         .map(|i| kairox_core::WriteBatch {
             name: "idx.m".into(),
             tags: [("host".to_string(), format!("h{i}")), ("dc".to_string(), format!("dc{}", i % 3))].into(),
-            points: vec![(1000, kairox_core::Value::Long(i))],
+            points: vec![kairox_core::Point::new(1000, kairox_core::Value::Long(i))],
         })
         .collect();
     store.write(batches).await.expect("write");
@@ -84,6 +84,13 @@ async fn security_records() {
     assert_eq!(all, vec![("admin".into(), "{\"hash\":\"x\"}".into()), ("apikey/1".into(), "b".into())]);
     store.kv_delete("apikey/1").await.unwrap();
     assert_eq!(store.kv_list().await.unwrap().len(), 1);
+
+    // Job records live in their own table.
+    store.jobs_put("job/1", "{}").await.unwrap();
+    assert!(store.jobs_list().await.unwrap().contains(&("job/1".to_string(), "{}".to_string())));
+    assert_eq!(store.kv_list().await.unwrap().len(), 1);
+    store.jobs_delete("job/1").await.unwrap();
+    assert!(!store.jobs_list().await.unwrap().iter().any(|(k, _)| k == "job/1"));
     drop_keyspace(&store).await;
 }
 

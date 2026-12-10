@@ -1,12 +1,31 @@
 import { describe, expect, it } from 'vitest'
-import { alignSeries, buildQuery, DEFAULT_STATE, decodeState, encodeState, newAggregator, seriesLabel } from './build.ts'
+import {
+  alignSeries,
+  buildQuery,
+  DEFAULT_STATE,
+  decodeState,
+  encodeState,
+  newAggregator,
+  qualityFlags,
+  seriesLabel,
+} from './build.ts'
 
 describe('buildQuery', () => {
   it('builds a relative raw query', () => {
     expect(buildQuery({ ...DEFAULT_STATE, metric: ' cpu ' })).toEqual({
       start_relative: { value: 1, unit: 'hours' },
-      metrics: [{ name: 'cpu' }],
+      metrics: [{ name: 'cpu', include_quality: true }],
     })
+  })
+
+  it('flags values whose quality is not good', () => {
+    const flags = qualityFlags([
+      { name: 'm', tags: {}, values: [[1000, 1, 'good'], [2000, 2, 'bad'], [3000, 3, 'uncertain'], [4000, 4]] },
+    ])
+    expect([...flags[0]]).toEqual([
+      [2000, 'bad'],
+      [3000, 'uncertain'],
+    ])
   })
 
   it('adds tags, group_by and an aggregator chain', () => {

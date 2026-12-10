@@ -18,6 +18,7 @@ axum-server.workspace = true
 kairox-api.workspace = true
 kairox-core.workspace = true
 kairox-auth.workspace = true
+kairox-jobs.workspace = true
 kairox-cluster.workspace = true
 kairox-storage.workspace = true
 kairox-storage-cassandra.workspace = true

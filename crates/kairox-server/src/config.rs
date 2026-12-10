@@ -19,10 +19,32 @@ pub const DEFAULT_UI_DIR: &str = "/usr/share/kairox/ui";
 pub struct Config {
     pub node: NodeConfig,
     pub http: HttpConfig,
-    pub telnet: TelnetConfig,
     pub storage: StorageConfig,
     pub wal: WalSettings,
     pub security: SecurityConfig,
+    pub jobs: JobsSettings,
+}
+
+/// Background jobs: export, import, configuration backup.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JobsSettings {
+    /// Job files (exports, uploads, backups). Default `<data_dir>/jobs`.
+    /// Use a shared volume when several nodes serve the UI.
+    pub dir: Option<PathBuf>,
+    /// Jobs running at once. Default 1.
+    pub max_concurrent: usize,
+    /// Points per second each job may read or write (0 = no limit).
+    /// Default 500000.
+    pub points_per_sec: u64,
+    /// Days finished jobs and their files are kept. Default 7.
+    pub retention_days: u64,
+}
+
+impl Default for JobsSettings {
+    fn default() -> Self {
+        JobsSettings { dir: None, max_concurrent: 1, points_per_sec: 500_000, retention_days: 7 }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -41,6 +63,17 @@ pub struct HttpConfig {
     pub tls: Option<TlsFiles>,
     /// Built web UI. Default `/usr/share/kairox/ui` when it exists.
     pub ui_dir: Option<PathBuf>,
+    /// Separate listener for the web UI and the login, password and API key
+    /// endpoints (e.g. `127.0.0.1:8081`). When set, `listen` serves only the
+    /// data API and `/metrics`, so the admin side can be firewalled off.
+    pub admin_listen: Option<String>,
+    /// Queries running at once; more wait for a slot. Default 2 × CPUs.
+    pub max_concurrent_queries: Option<usize>,
+    /// Seconds a query waits for a slot before it gets 503. Default 10.
+    pub query_queue_timeout_secs: u64,
+    /// Warn when written points are this many seconds ahead of the server
+    /// clock. Default 300.
+    pub max_clock_drift_secs: u64,
 }
 
 /// PEM certificate chain and private key. Reloaded on SIGHUP.
@@ -49,15 +82,6 @@ pub struct HttpConfig {
 pub struct TlsFiles {
     pub cert_file: PathBuf,
     pub key_file: PathBuf,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct TelnetConfig {
-    pub enabled: bool,
-    pub listen: String,
-    /// Accept only TLS on the telnet port when set.
-    pub tls: Option<TlsFiles>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -95,12 +119,6 @@ impl Default for WalSettings {
     }
 }
 
-impl Default for TelnetConfig {
-    fn default() -> Self {
-        TelnetConfig { enabled: true, listen: "0.0.0.0:4242".into(), tls: None }
-    }
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
@@ -125,7 +143,15 @@ impl Default for NodeConfig {
 
 impl Default for HttpConfig {
     fn default() -> Self {
-        HttpConfig { listen: "0.0.0.0:8080".into(), tls: None, ui_dir: None }
+        HttpConfig {
+            listen: "0.0.0.0:8080".into(),
+            tls: None,
+            ui_dir: None,
+            admin_listen: None,
+            max_concurrent_queries: None,
+            query_queue_timeout_secs: 10,
+            max_clock_drift_secs: 300,
+        }
     }
 }
 
@@ -144,8 +170,8 @@ impl Config {
             }
             None => Config::default(),
         };
-        if let Ok(v) = std::env::var("KAIROX_TELNET_LISTEN") {
-            cfg.telnet.listen = v;
+        if let Ok(v) = std::env::var("KAIROX_ADMIN_LISTEN") {
+            cfg.http.admin_listen = Some(v).filter(|v| !v.is_empty());
         }
         if let Ok(v) = std::env::var("KAIROX_CASSANDRA") {
             let cps: Vec<String> = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
@@ -186,7 +212,7 @@ mod tests {
         let text = include_str!("../../../deploy/config/kairox.toml");
         let cfg: Config = toml::from_str(text).expect("deploy/config/kairox.toml must parse");
         assert_eq!(cfg.node.data_dir, PathBuf::from("/var/lib/kairox"));
-        assert!(cfg.telnet.enabled);
+        assert!(cfg.http.admin_listen.is_none());
         assert_eq!(cfg.wal.max_bytes, 10 << 30);
     }
 
@@ -218,9 +244,8 @@ mod tests {
             [http]
             listen = "0.0.0.0:8443"
             tls = { cert_file = "/etc/kairox/tls/server.pem", key_file = "/etc/kairox/tls/server.key" }
-            [telnet.tls]
-            cert_file = "a.pem"
-            key_file = "a.key"
+            admin_listen = "127.0.0.1:8081"
+            max_concurrent_queries = 4
             [security]
             access_mode = "authenticated"
             [storage.cassandra]
@@ -229,7 +254,11 @@ mod tests {
             "#,
         )
         .unwrap();
-        assert!(cfg.http.tls.is_some() && cfg.telnet.tls.is_some());
+        assert!(cfg.http.tls.is_some());
+        assert_eq!(cfg.http.admin_listen.as_deref(), Some("127.0.0.1:8081"));
+        assert_eq!(cfg.http.max_concurrent_queries, Some(4));
+        // Telnet was removed: an old [telnet] section is an error, not silently ignored.
+        assert!(toml::from_str::<Config>("[telnet]\nlisten = \"0.0.0.0:4242\"").is_err());
         assert_eq!(cfg.security.access_mode, AccessMode::Authenticated);
         assert!(!cfg.storage.cassandra.unwrap().tls.unwrap().verify_hostname);
     }

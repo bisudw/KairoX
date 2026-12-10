@@ -12,7 +12,7 @@ recorded in [adr/](adr/).
 
 ## Goals
 
-1. **Drop-in for KairosDB 1.3**: same REST, telnet and query JSON, proven by
+1. **Drop-in for KairosDB 1.3**: same REST API and query JSON, proven by
    golden tests against a real KairosDB.
 2. **Industrial historian**: data quality, source and server timestamps,
    corrections that keep originals, historian aggregates, asset hierarchy,
@@ -47,16 +47,15 @@ the issues are the source of truth for status.
 Workspace with storage traits, golden-test harness against KairosDB 1.3, benchmarks, Linux CI. Gate: golden harness green on the prototype's features.
 
 - [x] Cargo workspace, storage traits, UI shell, docs, Linux packaging, CI
-- [ ] Golden-test harness against KairosDB 1.3 in Docker
-- [ ] Ingest and query benchmarks with baseline numbers
-- [ ] Add LICENSE file (Apache-2.0)
-- [ ] Serve the built UI from the Rust server
+- [x] Golden-test harness against KairosDB 1.3 in Docker
+- [x] Ingest and query benchmarks with baseline numbers ([benchmarks.md](benchmarks.md))
+- [x] Add LICENSE file (Apache-2.0)
+- [x] Serve the built UI from the Rust server
 
 ### Phase 1: Compatible core
 
-REST + telnet ingest, binary WAL, Cassandra backend, tag index, 15 aggregators, query explorer UI, TLS, admin password and API keys. Gate: an existing KairosDB client and dashboard work unchanged.
+REST ingest, binary WAL, Cassandra backend, tag index, 15 aggregators, query explorer UI, TLS, admin password and API keys. Gate: an existing KairosDB client and dashboard work unchanged.
 
-- [x] Telnet listener (put/putm, version, backpressure)
 - [x] Binary WAL: segments, CRC, group commit, replay
 - [x] Cassandra 5.0.7+ backend (one row per point; Gorilla blocks to follow)
 - [x] Tag index with roaring bitmaps
@@ -65,14 +64,15 @@ REST + telnet ingest, binary WAL, Cassandra backend, tag index, 15 aggregators, 
 - [x] POST /api/v1/datapoints/query/tags
 - [x] Delete datapoints and metrics
 - [x] Query explorer UI: tag filters, group_by, aggregator chain, uPlot charts
-- [ ] OpenAPI spec (utoipa) and generated TypeScript types
+- [x] OpenAPI spec (utoipa) and generated TypeScript types
 - [x] HTTPS and TLS to Cassandra
 - [x] Mandatory admin password with first-start setup token
-- [x] API keys (Bearer on REST, auth line on telnet)
+- [x] API keys (Bearer or Basic on REST)
 - [x] Access modes: passwordless, mixed, authenticated
-- [ ] Prometheus metrics endpoint
-- [ ] Data quality code stored with every value
-- [ ] Clock drift warning
+- [x] Prometheus metrics endpoint
+- [x] Query slots and optional separate UI/admin listener
+- [x] Data quality code stored with every value
+- [x] Clock drift warning
 
 ### Phase 2: Full parity
 
@@ -84,6 +84,8 @@ All 23 aggregators, all groupers, rollups, metadata/admin APIs, import, users/gr
 - [ ] Metadata, features and admin APIs
 - [ ] Query cache and kill query
 - [ ] Import from an existing KairosDB keyspace
+- [x] Background jobs: export (JSON lines, CSV, Parquet), import with dry run, encrypted configuration backup and restore, Jobs page (ADR 0011)
+- [ ] Scheduled jobs, job files in object storage, encrypted exports
 - [ ] Users, groups and per-metric ACL
 - [ ] Audit log
 - [ ] Every setting editable in the UI

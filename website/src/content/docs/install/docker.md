@@ -22,11 +22,11 @@ config.
 | `/var/lib/kairox` | Volume for the WAL and local state |
 | `/usr/share/kairox/ui` | Web UI files |
 
-Ports: `8080` (HTTP and UI) and `4242` (telnet).
+Port: `8080` (HTTP API and UI).
 
 ```sh
 docker run -d --name kairox \
-  -p 8080:8080 -p 4242:4242 \
+  -p 8080:8080 \
   -v kairox-data:/var/lib/kairox \
   -e KAIROX_CASSANDRA=cassandra-1:9042,cassandra-2:9042 \
   ghcr.io/bisudw/kairox:latest

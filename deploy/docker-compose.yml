@@ -28,7 +28,6 @@ services:
       KAIROX_CASSANDRA: cassandra:9042
     ports:
       - "8080:8080"
-      - "4242:4242"
     volumes:
       - kairox-data:/var/lib/kairox
     depends_on:

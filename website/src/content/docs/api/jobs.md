@@ -1,0 +1,125 @@
+---
+title: Export, import and backup
+description: Background jobs that export data to JSON lines, CSV or Parquet, import files, and back up the security setup.
+---
+
+Exports, imports and configuration backups run as background jobs. Start
+one from the **Jobs** page of the web UI or over the API, leave, and come
+back later. Jobs run one at a time at low priority (see
+[`[jobs]`](../../reference/configuration/#jobs)) so ingestion and queries
+are not slowed. Finished files can be downloaded for 7 days, then the job
+and its files are deleted.
+
+| Endpoint | Needs | |
+|---|---|---|
+| `GET /api/v1/jobs` | read | Your jobs, newest first. The admin sees every job. |
+| `POST /api/v1/jobs` | read; backup: admin | Start an export or a configuration backup |
+| `POST /api/v1/jobs/import` | write | Upload a file and import it |
+| `GET /api/v1/jobs/{id}` | read | One job, with progress |
+| `POST /api/v1/jobs/{id}/cancel` | read | Stop a queued or running job |
+| `DELETE /api/v1/jobs/{id}` | read | Delete the job and its files |
+| `GET /api/v1/jobs/{id}/files/{name}` | read | Download a file |
+| `POST /api/v1/config/restore` | admin | Preview or apply a configuration backup |
+
+A job belongs to whoever started it (the admin or an API key); others get
+`404` for it.
+
+## Export
+
+```sh
+curl -X POST http://localhost:8080/api/v1/jobs -H 'Content-Type: application/json' -d '{
+  "type": "export",
+  "metrics": ["boiler.*", "line1.speed"],
+  "tags": {"site": ["plant1"]},
+  "start": 1765324800000,
+  "end": 1765411200000,
+  "format": "jsonl",
+  "compression": "zstd"
+}'
+```
+
+| Field | Default | |
+|---|---|---|
+| `metrics` | required | Names, or patterns with `*` |
+| `tags` | all series | Each tag maps to the accepted values |
+| `start`, `end` | `end`: now | Milliseconds since the epoch, inclusive |
+| `format` | `jsonl` | `jsonl`, `csv` or `parquet` |
+| `compression` | `zstd` | `zstd`, `gzip` or `none` (Parquet always compresses inside) |
+
+The answer is the job (`202`). Poll `GET /api/v1/jobs/{id}` until `status`
+is `succeeded`, then download the files it lists:
+
+- `data.jsonl.zst` (or `.csv`, `.parquet`, ...): the data.
+- `manifest.json`: KairoX version, time range, points per metric, metric
+  names that were not found, and the SHA-256 of the data file.
+
+| Format | Layout |
+|---|---|
+| `jsonl` | One `{"name", "tags", "datapoints"}` object per line, KairosDB's own export layout. Values with a quality other than good carry it as a third element. KairosDB can import it. |
+| `csv` | `metric,timestamp,value,quality,tags`; `tags` is a JSON object. Whole doubles keep a `.0` so longs and doubles survive a round trip. |
+| `parquet` | Columns `metric`, `tags` (JSON), `timestamp` (ms, UTC), `value` (double), `value_long` (the exact value of long points, else null), `quality`. |
+
+## Import
+
+The request body is the file, sent as is:
+
+```sh
+curl -X POST --data-binary @data.jsonl.zst \
+  'http://localhost:8080/api/v1/jobs/import?dry_run=true&file_name=data.jsonl.zst'
+```
+
+| Parameter | Default | |
+|---|---|---|
+| `format` | `auto` | `auto`, `jsonl`, `json` (a KairosDB write body), `csv`, `parquet` |
+| `dry_run` | `false` | Check every record and count points, write nothing |
+| `file_name` | | Shown on the job |
+
+KairoX reads its own exports, KairosDB export files and write bodies, CSV
+with at least the columns `metric`, `timestamp` and `value`, and Parquet,
+plain or compressed with gzip or zstd. Every record goes through the same
+checks as [`POST /api/v1/datapoints`](../write/). A point with the same
+series and timestamp replaces the stored one.
+
+Invalid records are skipped. The job's `summary` gives the points written,
+the number of rejected records and the first 20 errors with their line or
+row. Run a dry run first to see them without writing anything.
+
+## Configuration and security backup
+
+An admin can save every security record (the admin password hash, API key
+hashes, and later users and ACL rules) and the config file in one
+encrypted file:
+
+```sh
+curl -u admin -X POST http://localhost:8080/api/v1/jobs \
+  -H 'Content-Type: application/json' \
+  -d '{"type": "config_backup", "passphrase": "a long passphrase", "include_config": true}'
+```
+
+The file (`kairox-config-<time>.kxbackup`) is encrypted with AES-256-GCM
+under a key derived from the passphrase with Argon2id. The passphrase must
+be at least 12 characters. KairoX never stores it, so a lost passphrase
+means the file cannot be restored. The config file may contain the
+Cassandra password. Leave `include_config` off if you do not want it in
+the backup.
+
+To restore, send the file (base64) and the passphrase. Without `confirm`
+the answer is only a preview: which record keys would be added, changed or
+removed. With `"confirm": "RESTORE"` the records are replaced, and records
+missing from the backup are deleted:
+
+```sh
+curl -u admin -X POST http://localhost:8080/api/v1/config/restore \
+  -H 'Content-Type: application/json' \
+  -d "{\"file\": \"$(base64 -w0 kairox-config.kxbackup)\", \"passphrase\": \"a long passphrase\", \"confirm\": \"RESTORE\"}"
+```
+
+The config file is returned in the preview for you to copy into place;
+KairoX does not overwrite it.
+
+## Not yet
+
+Scheduled (repeating) jobs, files in S3, Azure or GCS, encrypted exports,
+and Cassandra snapshot backups (phase 3) are planned. Today job files are
+kept on the node that ran the job; with several nodes serving the UI, put
+`[jobs] dir` on a shared volume.

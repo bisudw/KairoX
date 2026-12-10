@@ -1,0 +1,223 @@
+//! Background jobs over the REST API: export, download, import, ownership,
+//! configuration backup and restore.
+
+use axum::{Router, body::Body, http::Request};
+use base64::Engine;
+use http_body_util::BodyExt;
+use kairox_api::{Api, ApiOptions, Limits, router_with};
+use kairox_auth::{AccessMode, MemorySecretStore, Permission, SecretStore, Security};
+use kairox_integration_tests::send_full;
+use kairox_jobs::{Jobs, JobsConfig};
+use kairox_storage::memory::MemoryStore;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::Duration;
+use tower::ServiceExt;
+
+const PASSWORD: &str = "correct horse battery";
+
+struct Node {
+    app: Router,
+    security: Arc<Security>,
+    secrets: Arc<dyn SecretStore>,
+    _dir: tempfile::TempDir,
+}
+
+async fn node(mode: AccessMode) -> Node {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
+    let security = Arc::new(Security::open(mode, secrets.clone()).await);
+    let store: Arc<dyn kairox_storage::Storage> = Arc::new(MemoryStore::new());
+    let mut cfg = JobsConfig::new(dir.path());
+    cfg.points_per_sec = 0;
+    let jobs =
+        Jobs::open(store.clone(), Arc::new(MemorySecretStore::default()), secrets.clone(), None, cfg).await.unwrap();
+    let opts =
+        ApiOptions { security: security.clone(), secure_cookie: false, ui_dir: None, admin: true, jobs: Some(jobs) };
+    Node { app: router_with(Api::new(store, Limits::default()), opts), security, secrets, _dir: dir }
+}
+
+fn basic(user: &str, pass: &str) -> String {
+    format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}")))
+}
+
+fn req(method: &str, path: &str, auth: Option<&str>, body: Option<Value>) -> Request<Body> {
+    let mut b = Request::builder().method(method).uri(path);
+    if let Some(a) = auth {
+        b = b.header("authorization", a);
+    }
+    match body {
+        Some(v) => b.header("content-type", "application/json").body(Body::from(v.to_string())),
+        None => b.body(Body::empty()),
+    }
+    .unwrap()
+}
+
+async fn raw(app: &Router, r: Request<Body>) -> (u16, axum::http::HeaderMap, Vec<u8>) {
+    let res = app.clone().oneshot(r).await.unwrap();
+    let s = res.status().as_u16();
+    let h = res.headers().clone();
+    (s, h, res.into_body().collect().await.unwrap().to_bytes().to_vec())
+}
+
+async fn wait_done(app: &Router, id: &str, auth: Option<&str>) -> Value {
+    for _ in 0..500 {
+        let (s, _, j) = send_full(app, req("GET", &format!("/api/v1/jobs/{id}"), auth, None)).await;
+        assert_eq!(s, 200, "{j}");
+        if ["succeeded", "failed", "cancelled"].contains(&j["status"].as_str().unwrap()) {
+            return j;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("job {id} did not finish");
+}
+
+#[tokio::test]
+async fn export_download_and_import() {
+    let a = node(AccessMode::Passwordless).await;
+    let body = json!([
+        {"name": "plant.temp", "tags": {"site": "p1"}, "datapoints": [[1000, 1.5], [2000, 2, "bad"]]},
+        {"name": "plant.flow", "tags": {"site": "p2"}, "datapoints": [[1000, 7]]}
+    ]);
+    let (s, _, _) = send_full(&a.app, req("POST", "/api/v1/datapoints", None, Some(body))).await;
+    assert_eq!(s, 204);
+
+    let spec = json!({"type": "export", "metrics": ["plant.*"], "start": 0, "end": 10_000, "format": "jsonl", "compression": "none"});
+    let (s, _, job) = send_full(&a.app, req("POST", "/api/v1/jobs", None, Some(spec))).await;
+    assert_eq!(s, 202, "{job}");
+    let id = job["id"].as_str().unwrap().to_string();
+    let job = wait_done(&a.app, &id, None).await;
+    assert_eq!(job["status"], "succeeded", "{job}");
+    assert_eq!(job["progress"]["points"], 3);
+    assert!(job["expires"].as_i64().unwrap() > job["finished"].as_i64().unwrap());
+
+    let (s, _, list) = send_full(&a.app, req("GET", "/api/v1/jobs", None, None)).await;
+    assert_eq!(s, 200);
+    assert_eq!(list["jobs"].as_array().unwrap().len(), 1);
+
+    let (s, h, file) = raw(&a.app, req("GET", &format!("/api/v1/jobs/{id}/files/data.jsonl"), None, None)).await;
+    assert_eq!(s, 200);
+    assert!(h["content-disposition"].to_str().unwrap().contains("data.jsonl"));
+    assert_eq!(String::from_utf8_lossy(&file).lines().count(), 2);
+    let (s, _, _) = raw(&a.app, req("GET", &format!("/api/v1/jobs/{id}/files/..%2Fx"), None, None)).await;
+    assert_eq!(s, 404);
+
+    // Import the file into another node: dry run first, then for real.
+    let b = node(AccessMode::Passwordless).await;
+    for dry in [true, false] {
+        let r = Request::post(format!("/api/v1/jobs/import?dry_run={dry}&file_name=data.jsonl"))
+            .body(Body::from(file.clone()))
+            .unwrap();
+        let (s, _, job) = send_full(&b.app, r).await;
+        assert_eq!(s, 202, "{job}");
+        let job = wait_done(&b.app, job["id"].as_str().unwrap(), None).await;
+        assert_eq!(job["status"], "succeeded", "{job}");
+        assert_eq!(job["summary"]["points"], 3);
+        assert_eq!(job["spec"]["file_name"], "data.jsonl");
+    }
+    let q = json!({"start_absolute": 0, "metrics": [{"name": "plant.temp", "include_quality": true}]});
+    let (_, _, res) = send_full(&b.app, req("POST", "/api/v1/datapoints/query", None, Some(q))).await;
+    assert_eq!(res["queries"][0]["results"][0]["values"], json!([[1000, 1.5, "good"], [2000, 2, "bad"]]));
+
+    let (s, _, e) = send_full(&b.app, Request::post("/api/v1/jobs/import").body(Body::empty()).unwrap()).await;
+    assert_eq!(s, 400, "{e}");
+    let (s, _, _) = send_full(
+        &a.app,
+        req("POST", "/api/v1/jobs", None, Some(json!({"type": "export", "metrics": [], "start": 0}))),
+    )
+    .await;
+    assert_eq!(s, 400);
+
+    let (s, _, _) = send_full(&a.app, req("DELETE", &format!("/api/v1/jobs/{id}"), None, None)).await;
+    assert_eq!(s, 204);
+    let (s, _, _) = send_full(&a.app, req("GET", &format!("/api/v1/jobs/{id}"), None, None)).await;
+    assert_eq!(s, 404);
+}
+
+#[tokio::test]
+async fn ownership_and_permissions() {
+    let n = node(AccessMode::Authenticated).await;
+    n.security.setup(&n.security.setup_token().unwrap(), PASSWORD).await.unwrap();
+    let admin = basic("admin", PASSWORD);
+    let (_, reader) = n.security.create_key("reader", Permission::Read).await.unwrap();
+    let reader = format!("Bearer {reader}");
+
+    let spec = json!({"type": "export", "metrics": ["x"], "start": 0, "end": 1});
+    let (s, _, _) = send_full(&n.app, req("POST", "/api/v1/jobs", None, Some(spec.clone()))).await;
+    assert_eq!(s, 401);
+    let (s, _, job) = send_full(&n.app, req("POST", "/api/v1/jobs", Some(&admin), Some(spec.clone()))).await;
+    assert_eq!(s, 202);
+    let admin_job = job["id"].as_str().unwrap().to_string();
+    let (s, _, job) = send_full(&n.app, req("POST", "/api/v1/jobs", Some(&reader), Some(spec))).await;
+    assert_eq!(s, 202);
+    assert!(job["owner"].as_str().unwrap().starts_with("api_key:"));
+
+    // A key sees only its own jobs; the admin sees all.
+    let (_, _, l) = send_full(&n.app, req("GET", "/api/v1/jobs", Some(&reader), None)).await;
+    assert_eq!(l["jobs"].as_array().unwrap().len(), 1);
+    let (_, _, l) = send_full(&n.app, req("GET", "/api/v1/jobs", Some(&admin), None)).await;
+    assert_eq!(l["jobs"].as_array().unwrap().len(), 2);
+    let (s, _, _) = send_full(&n.app, req("GET", &format!("/api/v1/jobs/{admin_job}"), Some(&reader), None)).await;
+    assert_eq!(s, 404);
+    let (s, _, _) = send_full(&n.app, req("DELETE", &format!("/api/v1/jobs/{admin_job}"), Some(&reader), None)).await;
+    assert_eq!(s, 404);
+
+    // Importing needs write; backups need admin.
+    let r = Request::post("/api/v1/jobs/import").header("authorization", &reader).body(Body::from("{}")).unwrap();
+    assert_eq!(send_full(&n.app, r).await.0, 403);
+    let backup = json!({"type": "config_backup", "passphrase": "long enough passphrase"});
+    let (s, _, _) = send_full(&n.app, req("POST", "/api/v1/jobs", Some(&reader), Some(backup))).await;
+    assert_eq!(s, 403);
+    let restore = json!({"file": "", "passphrase": "x"});
+    let (s, _, _) = send_full(&n.app, req("POST", "/api/v1/config/restore", Some(&reader), Some(restore))).await;
+    assert_eq!(s, 403);
+}
+
+#[tokio::test]
+async fn config_backup_and_restore() {
+    let n = node(AccessMode::Authenticated).await;
+    n.security.setup(&n.security.setup_token().unwrap(), PASSWORD).await.unwrap();
+    let admin = basic("admin", PASSWORD);
+    let (key, secret) = n.security.create_key("k1", Permission::ReadWrite).await.unwrap();
+
+    let pass = "a long backup passphrase";
+    let (s, _, job) = send_full(
+        &n.app,
+        req("POST", "/api/v1/jobs", Some(&admin), Some(json!({"type": "config_backup", "passphrase": pass}))),
+    )
+    .await;
+    assert_eq!(s, 202, "{job}");
+    assert!(!job.to_string().contains(pass));
+    let job = wait_done(&n.app, job["id"].as_str().unwrap(), Some(&admin)).await;
+    assert_eq!(job["status"], "succeeded", "{job}");
+    let name = job["files"][0]["name"].as_str().unwrap();
+    let (s, _, file) = raw(
+        &n.app,
+        req("GET", &format!("/api/v1/jobs/{}/files/{name}", job["id"].as_str().unwrap()), Some(&admin), None),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let file = base64::engine::general_purpose::STANDARD.encode(file);
+
+    // Revoke the key, then restore it from the backup.
+    assert!(n.security.revoke_key(&key.id).await.unwrap());
+    let bearer = format!("Bearer {secret}");
+    assert_eq!(send_full(&n.app, req("GET", "/api/v1/metricnames", Some(&bearer), None)).await.0, 401);
+
+    let wrong = json!({"file": file, "passphrase": "not the passphrase"});
+    let (s, _, e) = send_full(&n.app, req("POST", "/api/v1/config/restore", Some(&admin), Some(wrong))).await;
+    assert_eq!(s, 400, "{e}");
+    let preview = json!({"file": file, "passphrase": pass});
+    let (s, _, r) = send_full(&n.app, req("POST", "/api/v1/config/restore", Some(&admin), Some(preview))).await;
+    assert_eq!(s, 200, "{r}");
+    assert_eq!(r["added"], json!([format!("apikey/{}", key.id)]));
+    assert_eq!(r["applied"], false);
+    assert_eq!(send_full(&n.app, req("GET", "/api/v1/metricnames", Some(&bearer), None)).await.0, 401);
+
+    let apply = json!({"file": file, "passphrase": pass, "confirm": "RESTORE"});
+    let (s, _, r) = send_full(&n.app, req("POST", "/api/v1/config/restore", Some(&admin), Some(apply))).await;
+    assert_eq!(s, 200, "{r}");
+    assert_eq!(r["applied"], true);
+    assert_eq!(send_full(&n.app, req("GET", "/api/v1/metricnames", Some(&bearer), None)).await.0, 200);
+    assert!(n.secrets.list().await.unwrap().iter().any(|(k, _)| k == &format!("apikey/{}", key.id)));
+}

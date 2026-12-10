@@ -1,10 +1,10 @@
 ---
 title: TLS
-description: HTTPS, telnet TLS and TLS to Cassandra.
+description: HTTPS and TLS to Cassandra.
 ---
 
 KairoX uses **rustls** with the **aws-lc-rs** crypto provider and supports
-TLS 1.2 and 1.3 on every connection: HTTP, telnet and Cassandra. Certificates
+TLS 1.2 and 1.3 on every connection: HTTP and Cassandra. Certificates
 and keys are PEM files.
 
 ## HTTPS
@@ -39,20 +39,6 @@ sudo systemctl reload kairox
 ```
 
 Add the copy and reload steps to a certbot deploy hook to automate renewals.
-
-## Telnet
-
-```toml
-[telnet.tls]
-cert_file = "/etc/kairox/tls/server.pem"
-key_file  = "/etc/kairox/tls/server.key"
-```
-
-The port then accepts only TLS. Test with:
-
-```sh
-openssl s_client -connect historian.example.com:4242 -quiet
-```
 
 ## Cassandra
 

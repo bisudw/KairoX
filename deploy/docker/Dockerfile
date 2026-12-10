@@ -30,6 +30,6 @@ COPY --from=ui /src/frontend/dist /usr/share/kairox/ui
 COPY deploy/config/kairox.toml /etc/kairox/kairox.toml
 USER kairox
 VOLUME ["/var/lib/kairox"]
-EXPOSE 8080 4242
+EXPOSE 8080
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/bin/kairox"]
 CMD ["--config", "/etc/kairox/kairox.toml"]

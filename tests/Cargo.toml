@@ -19,10 +19,6 @@ name = "golden"
 path = "golden/golden.rs"
 
 [[test]]
-name = "telnet"
-path = "api/telnet.rs"
-
-[[test]]
 name = "auth"
 path = "api/auth.rs"
 
@@ -31,8 +27,20 @@ name = "tls"
 path = "api/tls.rs"
 
 [[test]]
+name = "operations"
+path = "api/operations.rs"
+
+[[test]]
 name = "cassandra_e2e"
 path = "api/cassandra_e2e.rs"
+
+[[test]]
+name = "openapi"
+path = "api/openapi.rs"
+
+[[test]]
+name = "jobs"
+path = "api/jobs.rs"
 
 [dependencies]
 axum.workspace = true
@@ -41,8 +49,11 @@ serde_json.workspace = true
 tower.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
+base64.workspace = true
 kairox-api.workspace = true
 kairox-auth.workspace = true
+kairox-jobs.workspace = true
 kairox-core.workspace = true
 kairox-storage.workspace = true
 kairox-storage-cassandra.workspace = true

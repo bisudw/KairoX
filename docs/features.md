@@ -10,8 +10,7 @@ level), 🚧 in progress, ⏳ planned.
 | `POST /api/v1/datapoints` (JSON, gzip, array or single object) | 0 | ✅ |
 | `POST /api/v1/datapoints/query` with tag filters | 0 | ✅ |
 | `GET /api/v1/metricnames` (with `?prefix=`), `tagnames`, `tagvalues`, `version`, `health/check`, `health/status` | 0–1 | ✅ |
-| Telnet `put` / `putm` parser | 0 | ✅ |
-| Telnet TCP listener (`put`, `putm`, `version`, batching, backpressure) | 1 | ✅ |
+| Telnet protocol | — | ❌ dropped (ADR 0010); REST is the only core ingest path |
 | `POST /api/v1/datapoints/query/tags` | 1 | ✅ |
 | Delete datapoints (`POST /api/v1/datapoints/delete`) and metrics (`DELETE /api/v1/metric/{name}`) | 1 | ✅ |
 | Group by tag | 0 | ✅ |
@@ -25,6 +24,8 @@ level), 🚧 in progress, ⏳ planned.
 | Query cache, kill query | 2 | ⏳ |
 | Golden tests against a real KairosDB 1.3 | 0 | ⏳ |
 | Import from an existing KairosDB keyspace | 2 | ⏳ |
+| Export to JSON lines (KairosDB export format), CSV or Parquet as a background job | 2 | ✅ |
+| Import KairoX and KairosDB export files, write bodies, CSV and Parquet, with dry run | 2 | ✅ |
 | Graphite ingest | — | Dropped ([ADR 0003](adr/0003-drop-graphite.md)) |
 
 ## Storage
@@ -47,6 +48,7 @@ level), 🚧 in progress, ⏳ planned.
 | Query explorer replacing KairosDB `index.html` | 1 | ✅ (tag filters, group by, aggregator chain, uPlot charts, shareable URL) |
 | Rollups pages | 2 | ⏳ |
 | Security page: API keys, admin password | 1 | ✅ |
+| Jobs page: export, import, backup, progress, downloads | 2 | ✅ |
 | Settings and connectors pages | 2 | ⏳ |
 | Cluster page (nodes, shards, buffers) | 3 | ⏳ |
 
@@ -56,8 +58,8 @@ level), 🚧 in progress, ⏳ planned.
 |---|---|---|
 | Access modes: passwordless, mixed, authenticated | 1 | ✅ (mixed acts as passwordless until ACLs, phase 2) |
 | Mandatory admin password (Argon2id), setup token on first start | 1 | ✅ |
-| API keys (Bearer or Basic on REST, `auth` line on telnet) | 1 | ✅ |
-| HTTPS (reload on SIGHUP), telnet TLS, Cassandra TLS with optional client certificate | 1 | ✅ |
+| API keys (Bearer or Basic on REST) | 1 | ✅ |
+| HTTPS (reload on SIGHUP), Cassandra TLS with optional client certificate | 1 | ✅ |
 | Users, groups, per-metric ACL (exact, prefix, glob) | 2 | 🚧 (pattern matcher) |
 | Audit log | 2 | ⏳ |
 | Node-to-node mTLS, client-certificate login | 3–4 | ⏳ |
@@ -77,7 +79,7 @@ level), 🚧 in progress, ⏳ planned.
 
 | Feature | Phase | Status |
 |---|---|---|
-| Data quality per value (OPC UA severities) | 1–2 | 🚧 (type only) |
+| Data quality per value (OPC UA severities): stored, `include_quality` on raw queries, bad values left out of aggregates, shown in the explorer table | 1–2 | ✅ (aggregate quality output in phase 2) |
 | Source and server timestamps | 2 | ⏳ |
 | Corrections that keep originals | 2 | ⏳ |
 | Annotations | 2 | ⏳ |
@@ -86,7 +88,7 @@ level), 🚧 in progress, ⏳ planned.
 | Connector gRPC interface and SDK | 2 | 🚧 (types only) |
 | Deadband and swinging-door compression | 3 | ⏳ |
 | ISA-95 asset hierarchy | 3 | ⏳ |
-| Clock drift warnings | 1 | ⏳ |
+| Clock drift warnings (`max_clock_drift_secs`, `kairox_future_points_total`) | 1 | ✅ |
 
 ## Connectors (separate releases)
 
@@ -101,5 +103,9 @@ Historical Access server, Modbus TCP.
 | systemd unit with hardening | 0 | ✅ |
 | TOML config at `/etc/kairox/kairox.toml`, env overrides | 0 | ✅ |
 | Graceful shutdown on SIGTERM | 0 | ✅ |
-| Prometheus metrics endpoint | 1 | ⏳ |
+| Prometheus metrics endpoint (`GET /metrics`) | 1 | ✅ |
+| Query slots so heavy queries never hold up writes; optional separate UI/admin port | 1 | ✅ |
+| Encrypted configuration and security backup, with preview and restore | 2 | ✅ |
+| Scheduled jobs, job files in S3, Azure or GCS | 2 | ⏳ |
+| Cassandra snapshot backup and restore from the UI | 3 | ⏳ |
 | Helm chart | 3 | ⏳ |

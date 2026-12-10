@@ -3,7 +3,7 @@
 //! ```text
 //! kairox [--config /etc/kairox/kairox.toml]
 //! ```
-//! Environment: `KAIROX_CONFIG`, `KAIROX_LISTEN`, `KAIROX_TELNET_LISTEN`,
+//! Environment: `KAIROX_CONFIG`, `KAIROX_LISTEN`, `KAIROX_ADMIN_LISTEN`,
 //! `KAIROX_DATA_DIR`, `KAIROX_CASSANDRA` (comma-separated contact points;
 //! selects the Cassandra backend), `KAIROX_ACCESS_MODE`, `KAIROX_UI_DIR`,
 //! `RUST_LOG`.
@@ -37,6 +37,22 @@ impl SecretStore for CassandraSecrets {
     }
     async fn delete(&self, key: &str) -> kairox_core::Result<()> {
         self.0.kv_delete(key).await
+    }
+}
+
+/// Job records in `<keyspace>.jobs`.
+struct CassandraJobs(Arc<CassandraStore>);
+
+#[async_trait::async_trait]
+impl SecretStore for CassandraJobs {
+    async fn list(&self) -> kairox_core::Result<Vec<(String, String)>> {
+        self.0.jobs_list().await
+    }
+    async fn put(&self, key: &str, value: &str) -> kairox_core::Result<()> {
+        self.0.jobs_put(key, value).await
+    }
+    async fn delete(&self, key: &str) -> kairox_core::Result<()> {
+        self.0.jobs_delete(key).await
     }
 }
 
@@ -83,6 +99,7 @@ async fn main() -> ExitCode {
     kairox_api::tls::install_default_provider();
 
     let mut secrets: Arc<dyn SecretStore> = Arc::new(FileStore::new(cfg.node.data_dir.join("security.json")));
+    let mut job_records: Arc<dyn SecretStore> = Arc::new(FileStore::new(cfg.node.data_dir.join("jobs.json")));
     let store: kairox_api::AppState = match cfg.storage.backend {
         Backend::Memory => match MemoryStore::open(&cfg.node.data_dir) {
             Ok(s) => Arc::new(s),
@@ -104,6 +121,7 @@ async fn main() -> ExitCode {
             }
             let cassandra = Arc::new(CassandraStore::new(ccfg));
             secrets = Arc::new(CassandraSecrets(cassandra.clone()));
+            job_records = Arc::new(CassandraJobs(cassandra.clone()));
             // Connect now to report problems early; if Cassandra is down the
             // node still starts and buffers writes in the WAL.
             if let Err(e) = kairox_storage::MetaStore::health(cassandra.as_ref()).await {
@@ -128,7 +146,20 @@ async fn main() -> ExitCode {
         }
     };
 
-    let security = Arc::new(Security::open(cfg.security.access_mode, secrets).await);
+    let security = Arc::new(Security::open(cfg.security.access_mode, secrets.clone()).await);
+
+    let mut jcfg = kairox_jobs::JobsConfig::new(cfg.jobs.dir.clone().unwrap_or_else(|| cfg.node.data_dir.join("jobs")));
+    jcfg.max_concurrent = cfg.jobs.max_concurrent;
+    jcfg.points_per_sec = cfg.jobs.points_per_sec;
+    jcfg.retention = Duration::from_secs(cfg.jobs.retention_days * 24 * 3600);
+    let config_text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+    let jobs = match kairox_jobs::Jobs::open(store.clone(), job_records, secrets, config_text, jcfg).await {
+        Ok(j) => j,
+        Err(e) => {
+            tracing::error!("open jobs directory: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     let http_tls = match cfg.http.tls.as_ref().map(|f| tls_config(f, HTTP_ALPN)).transpose() {
         Ok(t) => t,
@@ -137,91 +168,94 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let telnet_tls = match cfg.telnet.tls.as_ref().map(|f| tls_config(f, &[])).transpose() {
-        Ok(t) => t,
-        Err(e) => {
-            tracing::error!("telnet tls: {e}");
-            return ExitCode::FAILURE;
-        }
+    let limits = kairox_api::Limits {
+        max_concurrent_queries: cfg
+            .http
+            .max_concurrent_queries
+            .unwrap_or(kairox_api::Limits::default().max_concurrent_queries),
+        query_queue_timeout: Duration::from_secs(cfg.http.query_queue_timeout_secs),
+        max_clock_drift: Duration::from_secs(cfg.http.max_clock_drift_secs),
     };
-
-    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    let wait_stop = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
-        let _ = rx.wait_for(|s| *s).await;
-    };
-    let telnet = if cfg.telnet.enabled {
-        match tokio::net::TcpListener::bind(&cfg.telnet.listen).await {
-            Ok(l) => {
-                tracing::info!(listen = %cfg.telnet.listen, tls = telnet_tls.is_some(), "telnet listening");
-                let stats = Arc::new(kairox_api::telnet::TelnetStats::default());
-                let acceptor = telnet_tls.clone().map(kairox_api::tls::TlsAcceptor::from);
-                Some(tokio::spawn(kairox_api::telnet::serve(
-                    l,
-                    store.clone(),
-                    security.clone(),
-                    acceptor,
-                    stats,
-                    wait_stop(stop_rx.clone()),
-                )))
-            }
-            Err(e) => {
-                tracing::error!(listen = %cfg.telnet.listen, "telnet bind: {e}");
-                return ExitCode::FAILURE;
-            }
-        }
-    } else {
-        None
-    };
-
-    let listener = match tokio::net::TcpListener::bind(&cfg.http.listen).await {
-        Ok(l) => l,
-        Err(e) => {
-            tracing::error!(listen = %cfg.http.listen, "bind: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+    tracing::info!(max_concurrent_queries = limits.max_concurrent_queries, "query limits");
+    let api = kairox_api::Api::new(store, limits);
     if let Some(dir) = &cfg.http.ui_dir {
         tracing::info!(ui_dir = %dir.display(), "serving the web ui");
     }
-    let app = kairox_api::router_with(
-        store,
-        kairox_api::ApiOptions { security, secure_cookie: http_tls.is_some(), ui_dir: cfg.http.ui_dir.clone() },
-    );
-    tracing::info!(
-        listen = %cfg.http.listen,
-        tls = http_tls.is_some(),
-        data_dir = %cfg.node.data_dir.display(),
-        "listening"
-    );
-    let result = match http_tls {
+    let opts = |admin: bool, ui_dir: Option<PathBuf>| kairox_api::ApiOptions {
+        security: security.clone(),
+        secure_cookie: http_tls.is_some(),
+        ui_dir,
+        admin,
+        jobs: admin.then(|| jobs.clone()),
+    };
+    // One listener serves everything, or the data API and the admin side
+    // (UI, login, API keys) get their own.
+    let mut listeners = vec![];
+    match &cfg.http.admin_listen {
+        None => listeners.push(("http", cfg.http.listen.clone(), opts(true, cfg.http.ui_dir.clone()))),
+        Some(admin) => {
+            listeners.push(("http (data api)", cfg.http.listen.clone(), opts(false, None)));
+            listeners.push(("http (ui and admin)", admin.clone(), opts(true, cfg.http.ui_dir.clone())));
+        }
+    }
+
+    let rustls = http_tls.map(axum_server::tls_rustls::RustlsConfig::from_config);
+    if let Some(r) = &rustls {
+        spawn_cert_reload(cfg.http.tls.clone(), r.clone());
+    }
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let mut servers = tokio::task::JoinSet::new();
+    for (what, addr, o) in listeners {
+        let listener = match tokio::net::TcpListener::bind(&addr).await {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::error!(listen = %addr, "{what} bind: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        tracing::info!(listen = %addr, tls = rustls.is_some(), "{what} listening");
+        let app = kairox_api::router_with(api.clone(), o);
+        servers.spawn(serve(listener, app, rustls.clone(), stop_rx.clone()));
+    }
+    tracing::info!(data_dir = %cfg.node.data_dir.display(), "ready");
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = stop_tx.send(true);
+    });
+    let mut ok = true;
+    while let Some(r) = servers.join_next().await {
+        if let Ok(Err(e)) | Err(e) = r.map_err(|e| e.to_string()) {
+            tracing::error!("server: {e}");
+            ok = false;
+        }
+    }
+    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// Serve one listener until shutdown, over HTTPS when `rustls` is set.
+async fn serve(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+    rustls: Option<axum_server::tls_rustls::RustlsConfig>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), String> {
+    match rustls {
         None => axum::serve(listener, app)
             .with_graceful_shutdown(async move {
-                shutdown_signal().await;
-                let _ = stop_tx.send(true);
+                let _ = stop.wait_for(|s| *s).await;
             })
             .await
             .map_err(|e| e.to_string()),
-        Some(tls) => {
-            let rustls = axum_server::tls_rustls::RustlsConfig::from_config(tls);
+        Some(rustls) => {
             let handle = axum_server::Handle::new();
             let h = handle.clone();
             tokio::spawn(async move {
-                shutdown_signal().await;
-                let _ = stop_tx.send(true);
+                let _ = stop.wait_for(|s| *s).await;
                 h.graceful_shutdown(Some(Duration::from_secs(30)));
             });
-            spawn_cert_reload(cfg.http.tls.clone(), rustls.clone());
             serve_https(listener, rustls, handle, app).await
         }
-    };
-    if let Err(e) = result {
-        tracing::error!("server: {e}");
-        return ExitCode::FAILURE;
     }
-    if let Some(t) = telnet {
-        let _ = t.await;
-    }
-    ExitCode::SUCCESS
 }
 
 async fn serve_https(

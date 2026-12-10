@@ -37,7 +37,7 @@
 
 use async_trait::async_trait;
 use futures::{StreamExt, TryStreamExt, stream};
-use kairox_core::{Error, Result, Tags, Timestamp, Value, WriteBatch};
+use kairox_core::{Error, Point, Quality, Result, Tags, Timestamp, Value, WriteBatch};
 use kairox_storage::{MetaStore, PointStore, SeriesData, SeriesIndex, TagFilter};
 use roaring::RoaringTreemap;
 use scylla::client::execution_profile::{ExecutionProfile, ExecutionProfileHandle};
@@ -177,27 +177,32 @@ fn shard_of(id: i64) -> i32 {
     ((id as u64) % SHARDS as u64) as i32
 }
 
-fn encode_value(v: Value) -> Vec<u8> {
+/// `points.v`: one flags byte then 8 bytes big endian. Flags: bits 0-3 the
+/// kind (0 long, 1 double), bits 4-5 the quality (0 good, 1 uncertain,
+/// 2 bad). Values written before quality codes have 0 there and read as good.
+fn encode_value(v: Value, q: Quality) -> Vec<u8> {
     let mut b = Vec::with_capacity(9);
+    let q = q.code() << 4;
     match v {
         Value::Long(l) => {
-            b.push(0);
+            b.push(q);
             b.extend_from_slice(&l.to_be_bytes());
         }
         Value::Double(d) => {
-            b.push(1);
+            b.push(q | 1);
             b.extend_from_slice(&d.to_be_bytes());
         }
     }
     b
 }
 
-fn decode_value(b: &[u8]) -> Option<Value> {
-    let (&kind, rest) = b.split_first()?;
+fn decode_value(b: &[u8]) -> Option<(Value, Quality)> {
+    let (&flags, rest) = b.split_first()?;
     let raw: [u8; 8] = rest.try_into().ok()?;
-    match kind {
-        0 => Some(Value::Long(i64::from_be_bytes(raw))),
-        1 => Some(Value::Double(f64::from_be_bytes(raw))),
+    let q = Quality::from_code(flags >> 4)?;
+    match flags & 0x0f {
+        0 => Some((Value::Long(i64::from_be_bytes(raw)), q)),
+        1 => Some((Value::Double(f64::from_be_bytes(raw)), q)),
         _ => None,
     }
 }
@@ -267,13 +272,21 @@ pub struct CassandraStore {
     /// Security statements, prepared on first use (and retried after a
     /// failure) so a missing security table never blocks data access.
     kv: OnceCell<KvStmts>,
+    /// Background job records, prepared on first use like `kv`.
+    jobs: OnceCell<KvStmts>,
     caches: Mutex<Caches>,
 }
 
 impl CassandraStore {
     /// Create the store; connects on first use.
     pub fn new(cfg: CassandraConfig) -> Self {
-        CassandraStore { cfg, conn: OnceCell::new(), kv: OnceCell::new(), caches: Mutex::new(Caches::default()) }
+        CassandraStore {
+            cfg,
+            conn: OnceCell::new(),
+            kv: OnceCell::new(),
+            jobs: OnceCell::new(),
+            caches: Mutex::new(Caches::default()),
+        }
     }
 
     /// Create the store and connect now (fails if Cassandra is unreachable).
@@ -287,30 +300,32 @@ impl CassandraStore {
         &self.cfg
     }
 
-    async fn kv(&self, c: &Connected) -> Result<&KvStmts> {
-        self.kv
-            .get_or_try_init(|| async {
-                let sks = &self.cfg.security_keyspace;
-                let prep = |q: String| async {
-                    let mut p = c.session.prepare(q).await.map_err(|e| {
-                        Error::Storage(format!("security table {sks}.kv: {e} (create it or set create_schema = true)"))
-                    })?;
-                    p.set_execution_profile_handle(Some(c.write.clone()));
-                    Ok::<_, Error>(p)
-                };
-                Ok(KvStmts {
-                    all: prep(format!("SELECT k, v FROM {sks}.kv")).await?,
-                    put: prep(format!("INSERT INTO {sks}.kv (k, v) VALUES (?, ?)")).await?,
-                    del: prep(format!("DELETE FROM {sks}.kv WHERE k = ?")).await?,
-                })
+    async fn kv_table<'a>(&'a self, c: &Connected, jobs: bool) -> Result<&'a KvStmts> {
+        let (cell, table) = if jobs {
+            (&self.jobs, format!("{}.jobs", self.cfg.keyspace))
+        } else {
+            (&self.kv, format!("{}.kv", self.cfg.security_keyspace))
+        };
+        cell.get_or_try_init(|| async {
+            let prep = |q: String| async {
+                let mut p = c.session.prepare(q).await.map_err(|e| {
+                    Error::Storage(format!("table {table}: {e} (create it or set create_schema = true)"))
+                })?;
+                p.set_execution_profile_handle(Some(c.write.clone()));
+                Ok::<_, Error>(p)
+            };
+            Ok(KvStmts {
+                all: prep(format!("SELECT k, v FROM {table}")).await?,
+                put: prep(format!("INSERT INTO {table} (k, v) VALUES (?, ?)")).await?,
+                del: prep(format!("DELETE FROM {table} WHERE k = ?")).await?,
             })
-            .await
+        })
+        .await
     }
 
-    /// Every security record (`kairos_security.kv`).
-    pub async fn kv_list(&self) -> Result<Vec<(String, String)>> {
+    async fn table_list(&self, jobs: bool) -> Result<Vec<(String, String)>> {
         let c = self.conn().await?;
-        let kv = self.kv(c).await?;
+        let kv = self.kv_table(c, jobs).await?;
         let mut rows = c
             .session
             .execute_iter(kv.all.clone(), ())
@@ -325,16 +340,42 @@ impl CassandraStore {
         Ok(out)
     }
 
-    pub async fn kv_put(&self, key: &str, value: &str) -> Result<()> {
+    async fn table_put(&self, jobs: bool, key: &str, value: &str) -> Result<()> {
         let c = self.conn().await?;
-        c.session.execute_unpaged(&self.kv(c).await?.put, (key, value)).await.map_err(unavailable)?;
+        c.session.execute_unpaged(&self.kv_table(c, jobs).await?.put, (key, value)).await.map_err(unavailable)?;
         Ok(())
     }
 
-    pub async fn kv_delete(&self, key: &str) -> Result<()> {
+    async fn table_delete(&self, jobs: bool, key: &str) -> Result<()> {
         let c = self.conn().await?;
-        c.session.execute_unpaged(&self.kv(c).await?.del, (key,)).await.map_err(unavailable)?;
+        c.session.execute_unpaged(&self.kv_table(c, jobs).await?.del, (key,)).await.map_err(unavailable)?;
         Ok(())
+    }
+
+    /// Every security record (`kairos_security.kv`).
+    pub async fn kv_list(&self) -> Result<Vec<(String, String)>> {
+        self.table_list(false).await
+    }
+
+    pub async fn kv_put(&self, key: &str, value: &str) -> Result<()> {
+        self.table_put(false, key, value).await
+    }
+
+    pub async fn kv_delete(&self, key: &str) -> Result<()> {
+        self.table_delete(false, key).await
+    }
+
+    /// Every background job record (`<keyspace>.jobs`).
+    pub async fn jobs_list(&self) -> Result<Vec<(String, String)>> {
+        self.table_list(true).await
+    }
+
+    pub async fn jobs_put(&self, key: &str, value: &str) -> Result<()> {
+        self.table_put(true, key, value).await
+    }
+
+    pub async fn jobs_delete(&self, key: &str) -> Result<()> {
+        self.table_delete(true, key).await
     }
 
     async fn conn(&self) -> Result<&Connected> {
@@ -458,7 +499,7 @@ impl CassandraStore {
         Ok(out)
     }
 
-    async fn read_series(&self, c: &Connected, id: i64, start: Timestamp, end: Timestamp) -> Result<Vec<(i64, Value)>> {
+    async fn read_series(&self, c: &Connected, id: i64, start: Timestamp, end: Timestamp) -> Result<Vec<Point>> {
         let mut points = Vec::new();
         for row in self.rows_in_range(c, id, start, end).await? {
             let mut rows = c
@@ -471,7 +512,7 @@ impl CassandraStore {
             while let Some(r) = rows.next().await {
                 let (ts, v) = r.map_err(err)?;
                 match decode_value(&v) {
-                    Some(v) => points.push((ts, v)),
+                    Some((value, quality)) => points.push(Point { ts, value, quality }),
                     None => tracing::warn!(series_id = id, ts, "cassandra: skipping undecodable value"),
                 }
             }
@@ -629,6 +670,7 @@ async fn create_schema(session: &Session, cfg: &CassandraConfig) -> Result<()> {
              PRIMARY KEY ((series_id, row_time), ts)) WITH CLUSTERING ORDER BY (ts ASC)"
         ),
         format!("CREATE TABLE IF NOT EXISTS {ks}.string_index (kind text, value text, PRIMARY KEY ((kind), value))"),
+        format!("CREATE TABLE IF NOT EXISTS {ks}.jobs (k text PRIMARY KEY, v text)"),
         format!(
             "CREATE KEYSPACE IF NOT EXISTS {sks} WITH replication = {{'class': 'NetworkTopologyStrategy', {}}}",
             repl.join(", ")
@@ -683,7 +725,7 @@ impl PointStore for CassandraStore {
         let mut new_series: HashMap<i64, (&str, &Tags)> = HashMap::new();
         let mut new_rows: HashSet<(i64, i64)> = HashSet::new();
         let mut new_strings: HashSet<(&'static str, String)> = HashSet::new();
-        let mut parts: HashMap<(i64, i64), Vec<(i64, Value)>> = HashMap::new();
+        let mut parts: HashMap<(i64, i64), Vec<Point>> = HashMap::new();
         {
             let caches = self.caches();
             for b in &batches {
@@ -700,12 +742,12 @@ impl PointStore for CassandraStore {
                         }
                     }
                 }
-                for &(ts, v) in &b.points {
-                    let row = row_time(ts);
+                for &p in &b.points {
+                    let row = row_time(p.ts);
                     if !caches.rows.contains(&(id, row)) {
                         new_rows.insert((id, row));
                     }
-                    parts.entry((id, row)).or_default().push((ts, v));
+                    parts.entry((id, row)).or_default().push(p);
                 }
             }
         }
@@ -754,15 +796,17 @@ impl PointStore for CassandraStore {
                 let (id, row) = (*id, *row);
                 writes.push(Box::pin(async move {
                     if chunk.len() == 1 {
-                        let (ts, v) = chunk[0];
-                        s.execute_unpaged(&st.ins_point, (id, row, ts, encode_value(v))).await.map_err(unavailable)?;
+                        let p = chunk[0];
+                        s.execute_unpaged(&st.ins_point, (id, row, p.ts, encode_value(p.value, p.quality)))
+                            .await
+                            .map_err(unavailable)?;
                     } else {
                         let mut batch = Batch::new(BatchType::Unlogged);
                         for _ in chunk {
                             batch.append_statement(st.ins_point.clone());
                         }
                         let values: Vec<(i64, i64, i64, Vec<u8>)> =
-                            chunk.iter().map(|&(ts, v)| (id, row, ts, encode_value(v))).collect();
+                            chunk.iter().map(|p| (id, row, p.ts, encode_value(p.value, p.quality))).collect();
                         s.batch(&batch, values).await.map_err(unavailable)?;
                     }
                     Ok(())
@@ -915,9 +959,14 @@ mod tests {
     #[test]
     fn value_codec() {
         for v in [Value::Long(i64::MIN), Value::Long(7), Value::Double(-0.5), Value::Double(f64::MAX)] {
-            assert_eq!(decode_value(&encode_value(v)), Some(v));
+            for q in [Quality::Good, Quality::Uncertain, Quality::Bad] {
+                assert_eq!(decode_value(&encode_value(v, q)), Some((v, q)));
+            }
         }
+        // Written before quality codes existed: reads as good.
+        assert_eq!(decode_value(&[1, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0]), Some((Value::Double(1.0), Quality::Good)));
         assert_eq!(decode_value(&[3, 0, 0, 0, 0, 0, 0, 0, 0]), None);
+        assert_eq!(decode_value(&[0x30, 0, 0, 0, 0, 0, 0, 0, 0]), None);
         assert_eq!(decode_value(&[0, 1]), None);
     }
 

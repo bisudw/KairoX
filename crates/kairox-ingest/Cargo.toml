@@ -1,6 +1,6 @@
 [package]
 name = "kairox-ingest"
-description = "Ingest parsers: KairosDB REST JSON and telnet `put` lines."
+description = "Ingest parser for KairosDB REST JSON."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

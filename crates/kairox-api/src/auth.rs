@@ -40,18 +40,21 @@ pub struct AuthState {
 
 /// What a request needs, from its method and path.
 pub fn need_for(method: &Method, path: &str) -> Need {
+    if path == "/metrics" {
+        return Need::Read;
+    }
     let Some(api) = path.strip_prefix("/api/v1/") else {
         // The web UI's static files: the UI logs in through the API.
         return Need::Nothing;
     };
     let api = api.trim_end_matches('/');
-    if api == "version" || api.starts_with("health/") {
+    if api == "version" || api == "openapi.json" || api.starts_with("health/") {
         return Need::Nothing;
     }
     if let Some(a) = api.strip_prefix("auth/") {
         return if a == "password" { Need::Admin } else { Need::Nothing };
     }
-    if api == "apikeys" || api.starts_with("apikeys/") {
+    if api == "apikeys" || api.starts_with("apikeys/") || api.starts_with("config/") {
         return Need::Admin;
     }
     match (method, api) {

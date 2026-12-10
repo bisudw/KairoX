@@ -1,0 +1,340 @@
+use super::*;
+use crate::export::{Compression, ExportSpec, Format};
+use crate::import::{ImportFormat, ImportSpec, UPLOAD};
+use kairox_auth::MemorySecretStore;
+use kairox_core::{Point, Quality, Tags, Value, WriteBatch};
+use kairox_storage::TagFilter;
+use kairox_storage::memory::MemoryStore;
+
+const T0: i64 = 1_700_000_000_000;
+const DAY: i64 = 24 * 3600 * 1000;
+
+fn tags(pairs: &[(&str, &str)]) -> Tags {
+    pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
+
+async fn sample() -> Arc<dyn Storage> {
+    let s: Arc<dyn Storage> = Arc::new(MemoryStore::new());
+    s.write(vec![
+        WriteBatch {
+            name: "boiler.temp".into(),
+            tags: tags(&[("site", "p1"), ("note", "a,\"b\"")]),
+            points: vec![
+                Point::new(T0, Value::Double(81.5)),
+                Point::new(T0 + 1000, Value::Double(2.0)),
+                Point::with_quality(T0 + DAY + 5, Value::Double(0.0), Quality::Bad),
+            ],
+        },
+        WriteBatch {
+            name: "boiler.count".into(),
+            tags: tags(&[("site", "p2")]),
+            points: vec![
+                Point::new(T0, Value::Long(i64::MAX)),
+                Point::with_quality(T0 + 10, Value::Long(-3), Quality::Uncertain),
+            ],
+        },
+        WriteBatch {
+            name: "other".into(),
+            tags: tags(&[("site", "p1")]),
+            points: vec![Point::new(T0, Value::Long(1))],
+        },
+    ])
+    .await
+    .unwrap();
+    s
+}
+
+async fn jobs_on(store: Arc<dyn Storage>, dir: &Path) -> Jobs {
+    let mut cfg = JobsConfig::new(dir);
+    cfg.points_per_sec = 0;
+    Jobs::open(store, Arc::new(MemorySecretStore::default()), Arc::new(MemorySecretStore::default()), None, cfg)
+        .await
+        .unwrap()
+}
+
+async fn finish(jobs: &Jobs, id: &str) -> Job {
+    let j = jobs.wait(id, Duration::from_secs(30)).await.unwrap();
+    assert!(j.status.finished(), "job did not finish: {j:?}");
+    j
+}
+
+async fn dump(s: &Arc<dyn Storage>) -> Vec<(String, Tags, Vec<Point>)> {
+    let mut out = Vec::new();
+    for m in s.metric_names().await.unwrap() {
+        for d in s.scan(&m, 0, i64::MAX / 2, &TagFilter::all()).await.unwrap() {
+            out.push((m.clone(), d.tags, d.points));
+        }
+    }
+    out
+}
+
+async fn round_trip(format: Format, compression: Compression) {
+    let dir = tempfile::tempdir().unwrap();
+    let src = sample().await;
+    let jobs = jobs_on(src.clone(), dir.path()).await;
+    let spec = ExportSpec {
+        metrics: vec!["boiler.*".into()],
+        tags: Default::default(),
+        start: T0 - DAY,
+        end: Some(T0 + 3 * DAY),
+        format,
+        compression,
+    };
+    let job = jobs.submit(JobSpec::Export(spec), "admin").await.unwrap();
+    let job = finish(&jobs, &job.id).await;
+    assert_eq!(job.status, Status::Succeeded, "{:?}", job.error);
+    assert_eq!(job.summary.as_ref().unwrap()["points"], 5);
+    assert_eq!(job.files.len(), 2);
+    let data = jobs.file(&job.id, &job.files[0].name).unwrap();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(jobs.file(&job.id, "manifest.json").unwrap()).unwrap()).unwrap();
+    assert_eq!(manifest["files"][0]["sha256"], job.files[0].sha256.as_str());
+
+    // Import into an empty store, format detected from the file.
+    let dst: Arc<dyn Storage> = Arc::new(MemoryStore::new());
+    let jobs2 = jobs_on(dst.clone(), &dir.path().join("dst")).await;
+    let (id, d) = jobs2.new_id().unwrap();
+    std::fs::copy(&data, d.join(UPLOAD)).unwrap();
+    let spec = ImportSpec { format: ImportFormat::Auto, dry_run: false, file_name: None };
+    jobs2.submit_with_id(id.clone(), JobSpec::Import(spec), "admin").await.unwrap();
+    let job = finish(&jobs2, &id).await;
+    assert_eq!(job.status, Status::Succeeded, "{:?}", job.error);
+    assert_eq!(job.summary.as_ref().unwrap()["points"], 5, "{:?}", job.summary);
+    assert_eq!(job.summary.as_ref().unwrap()["rejected"], 0, "{:?}", job.summary);
+
+    let mut want = dump(&src).await;
+    want.retain(|(m, ..)| m.starts_with("boiler."));
+    assert_eq!(dump(&dst).await, want, "{format:?} {compression:?}");
+}
+
+#[tokio::test]
+async fn export_import_jsonl_zstd() {
+    round_trip(Format::Jsonl, Compression::Zstd).await;
+}
+
+#[tokio::test]
+async fn export_import_csv_gzip() {
+    round_trip(Format::Csv, Compression::Gzip).await;
+}
+
+#[tokio::test]
+async fn export_import_csv_plain() {
+    round_trip(Format::Csv, Compression::None).await;
+}
+
+#[tokio::test]
+async fn export_import_parquet() {
+    round_trip(Format::Parquet, Compression::Zstd).await;
+}
+
+#[tokio::test]
+async fn export_filters_and_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let jobs = jobs_on(sample().await, dir.path()).await;
+    let mut tags = BTreeMap::new();
+    tags.insert("site".to_string(), vec!["p1".to_string()]);
+    let spec = ExportSpec {
+        metrics: vec!["boiler.temp".into(), "boiler.count".into(), "nope".into()],
+        tags,
+        start: T0,
+        end: Some(T0 + 2000),
+        format: Format::Jsonl,
+        compression: Compression::None,
+    };
+    let job = jobs.submit(JobSpec::Export(spec), "admin").await.unwrap();
+    let job = finish(&jobs, &job.id).await;
+    let s = job.summary.unwrap();
+    assert_eq!(s["points"], 2);
+    assert_eq!(s["missing"], serde_json::json!(["nope"]));
+    let text = std::fs::read_to_string(jobs.file(&job.id, "data.jsonl").unwrap()).unwrap();
+    assert_eq!(text.lines().count(), 1);
+
+    let bad = ExportSpec {
+        metrics: vec![" ".into()],
+        tags: Default::default(),
+        start: 0,
+        end: None,
+        format: Format::Csv,
+        compression: Compression::None,
+    };
+    assert!(matches!(jobs.submit(JobSpec::Export(bad), "admin").await, Err(SubmitError::Invalid(_))));
+}
+
+#[tokio::test]
+async fn import_dry_run_and_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn Storage> = Arc::new(MemoryStore::new());
+    let jobs = jobs_on(store.clone(), dir.path()).await;
+    let body = format!(
+        "{}\nnot json\n{}\n",
+        r#"{"name":"m","tags":{"h":"a"},"datapoints":[[1,1],[2,2.5,"bad"]]}"#,
+        r#"{"name":"m","tags":{},"datapoints":[[3,1]]}"#
+    );
+    for dry_run in [true, false] {
+        let (id, d) = jobs.new_id().unwrap();
+        std::fs::write(d.join(UPLOAD), &body).unwrap();
+        let spec = ImportSpec { format: ImportFormat::Jsonl, dry_run, file_name: Some("x.jsonl".into()) };
+        jobs.submit_with_id(id.clone(), JobSpec::Import(spec), "admin").await.unwrap();
+        let job = finish(&jobs, &id).await;
+        assert_eq!(job.status, Status::Succeeded, "{:?}", job.error);
+        let s = job.summary.unwrap();
+        assert_eq!(s["points"], 2);
+        assert_eq!(s["rejected"], 2, "{s}");
+        let errs = s["errors"].as_array().unwrap();
+        assert!(errs[0].as_str().unwrap().starts_with("line 2"), "{errs:?}");
+        assert!(errs[1].as_str().unwrap().starts_with("line 3"), "{errs:?}");
+        let stored = store.metric_names().await.unwrap();
+        assert_eq!(stored.is_empty(), dry_run);
+    }
+
+    // A KairosDB write body (JSON array), and an import with nothing valid.
+    let (id, d) = jobs.new_id().unwrap();
+    std::fs::write(d.join(UPLOAD), r#" [{"name":"k","tags":{"a":"b"},"timestamp":5,"value":1}]"#).unwrap();
+    jobs.submit_with_id(id.clone(), JobSpec::Import(ImportSpec::default()), "admin").await.unwrap();
+    assert_eq!(finish(&jobs, &id).await.summary.unwrap()["points"], 1);
+    let (id, d) = jobs.new_id().unwrap();
+    std::fs::write(d.join(UPLOAD), "metric,timestamp,value\nm,x,1\n").unwrap();
+    jobs.submit_with_id(id.clone(), JobSpec::Import(ImportSpec::default()), "admin").await.unwrap();
+    let job = finish(&jobs, &id).await;
+    assert_eq!(job.status, Status::Failed);
+    assert!(job.error.unwrap().contains("row 2"));
+
+    // No upload, no job.
+    let (id, _) = jobs.new_id().unwrap();
+    assert!(jobs.submit_with_id(id, JobSpec::Import(ImportSpec::default()), "admin").await.is_err());
+}
+
+#[tokio::test]
+async fn cancel_delete_and_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = JobsConfig::new(dir.path());
+    cfg.points_per_sec = 1; // every window sleeps
+    let jobs = Jobs::open(
+        sample().await,
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(MemorySecretStore::default()),
+        None,
+        cfg,
+    )
+    .await
+    .unwrap();
+    let spec = ExportSpec {
+        metrics: vec!["*".into()],
+        tags: Default::default(),
+        start: T0,
+        end: Some(T0 + 30 * DAY),
+        format: Format::Jsonl,
+        compression: Compression::Zstd,
+    };
+    let job = jobs.submit(JobSpec::Export(spec), "api_key:1").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(jobs.cancel(&job.id));
+    let done = finish(&jobs, &job.id).await;
+    assert_eq!(done.status, Status::Cancelled);
+    assert!(!dir.path().join(&job.id).exists(), "cancelled job leaves no files");
+    assert!(!jobs.cancel(&job.id));
+    assert!(jobs.file(&job.id, "data.jsonl.zst").is_none());
+    assert!(jobs.file(&job.id, "../x").is_none());
+    assert!(jobs.delete(&job.id).await.unwrap());
+    assert!(jobs.get(&job.id).is_none());
+    assert!(!jobs.delete(&job.id).await.unwrap());
+}
+
+#[tokio::test]
+async fn records_survive_restart_and_expire() {
+    let dir = tempfile::tempdir().unwrap();
+    let records: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
+    let open = |retention: Duration| {
+        let records = records.clone();
+        let dir = dir.path().to_path_buf();
+        async move {
+            let mut cfg = JobsConfig::new(dir);
+            cfg.points_per_sec = 0;
+            cfg.retention = retention;
+            Jobs::open(sample().await, records, Arc::new(MemorySecretStore::default()), None, cfg).await.unwrap()
+        }
+    };
+    let jobs = open(Duration::from_secs(3600)).await;
+    let spec = ExportSpec {
+        metrics: vec!["other".into()],
+        tags: Default::default(),
+        start: T0,
+        end: Some(T0),
+        format: Format::Csv,
+        compression: Compression::None,
+    };
+    let job = jobs.submit(JobSpec::Export(spec.clone()), "admin").await.unwrap();
+    finish(&jobs, &job.id).await;
+
+    // A job left "running" by a crash starts again on open.
+    let mut stuck = jobs.get(&job.id).unwrap();
+    stuck.id = "feedfacefeedface".into();
+    stuck.status = Status::Running;
+    stuck.files.clear();
+    records.put("job/feedfacefeedface", &serde_json::to_string(&stuck).unwrap()).await.unwrap();
+
+    let jobs = open(Duration::ZERO).await;
+    assert_eq!(jobs.get(&job.id).unwrap().status, Status::Succeeded);
+    let rerun = finish(&jobs, "feedfacefeedface").await;
+    assert_eq!(rerun.status, Status::Succeeded, "{:?}", rerun.error);
+    assert_eq!(rerun.summary.unwrap()["points"], 1);
+
+    // Expired (retention 0) jobs are swept with their files.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    jobs.sweep().await;
+    assert!(jobs.list().iter().all(|j| j.id != "feedfacefeedface"));
+    assert!(!dir.path().join("feedfacefeedface").exists());
+    assert!(records.list().await.unwrap().iter().all(|(k, _)| k != "job/feedfacefeedface"));
+}
+
+#[tokio::test]
+async fn config_backup_and_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
+    secrets.put("admin", "hash-1").await.unwrap();
+    secrets.put("apikey/a", "key-a").await.unwrap();
+    let jobs = Jobs::open(
+        sample().await,
+        Arc::new(MemorySecretStore::default()),
+        secrets.clone(),
+        Some("[http]\nlisten = \"0.0.0.0:8080\"\n".into()),
+        JobsConfig::new(dir.path()),
+    )
+    .await
+    .unwrap();
+
+    let short = backup::BackupSpec { passphrase: "short".into(), include_config: true };
+    assert!(matches!(jobs.submit(JobSpec::ConfigBackup(short), "admin").await, Err(SubmitError::Invalid(_))));
+
+    let pass = "correct horse battery";
+    let spec = backup::BackupSpec { passphrase: pass.into(), include_config: true };
+    let job = jobs.submit(JobSpec::ConfigBackup(spec), "admin").await.unwrap();
+    assert!(!serde_json::to_string(&job).unwrap().contains(pass), "passphrase never serialized");
+    let job = finish(&jobs, &job.id).await;
+    assert_eq!(job.status, Status::Succeeded, "{:?}", job.error);
+    let file = std::fs::read(jobs.file(&job.id, &job.files[0].name).unwrap()).unwrap();
+    assert!(!String::from_utf8_lossy(&file).contains("hash-1"), "file is encrypted");
+
+    // Change things, then compare and restore.
+    secrets.put("admin", "hash-2").await.unwrap();
+    secrets.delete("apikey/a").await.unwrap();
+    secrets.put("apikey/b", "key-b").await.unwrap();
+    assert!(matches!(
+        backup::restore(secrets.as_ref(), &file, "wrong passphrase!", false).await,
+        Err(SubmitError::Invalid(_))
+    ));
+    assert!(backup::restore(secrets.as_ref(), b"junk", pass, false).await.is_err());
+    let diff = backup::restore(secrets.as_ref(), &file, pass, false).await.unwrap();
+    assert_eq!(
+        (diff.added.clone(), diff.changed.clone(), diff.removed.clone()),
+        (vec!["apikey/a".to_string()], vec!["admin".to_string()], vec!["apikey/b".to_string()])
+    );
+    assert!(diff.config.as_deref().unwrap().contains("listen"));
+    assert!(!diff.applied);
+    assert_eq!(secrets.list().await.unwrap().len(), 2, "a preview changes nothing");
+    let done = backup::restore(secrets.as_ref(), &file, pass, true).await.unwrap();
+    assert!(done.applied);
+    let mut now = secrets.list().await.unwrap();
+    now.sort();
+    assert_eq!(now, vec![("admin".into(), "hash-1".into()), ("apikey/a".into(), "key-a".into())]);
+}

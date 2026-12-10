@@ -346,6 +346,30 @@ impl<S: Storage + 'static> MetaStore for BufferedStore<S> {
         ));
         v
     }
+
+    fn metrics(&self) -> Vec<crate::Metric> {
+        let s = self.stats();
+        let m = |name, help, counter, value: u64| crate::Metric { name, help, counter, value: value as f64 };
+        let mut v = self.inner.metrics();
+        v.extend([
+            m(
+                "kairox_wal_backlog_records",
+                "WAL records not yet written to the backend",
+                false,
+                s.head_lsn.saturating_sub(s.flushed_lsn),
+            ),
+            m("kairox_wal_bytes", "WAL size on disk", false, s.wal_bytes),
+            m("kairox_backend_up", "1 when the backend accepts writes", false, u64::from(s.backend_ok)),
+            m("kairox_flushed_points_total", "Points written from the WAL to the backend", true, s.flushed_points),
+            m(
+                "kairox_dead_letter_records_total",
+                "WAL records moved to the dead-letter directory",
+                true,
+                s.dead_letter_records,
+            ),
+        ]);
+        v
+    }
 }
 
 #[cfg(test)]
@@ -384,7 +408,7 @@ mod tests {
             if !self.up.load(Ordering::SeqCst) {
                 return Err(Error::Unavailable("down".into()));
             }
-            if b.iter().any(|w| w.points.iter().any(|p| Some(p.0) == self.poison_ts)) {
+            if b.iter().any(|w| w.points.iter().any(|p| Some(p.ts) == self.poison_ts)) {
                 return Err(Error::Storage("rejected".into()));
             }
             self.inner.write(b).await
@@ -431,7 +455,7 @@ mod tests {
         WriteBatch {
             name: "m".into(),
             tags: [("h".to_string(), "1".to_string())].into(),
-            points: vec![(ts, Value::Long(ts))],
+            points: vec![kairox_core::Point::new(ts, Value::Long(ts))],
         }
     }
 

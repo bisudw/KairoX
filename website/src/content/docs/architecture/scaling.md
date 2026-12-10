@@ -21,7 +21,7 @@ Cassandra cluster behind a load balancer.
 
 | Role | Does |
 |---|---|
-| `ingest` | Accepts REST, telnet and connector writes; owns shards; runs the WAL |
+| `ingest` | Accepts REST and connector writes; owns shards; runs the WAL |
 | `query` | Plans queries, fans out to Cassandra, merges unflushed tails from ingest nodes, aggregates |
 | `coordinator` | Holds the shard map, schedules rollups; leader elected by a Cassandra LWT lease |
 | `all` | Everything, for small installs |

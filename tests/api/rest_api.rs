@@ -210,3 +210,31 @@ async fn calendar_month_buckets_with_time_zone() {
     // Buckets start at local midnight on the 1st: 2024-01-01 and 2024-02-01 in +05:30.
     assert_eq!(r["queries"][0]["results"][0]["values"], json!([[1704047400000i64, 1], [1706725800000i64, 1]]));
 }
+
+#[tokio::test]
+async fn data_quality_per_value() {
+    let app = app();
+    let body = json!([{"name": "q", "tags": {"h": "a"}, "datapoints": [[1000, 1], [2000, 50, "bad"], [3000, 3, "uncertain"]]}]);
+    assert_eq!(post_json(&app, "/api/v1/datapoints", body).await.0, 204);
+
+    // Raw queries keep the KairosDB shape unless asked for quality.
+    let raw = json!({"start_absolute": 0, "metrics": [{"name": "q"}]});
+    let (_, r) = post_json(&app, "/api/v1/datapoints/query", raw).await;
+    assert_eq!(r["queries"][0]["results"][0]["values"], json!([[1000, 1], [2000, 50], [3000, 3]]));
+    let with_q = json!({"start_absolute": 0, "metrics": [{"name": "q", "include_quality": true}]});
+    let (_, r) = post_json(&app, "/api/v1/datapoints/query", with_q).await;
+    assert_eq!(
+        r["queries"][0]["results"][0]["values"],
+        json!([[1000, 1, "good"], [2000, 50, "bad"], [3000, 3, "uncertain"]])
+    );
+
+    // Aggregates leave the bad value out.
+    let agg = json!({"start_absolute": 0, "metrics": [{"name": "q",
+        "aggregators": [{"name": "sum", "sampling": {"value": 1, "unit": "hours"}}]}]});
+    let (_, r) = post_json(&app, "/api/v1/datapoints/query", agg).await;
+    assert_eq!(r["queries"][0]["results"][0]["values"][0][1], json!(4.0));
+
+    let bad = json!({"start_absolute": 0, "metrics": [{"name": "q", "include_quality": true,
+        "aggregators": [{"name": "sum"}]}]});
+    assert_eq!(post_json(&app, "/api/v1/datapoints/query", bad).await.0, 400);
+}

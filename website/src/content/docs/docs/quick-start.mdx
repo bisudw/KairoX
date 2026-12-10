@@ -3,7 +3,7 @@ title: Quick start
 description: Run KairoX locally, write a data point and query it back.
 ---
 
-import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
+import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
 
 This guide runs a single KairoX node with the in-memory store, which keeps
 data in a local write-ahead log. It is meant for trying KairoX out; production
@@ -30,8 +30,7 @@ installs use [Cassandra](../../install/cassandra/).
    </TabItem>
    </Tabs>
 
-   The REST API and web UI listen on port **8080**, the telnet listener on
-   port **4242**.
+   The REST API and web UI listen on port **8080**.
 
 2. **Set the admin password.** On first start KairoX writes a one-time
    setup token to its log. Open `http://localhost:8080`, paste the token and
@@ -67,10 +66,6 @@ installs use [Cassandra](../../install/cassandra/).
    and share the URL with a colleague.
 
 </Steps>
-
-<Aside type="tip">
-You can also write over telnet: `echo "put boiler.temp 1700000120 484.0 site=north unit=b1" | nc localhost 4242`.
-</Aside>
 
 ## Next steps
 

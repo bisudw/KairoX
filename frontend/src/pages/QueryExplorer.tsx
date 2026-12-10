@@ -15,6 +15,7 @@ import {
   encodeState,
   type ExplorerState,
   newAggregator,
+  qualityFlags,
   seriesLabel,
   type Unit,
   UNITS,
@@ -169,6 +170,8 @@ export default function QueryExplorer() {
   const results = useMemo(() => result?.results ?? [], [result])
   const chart = useMemo(() => ({ data: alignSeries(results), labels: results.map(seriesLabel) }), [results])
   const hasPoints = chart.data[0].length > 0
+  const flags = useMemo(() => qualityFlags(results), [results])
+  const flagged = flags.reduce((n, f) => n + f.size, 0)
 
   const setAgg = (i: number, row: AggRow) => update({ aggregators: state.aggregators.map((r, j) => (j === i ? row : r)) })
   const moveAgg = (i: number, d: number) => {
@@ -409,6 +412,12 @@ export default function QueryExplorer() {
             ) : (
               <div className="text-secondary">No data in this range.</div>
             )}
+            {flagged > 0 && (
+              <div className="text-secondary small mt-2">
+                {flagged} {flagged === 1 ? 'value has' : 'values have'} bad or uncertain quality (marked in the table).
+                Aggregates leave out bad values.
+              </div>
+            )}
           </Card.Body>
           {showTable && hasPoints && (
             <Table responsive size="sm" className="card-table table-vcenter mb-0">
@@ -429,6 +438,15 @@ export default function QueryExplorer() {
                     {chart.data.slice(1).map((ys, j) => (
                       <td key={j} className="text-end font-monospace">
                         {ys[i] ?? ''}
+                        {flags[j]?.get(t * 1000) && (
+                          <Badge
+                            bg={flags[j].get(t * 1000) === 'bad' ? 'danger-lt' : 'warning-lt'}
+                            className="ms-2"
+                            title="Data quality"
+                          >
+                            {flags[j].get(t * 1000)}
+                          </Badge>
+                        )}
                       </td>
                     ))}
                   </tr>
