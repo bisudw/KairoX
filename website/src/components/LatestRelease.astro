@@ -1,0 +1,71 @@
+---
+// Shows the latest GitHub Release and its assets, fetched in the browser so
+// the page stays current without rebuilding the site.
+const repo = 'bisudw/KairoX';
+---
+
+<div class="kx-release" data-repo={repo}>
+  <p class="kx-release-status">Checking GitHub for the latest release…</p>
+  <noscript>
+    <p>See <a href={`https://github.com/${repo}/releases`}>GitHub Releases</a> for downloads.</p>
+  </noscript>
+</div>
+
+<script>
+  type Asset = { name: string; browser_download_url: string; size: number };
+  type Release = { tag_name: string; name: string; html_url: string; published_at: string; prerelease: boolean; assets: Asset[] };
+
+  const fmt = (n: number) => (n > 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MiB` : `${Math.ceil(n / 1024)} KiB`);
+  const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+  document.querySelectorAll<HTMLElement>('.kx-release').forEach(async (box) => {
+    const repo = box.dataset.repo!;
+    const status = box.querySelector('.kx-release-status')!;
+    try {
+      const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=5`, {
+        headers: { Accept: 'application/vnd.github+json' },
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      const releases: Release[] = await res.json();
+      if (!releases.length) {
+        status.innerHTML =
+          'No release has been published yet. The first one, <strong>v0.1.0</strong>, will appear here automatically. ' +
+          'Until then, use <a href="../../install/docker/">Docker Compose</a> or <a href="../../install/from-source/">build from source</a>.';
+        return;
+      }
+      const r = releases[0];
+      const date = new Date(r.published_at).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+      const rows = r.assets
+        .filter((a) => !a.name.endsWith('.sha256'))
+        .map((a) => {
+          const sum = r.assets.find((s) => s.name === `${a.name}.sha256`);
+          return `<tr><td><a href="${esc(a.browser_download_url)}">${esc(a.name)}</a></td><td>${fmt(a.size)}</td><td>${
+            sum ? `<a href="${esc(sum.browser_download_url)}">sha256</a>` : ''
+          }</td></tr>`;
+        })
+        .join('');
+      status.innerHTML =
+        `<strong>${esc(r.name || r.tag_name)}</strong>${r.prerelease ? ' <span class="kx-wip">pre-release</span>' : ''} · published ${esc(date)} · ` +
+        `<a href="${esc(r.html_url)}">release notes</a>`;
+      if (rows) {
+        const table = document.createElement('table');
+        table.innerHTML = `<thead><tr><th>File</th><th>Size</th><th>Checksum</th></tr></thead><tbody>${rows}</tbody>`;
+        box.appendChild(table);
+      }
+    } catch {
+      status.innerHTML = `Could not reach the GitHub API. See <a href="https://github.com/${repo}/releases">GitHub Releases</a>.`;
+    }
+  });
+</script>
+
+<style>
+  .kx-release {
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.75rem;
+    padding: 1rem 1.25rem;
+    background: var(--sl-color-gray-6);
+  }
+  .kx-release :global(table) {
+    margin-top: 1rem;
+  }
+</style>

@@ -1,0 +1,148 @@
+---
+title: Roadmap
+description: What KairoX has delivered and what each next phase brings.
+---
+
+import { Steps, Aside, Badge } from '@astrojs/starlight/components';
+
+KairoX is built in five phases. Each phase starts only when the previous
+phase's **gate** holds. The plan assumes about 60 weeks with three Rust
+engineers and one frontend engineer; durations scale with team size.
+
+Live status is tracked in GitHub
+[milestones](https://github.com/bisudw/KairoX/milestones) and
+[issues](https://github.com/bisudw/KairoX/issues).
+
+## At a glance
+
+| Phase | Theme | Status | Gate |
+|---|---|---|---|
+| 0 | Foundations | <span class="kx-ok">Done</span> (two items open) | Golden harness green on the prototype's features |
+| 1 | Compatible core | <span class="kx-wip">Core merged</span> | An existing KairosDB client and dashboard work unchanged |
+| 2 | Full parity | <span class="kx-plan">Next</span> | All KairosDB 1.3 golden tests pass |
+| 3 | Scale-out | <span class="kx-plan">Planned</span> | 280,000 points/s with one node down |
+| 4 | Hardening | <span class="kx-plan">Planned</span> | Security review and compliance checklist |
+
+## What has been achieved
+
+### Phase 0: Foundations <Badge text="Done" variant="success" />
+
+- Cargo workspace of 11 crates with storage traits and a conformance suite
+- Web UI shell (React, TypeScript, Vite, Tabler)
+- Linux packaging: Docker image, docker-compose with Cassandra 5.0.7,
+  hardened systemd unit, default config at `/etc/kairox/kairox.toml`
+- CI on Ubuntu: fmt, clippy, tests, cargo-deny, frontend build, Docker build
+- Golden tests: 43 cases recorded from KairosDB 1.3.0, replayed on every run
+- Release workflow: tarballs for x86_64 and aarch64, ghcr.io image, GitHub Release notes
+- The server serves the built UI
+- Benchmarks for aggregators, WAL group commit, Cassandra ingest and REST writes
+
+Still open: a LICENSE file (Apache-2.0) and published baseline benchmark numbers.
+
+### Phase 1: Compatible core <Badge text="Core merged" variant="caution" />
+
+The phase 1 core engine was merged in
+[pull request 7](https://github.com/bisudw/KairoX/pull/7). Delivered:
+
+- **Ingest:** telnet listener (`put`, `putm`, `version`, batching,
+  backpressure), REST with gzip, ingest limits
+- **Durability:** binary WAL with segments, CRC, group commit, circuit
+  breaker, replay, disk budget with `503` backpressure, dead-letter directory
+- **Storage:** Cassandra 5.0.7+ backend with a roaring-bitmap tag index;
+  lazy connect so a node starts while Cassandra is down
+- **Query:** exact KairosDB bucketing, calendar months and years,
+  `time_zone`, 15 aggregators, `query/tags`, delete endpoints, metric and
+  tag listings, health status
+- **UI:** query explorer with tag filters, group by, aggregator chain,
+  uPlot charts, table view and shareable URLs
+- **Security:** mandatory admin password (Argon2id) with first-start setup
+  token, API keys, access modes, HTTPS, telnet TLS, Cassandra TLS with
+  optional client certificates, security headers
+
+Remaining before the phase 1 gate:
+
+- OpenAPI spec (utoipa) and generated TypeScript types
+- Prometheus metrics endpoint
+- Data quality code stored with every value
+- Clock drift warning
+- Compressed point blocks (Gorilla)
+
+## What comes next
+
+### Phase 2: Full parity
+
+**Goal:** every KairosDB 1.3 feature, plus the core historian features.
+
+- The remaining 8 aggregators (all 23)
+- `group_by` time, value and bin
+- Rollups: API, scheduler and UI pages
+- Metadata, features and admin APIs
+- Query cache and kill query
+- Import from an existing KairosDB keyspace
+- Users, groups and per-metric ACL; `mixed` mode enforcement
+- Audit log
+- Every setting editable in the UI
+- Connector gRPC interface and `kairox-connector-sdk`
+- Historian features: source and server timestamps, corrections that keep
+  originals, annotations, historian aggregates (`twa`, `interpolate`,
+  `at_time`, `duration_in_state`), string, boolean and state values
+
+**Gate:** all KairosDB 1.3 golden tests pass. This is the target for
+**KairoX 1.0**.
+
+### Phase 3: Scale-out
+
+**Goal:** a billion points per hour across a cluster.
+
+- Node roles: ingest, query, coordinator
+- 4,096-shard routing with rendezvous hashing and gRPC forwarding
+- Gossip membership and auto-discovery (seeds, DNS, Kubernetes, mDNS)
+- `dc_write` / `dc_read` split
+- Cluster management UI
+- Optional Kafka / Redpanda tier
+- Node-to-node mTLS
+- Load test at 1 billion points per hour
+- ISA-95 asset hierarchy
+- Deadband and swinging-door compression
+- Helm chart
+
+**Gate:** sustains 280,000 points per second with one node down.
+
+### Phase 4: Hardening
+
+**Goal:** ready for regulated and critical sites.
+
+- WAL replication to a peer node
+- Tag conditions in ACL rules
+- Client-certificate login
+- Per-user query limits
+- Postgres backend
+- Electronic signatures and a validation package (21 CFR Part 11)
+- IEC 62443 SL2 readiness review
+
+**Gate:** security review and compliance checklist.
+
+### Connectors
+
+Released separately once the connector interface lands in phase 2:
+
+- OPC UA client
+- MQTT and Sparkplug B
+- OTLP metrics
+- Edge store-and-forward agent
+- OPC UA Historical Access server
+- Modbus TCP
+
+## Versions
+
+| Version | Content |
+|---|---|
+| `0.1.x` | Phase 0 foundations (developer previews) |
+| `0.2.x` to `0.9.x` | Phase 1 and 2 milestones |
+| `1.0.0` | Phase 2 gate: full KairosDB 1.3 parity |
+
+<Aside type="tip" title="Help shape the roadmap">
+Open questions such as active series counts, retention and ScyllaDB support
+are listed in the [development plan](https://github.com/bisudw/KairoX/blob/main/docs/plan.md#open-questions).
+Comment on an issue or open a discussion if your site has requirements.
+</Aside>

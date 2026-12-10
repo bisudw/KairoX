@@ -1,0 +1,306 @@
+---
+import Site from '../layouts/Site.astro';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const url = (p: string) => `${base}${p}`;
+
+const features = [
+  {
+    title: 'Drop-in for KairosDB 1.3',
+    body: 'Same REST endpoints, telnet put protocol and query JSON. Bucketing and aggregator output are checked against a real KairosDB 1.3.0 by recorded golden tests.',
+    icon: 'M4 7h16M4 12h10M4 17h7',
+  },
+  {
+    title: 'Never drops a write',
+    body: 'Every node acknowledges writes after a local write-ahead log fsync. If Cassandra goes away, the log keeps filling and replays oldest first when it returns.',
+    icon: 'M12 3v12m0 0-4-4m4 4 4-4M5 21h14',
+  },
+  {
+    title: 'Secure by default',
+    body: 'A mandatory admin password, API keys, three access modes, HTTPS, telnet TLS and TLS to Cassandra. Per-metric ACLs and an audit log come next.',
+    icon: 'M12 3 5 6v6c0 4.4 3 7.8 7 9 4-1.2 7-4.6 7-9V6l-7-3Z',
+  },
+  {
+    title: 'Cassandra 5 first',
+    body: 'A new schema with a real tag index built on roaring bitmaps. All storage sits behind three traits, so Postgres can follow without touching query code.',
+    icon: 'M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3Zm0 0v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3',
+  },
+  {
+    title: 'A modern web UI',
+    body: 'Query explorer with tag filters, group by, an aggregator chain and fast charts. Setup, login and API key pages ship in the same binary.',
+    icon: 'M3 5h18v12H3zM8 21h8M12 17v4',
+  },
+  {
+    title: 'Built to scale out',
+    body: 'Planned: ingest, query and coordinator roles, gossip discovery, 4,096 virtual shards and separate read and write datacenters, sized for a billion points an hour.',
+    icon: 'M6 6h4v4H6zM14 6h4v4h-4zM6 14h4v4H6zM14 14h4v4h-4z',
+  },
+];
+
+const phases = [
+  {
+    n: '0',
+    name: 'Foundations',
+    state: 'done',
+    label: 'Done',
+    text: 'Cargo workspace, storage traits, Linux packaging, CI and the UI shell.',
+  },
+  {
+    n: '1',
+    name: 'Compatible core',
+    state: 'now',
+    label: 'Core merged',
+    text: 'Telnet, binary WAL, Cassandra backend, tag index, 15 aggregators, query explorer, TLS, API keys.',
+  },
+  {
+    n: '2',
+    name: 'Full parity',
+    state: 'next',
+    label: 'Next',
+    text: 'All 23 aggregators, rollups, users and ACLs, audit log, connector SDK, historian features.',
+  },
+  {
+    n: '3',
+    name: 'Scale-out',
+    state: 'later',
+    label: 'Planned',
+    text: 'Node roles, sharding, gossip, read/write split, cluster UI, 1 billion points per hour.',
+  },
+  {
+    n: '4',
+    name: 'Hardening',
+    state: 'later',
+    label: 'Planned',
+    text: 'WAL replication, client certificates, Postgres backend, IEC 62443 readiness.',
+  },
+];
+---
+
+<Site
+  title="KairoX — time-series historian in Rust"
+  description="KairoX is an open-source, industrial-grade time-series historian written in Rust. KairosDB 1.3 compatible, Cassandra 5 storage, secure by default."
+>
+  <section class="hero">
+    <div class="hero-grid-bg" aria-hidden="true"></div>
+    <div class="wrap hero-row">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="dot"></span> v0.1 in development · Phase 1 core merged</p>
+        <h1>The time-series historian for plants, grids and fleets.</h1>
+        <p class="lead">
+          KairoX is written in Rust. It speaks the KairosDB&nbsp;1.3 API your tools already use, stores data in Cassandra&nbsp;5,
+          buffers every write on local disk, and adds the security an industrial site needs.
+        </p>
+        <div class="cta">
+          <a class="btn btn-primary" href={url('/docs/quick-start/')}>Get started</a>
+          <a class="btn btn-ghost" href={url('/project/downloads/')}>Downloads</a>
+          <a class="btn btn-link" href={url('/project/roadmap/')}>See the roadmap →</a>
+        </div>
+        <ul class="hero-meta">
+          <li>Apache-2.0</li>
+          <li>Linux-first</li>
+          <li>Single static binary</li>
+        </ul>
+      </div>
+
+      <div class="term" role="figure" aria-label="Example: write a point and query it">
+        <div class="term-bar">
+          <span></span><span></span><span></span>
+          <em>kairox · localhost:8080</em>
+        </div>
+        <pre><code><span class="c"># write a point</span>
+<span class="p">$</span> curl -X POST localhost:8080/api/v1/datapoints -d '[
+  &#123;"name":"boiler.temp","tags":&#123;"site":"north"&#125;,
+   "datapoints":[[1700000000000, 482.6]]&#125;]'
+
+<span class="c"># 5-minute averages over the last hour</span>
+<span class="p">$</span> curl -X POST localhost:8080/api/v1/datapoints/query -d '&#123;
+  "start_relative":&#123;"value":1,"unit":"hours"&#125;,
+  "metrics":[&#123;"name":"boiler.temp",
+    "aggregators":[&#123;"name":"avg",
+      "sampling":&#123;"value":5,"unit":"minutes"&#125;&#125;]&#125;]&#125;'</code></pre>
+        <svg class="spark" viewBox="0 0 400 70" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="sg" x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0" stop-color="#f5a524" stop-opacity=".35"></stop>
+              <stop offset="1" stop-color="#f5a524" stop-opacity="0"></stop>
+            </linearGradient>
+          </defs>
+          <path d="M0 48 L33 44 L66 46 L100 36 L133 39 L166 28 L200 31 L233 22 L266 26 L300 17 L333 21 L366 12 L400 15 L400 70 L0 70Z" fill="url(#sg)"></path>
+          <path d="M0 48 L33 44 L66 46 L100 36 L133 39 L166 28 L200 31 L233 22 L266 26 L300 17 L333 21 L366 12 L400 15" fill="none" stroke="#f5a524" stroke-width="2"></path>
+        </svg>
+      </div>
+    </div>
+  </section>
+
+  <section class="stats" aria-label="Project numbers">
+    <div class="wrap stats-row">
+      <div><strong>15<span>/23</span></strong><p>KairosDB aggregators implemented</p></div>
+      <div><strong>43</strong><p>golden tests recorded from KairosDB 1.3.0</p></div>
+      <div><strong>280k<span>/s</span></strong><p>points per second design target</p></div>
+      <div><strong>10<span> GiB</span></strong><p>default WAL buffer while Cassandra is down</p></div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap">
+      <header class="section-head">
+        <p class="kicker">Why KairoX</p>
+        <h2>Keep your clients. Replace the engine.</h2>
+        <p class="muted">
+          Point existing KairosDB collectors and dashboards at KairoX and they keep working. Underneath, everything
+          from the write path to the storage schema is new.
+        </p>
+      </header>
+      <div class="cards">
+        {
+          features.map((f) => (
+            <article class="card">
+              <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d={f.icon} />
+              </svg>
+              <h3>{f.title}</h3>
+              <p>{f.body}</p>
+            </article>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <section class="section alt">
+    <div class="wrap split">
+      <div>
+        <p class="kicker">Architecture</p>
+        <h2>Ingest and queries never fight over the same disks.</h2>
+        <p class="muted">
+          One binary runs as an ingest, query or coordinator node, or all three on a small install. Ingest nodes
+          write to a Cassandra datacenter of their own; dashboards read from a replica datacenter.
+        </p>
+        <ul class="ticks">
+          <li>Writes acknowledged after a group-committed fsync</li>
+          <li>Circuit breaker and capped-rate replay when Cassandra returns</li>
+          <li>503 backpressure when the disk budget is full, never silent drops</li>
+        </ul>
+        <a class="btn btn-ghost" href={url('/architecture/scaling/')}>How scaling works</a>
+      </div>
+      <figure class="diagram" aria-label="Architecture diagram">
+        <svg viewBox="0 0 520 360" role="img" aria-labelledby="archTitle">
+          <title id="archTitle">Clients send data to ingest nodes, which write to a local WAL and to the Cassandra dc_write datacenter. It replicates to dc_read, which query nodes read from.</title>
+          <g class="d-box d-client"><rect x="20" y="20" width="200" height="54" rx="10"></rect><text x="120" y="44">REST · telnet · connectors</text><text class="s" x="120" y="62">collectors, PLC gateways</text></g>
+          <g class="d-box d-client"><rect x="300" y="20" width="200" height="54" rx="10"></rect><text x="400" y="44">Web UI · dashboards</text><text class="s" x="400" y="62">query API</text></g>
+          <g class="d-box d-node"><rect x="20" y="124" width="200" height="74" rx="10"></rect><text x="120" y="152">Ingest nodes</text><text class="s" x="120" y="172">parse · validate · ACL</text><text class="s amber" x="120" y="188">local WAL</text></g>
+          <g class="d-box d-node"><rect x="300" y="124" width="200" height="74" rx="10"></rect><text x="400" y="152">Query nodes</text><text class="s" x="400" y="172">plan · fan out</text><text class="s" x="400" y="188">group by · aggregate</text></g>
+          <g class="d-box d-db"><rect x="20" y="256" width="200" height="74" rx="10"></rect><text x="120" y="286">Cassandra dc_write</text><text class="s" x="120" y="306">LOCAL_QUORUM</text></g>
+          <g class="d-box d-db"><rect x="300" y="256" width="200" height="74" rx="10"></rect><text x="400" y="286">Cassandra dc_read</text><text class="s" x="400" y="306">LOCAL_ONE / QUORUM</text></g>
+          <g class="d-arrows">
+            <path d="M120 74 V122"></path>
+            <path d="M400 74 V122"></path>
+            <path d="M120 198 V254"></path>
+            <path d="M400 254 V200"></path>
+            <path class="rep" d="M222 293 H298"></path>
+            <path class="dash" d="M298 160 H222"></path>
+          </g>
+          <text class="lbl" x="260" y="285">replication</text>
+          <text class="lbl" x="260" y="152">tails</text>
+        </svg>
+      </figure>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap">
+      <header class="section-head">
+        <p class="kicker">Roadmap</p>
+        <h2>Where KairoX is, and what each phase delivers.</h2>
+        <p class="muted">Each phase starts only when the previous phase's gate holds.</p>
+      </header>
+      <ol class="timeline">
+        {
+          phases.map((p) => (
+            <li class={`tl tl-${p.state}`}>
+              <span class="tl-n">{p.n}</span>
+              <div>
+                <h3>
+                  {p.name} <span class={`pill pill-${p.state}`}>{p.label}</span>
+                </h3>
+                <p>{p.text}</p>
+              </div>
+            </li>
+          ))
+        }
+      </ol>
+      <p class="center"><a class="btn btn-ghost" href={url('/project/roadmap/')}>Full roadmap and gates</a></p>
+    </div>
+  </section>
+
+  <section class="section alt">
+    <div class="wrap">
+      <header class="section-head">
+        <p class="kicker">Install</p>
+        <h2>Running in a minute.</h2>
+      </header>
+      <div class="tabs" data-tabs>
+        <div class="tab-list" role="tablist">
+          <button role="tab" aria-selected="true" aria-controls="t-docker" id="b-docker">Docker</button>
+          <button role="tab" aria-selected="false" aria-controls="t-linux" id="b-linux" tabindex="-1">Linux tarball</button>
+          <button role="tab" aria-selected="false" aria-controls="t-src" id="b-src" tabindex="-1">From source</button>
+        </div>
+        <div role="tabpanel" id="t-docker" aria-labelledby="b-docker">
+          <pre><code><span class="c"># KairoX plus Cassandra 5.0.7 on one machine</span>
+git clone https://github.com/bisudw/KairoX.git && cd KairoX
+docker compose -f deploy/docker-compose.yml up --build
+<span class="c"># UI and API on http://localhost:8080, telnet on :4242</span></code></pre>
+        </div>
+        <div role="tabpanel" id="t-linux" aria-labelledby="b-linux" hidden>
+          <pre><code><span class="c"># from a GitHub Release (x86_64 or aarch64)</span>
+tar -xzf kairox-&lt;version&gt;-x86_64-unknown-linux-gnu.tar.gz
+cd kairox-&lt;version&gt;-x86_64-unknown-linux-gnu
+sudo install -m 755 kairox /usr/bin/kairox
+sudo install -D -m 644 kairox.toml /etc/kairox/kairox.toml
+sudo cp kairox.service /etc/systemd/system/ && sudo systemctl enable --now kairox</code></pre>
+        </div>
+        <div role="tabpanel" id="t-src" aria-labelledby="b-src" hidden>
+          <pre><code>git clone https://github.com/bisudw/KairoX.git && cd KairoX
+KAIROX_DATA_DIR=./data cargo run --release
+<span class="c"># in-memory store with a local WAL, on http://localhost:8080</span></code></pre>
+        </div>
+      </div>
+      <p class="center"><a class="btn btn-link" href={url('/install/')}>All installation guides →</a></p>
+    </div>
+  </section>
+
+  <section class="final">
+    <div class="wrap final-box">
+      <h2>Bring your KairosDB clients. Leave the limits behind.</h2>
+      <p class="muted">Read the docs, follow the roadmap, or help build the next phase.</p>
+      <div class="cta">
+        <a class="btn btn-primary" href={url('/docs/introduction/')}>Read the docs</a>
+        <a class="btn btn-ghost" href="https://github.com/bisudw/KairoX">Star on GitHub</a>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    document.querySelectorAll<HTMLElement>('[data-tabs]').forEach((root) => {
+      const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+      const select = (tab: HTMLButtonElement) => {
+        tabs.forEach((t) => {
+          const on = t === tab;
+          t.setAttribute('aria-selected', String(on));
+          t.tabIndex = on ? 0 : -1;
+          const panel = document.getElementById(t.getAttribute('aria-controls')!);
+          if (panel) panel.hidden = !on;
+        });
+      };
+      tabs.forEach((t, i) => {
+        t.addEventListener('click', () => select(t));
+        t.addEventListener('keydown', (e) => {
+          if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+          const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+          select(next);
+          next.focus();
+        });
+      });
+    });
+  </script>
+</Site>

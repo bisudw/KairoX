@@ -1,0 +1,59 @@
+---
+title: Introduction
+description: What KairoX is, who it is for, and how it relates to KairosDB.
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+KairoX is an open-source time-series historian written in Rust. It stores
+measurements such as temperatures, pressures, flow rates, energy readings and
+machine counters, and answers questions about them over time: averages per
+shift, rates of change, percentiles, totals per day.
+
+It is a **drop-in replacement for KairosDB 1.3**. The REST endpoints, the
+telnet `put` protocol and the query JSON are the same, so existing collectors,
+scripts and dashboards keep working when you point them at KairoX.
+
+## Why a new engine
+
+KairosDB's API is simple and widely supported, but its engine shows its age:
+there is no authentication, tag searches scan row keys, writes are lost when
+Cassandra is unreachable, and the UI is a single jQuery page. KairoX keeps the
+API and rebuilds everything behind it.
+
+<CardGrid>
+  <Card title="Compatible" icon="approve-check">
+    Same API and query JSON. Bucketing and aggregator output are checked
+    against recordings from a real KairosDB 1.3.0.
+  </Card>
+  <Card title="Durable" icon="document">
+    Every write lands in a local write-ahead log first. Cassandra outages are
+    buffered and replayed, not dropped.
+  </Card>
+  <Card title="Secure" icon="seti:lock">
+    Mandatory admin password, API keys, access modes and TLS on every port.
+  </Card>
+  <Card title="Scalable" icon="rocket">
+    Designed for a billion points per hour with separate ingest and query
+    paths.
+  </Card>
+</CardGrid>
+
+## Who it is for
+
+- **Plants and utilities** that collect process data and need a historian
+  with data quality, audit trails and plant-protocol connectors.
+- **Existing KairosDB users** who want security, a modern UI and more
+  headroom without changing their clients.
+- **Platform teams** that run Cassandra already and want a time-series layer
+  on top of it.
+
+## Project status
+
+KairoX is in active development. Phase 1, the compatible core engine, is
+merged: REST and telnet ingest, the binary WAL, the Cassandra 5 backend with
+a tag index, 15 aggregators, the query explorer UI, TLS and API keys. Phase 2
+works towards full KairosDB parity. See the [roadmap](../../project/roadmap/).
+
+<LinkCard title="Quick start" description="Run KairoX and send your first data point in five minutes." href="../../docs/quick-start/" />
+<LinkCard title="Coming from KairosDB" description="What is the same, what changed and what was dropped." href="../../docs/kairosdb-compatibility/" />

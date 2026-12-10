@@ -1,0 +1,53 @@
+---
+title: Downloads
+description: Get KairoX as a Linux tarball, a Docker image or source code.
+---
+
+import { Card, CardGrid, LinkButton } from '@astrojs/starlight/components';
+import LatestRelease from '../../../components/LatestRelease.astro';
+
+## Latest release
+
+<LatestRelease />
+
+<LinkButton href="https://github.com/bisudw/KairoX/releases" variant="primary" icon="external">All releases on GitHub</LinkButton>
+
+## Choose a package
+
+<CardGrid>
+  <Card title="Linux tarball" icon="seti:shell">
+    `kairox-<version>-x86_64-unknown-linux-gnu.tar.gz` and
+    `kairox-<version>-aarch64-unknown-linux-gnu.tar.gz`, each with a SHA-256
+    file. Contains the binary, web UI, default config and systemd unit.
+    [Install guide](../../install/linux/)
+  </Card>
+  <Card title="Docker image" icon="seti:docker">
+    `ghcr.io/bisudw/kairox:<version>`, and `latest` for stable releases.
+    Debian slim, non-root, multi-architecture.
+    [Docker guide](../../install/docker/)
+  </Card>
+  <Card title="Source code" icon="github">
+    Clone [bisudw/KairoX](https://github.com/bisudw/KairoX) or download the
+    source archive attached to each release.
+    [Build guide](../../install/from-source/)
+  </Card>
+</CardGrid>
+
+## Docker
+
+```sh
+docker pull ghcr.io/bisudw/kairox:latest
+```
+
+Browse tags on the [package page](https://github.com/bisudw/KairoX/pkgs/container/kairox).
+
+## Verify a download
+
+```sh
+sha256sum -c kairox-<version>-<target>.tar.gz.sha256
+```
+
+## Pre-releases
+
+Versions such as `v0.2.0-rc.1` are marked as pre-releases on GitHub and do
+not move the Docker `latest` tag. See [Releases and versioning](../../project/releases/).

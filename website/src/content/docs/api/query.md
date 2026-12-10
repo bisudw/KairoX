@@ -1,0 +1,93 @@
+---
+title: Querying data
+description: The query JSON for POST /api/v1/datapoints/query.
+---
+
+```http
+POST /api/v1/datapoints/query
+Content-Type: application/json
+```
+
+## Example
+
+```json
+{
+  "start_relative": { "value": 24, "unit": "hours" },
+  "time_zone": "Europe/Berlin",
+  "metrics": [
+    {
+      "name": "boiler.temp",
+      "tags": { "site": ["north", "south"], "unit": "b1" },
+      "group_by": [{ "name": "tag", "tags": ["site"] }],
+      "aggregators": [
+        { "name": "avg", "sampling": { "value": 15, "unit": "minutes" }, "align_start_time": true }
+      ],
+      "limit": 1000,
+      "order": "asc"
+    }
+  ]
+}
+```
+
+## Time range
+
+Give a start, and optionally an end. Each may be absolute or relative to now.
+
+| Field | Type | Notes |
+|---|---|---|
+| `start_absolute` | integer | Milliseconds since the epoch |
+| `start_relative` | `{ "value": n, "unit": u }` | Now minus the amount |
+| `end_absolute` | integer | Default: now |
+| `end_relative` | `{ "value": n, "unit": u }` | |
+| `time_zone` | string | IANA name, e.g. `Asia/Kolkata`. Used for calendar bucketing. Default UTC. |
+| `cache_time` | integer | Accepted for compatibility; the query cache arrives in phase 2 |
+
+Units: `milliseconds`, `seconds`, `minutes`, `hours`, `days`, `weeks`,
+`months`, `years`. Days, weeks, months and years follow the calendar in
+`time_zone` (a month is a calendar month, not 30 days).
+
+## Metric fields
+
+| Field | Notes |
+|---|---|
+| `name` | Required. The metric name. |
+| `tags` | Filter. Each tag maps to a string or an array of strings; a series matches when, for every listed tag, its value is one of the given values. |
+| `group_by` | `[{ "name": "tag", "tags": ["site", ...] }]` splits results by those tags. Time, value and bin groupers come in phase 2. |
+| `aggregators` | A chain applied in order. See [Aggregators](../../reference/aggregators/). |
+| `limit` | Maximum number of points returned per result |
+| `order` | `asc` (default) or `desc` |
+
+## Response
+
+```json
+{
+  "queries": [
+    {
+      "sample_size": 2880,
+      "results": [
+        {
+          "name": "boiler.temp",
+          "group_by": [
+            { "name": "tag", "tags": ["site"], "group": { "site": "north" } },
+            { "name": "type", "type": "number" }
+          ],
+          "tags": { "site": ["north"], "unit": ["b1"] },
+          "values": [[1700000000000, 482.9], [1700000900000, 483.4]]
+        }
+      ]
+    }
+  ]
+}
+```
+
+- One entry in `queries` per metric in the request, in order.
+- `sample_size` counts the raw points read (after `limit`, as KairosDB does).
+- `tags` lists every tag value seen in the result's series.
+- A metric with no matching data returns one result with empty `tags` and
+  `values`.
+
+## Visibility of fresh writes
+
+Points become visible once the write-ahead log has flushed them to the
+backend, normally within milliseconds. While Cassandra is down, newly written
+points are buffered and appear when it returns.
