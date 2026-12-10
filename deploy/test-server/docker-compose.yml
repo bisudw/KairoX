@@ -39,5 +39,25 @@ services:
     ports:
       - "18080:8080"
 
+  # KairoX itself, built from this checkout, on port 8080. Passwordless
+  # (the sample config): anyone who can reach it reads and writes. Set the
+  # admin password with the setup token from `docker compose logs kairox`.
+  kairox:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    restart: unless-stopped
+    environment:
+      RUST_LOG: info
+      KAIROX_CASSANDRA: ${HOST_IP}:9042
+    ports:
+      - "8080:8080"
+    volumes:
+      - kairox-data:/var/lib/kairox
+    depends_on:
+      cassandra:
+        condition: service_healthy
+
 volumes:
   cassandra-data:
+  kairox-data:
