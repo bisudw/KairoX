@@ -1,5 +1,7 @@
 # KairoX node configuration. Installed as /etc/kairox/kairox.toml.
-# Environment variables override: KAIROX_LISTEN, KAIROX_DATA_DIR.
+# Environment variables override: KAIROX_LISTEN, KAIROX_TELNET_LISTEN,
+# KAIROX_DATA_DIR, KAIROX_CASSANDRA (comma-separated contact points; selects
+# the cassandra backend).
 
 [node]
 # ingest | query | coordinator | all
@@ -10,15 +12,35 @@ data_dir = "/var/lib/kairox"
 [http]
 listen = "0.0.0.0:8080"
 
+[telnet]
+# KairosDB telnet protocol: put, putm, version.
+enabled = true
+listen = "0.0.0.0:4242"
+
 [storage]
-# memory (dev/demo only) | cassandra (phase 1)
+# memory (dev/demo only) | cassandra
 backend = "memory"
 
 # [storage.cassandra]
 # contact_points = ["cassandra-1:9042", "cassandra-2:9042", "cassandra-3:9042"]
 # keyspace = "kairox"
 # write_datacenter = "dc_write"
-# read_datacenter = "dc_read"
+# read_datacenter = "dc_read"         # default: same as write_datacenter
+# replication = { dc_write = 3 }      # used when KairoX creates the keyspace; default 1
+# create_schema = true
+# username = "kairox"
+# password = "..."
+# concurrency = 256
+# request_timeout_ms = 12000
+
+# Write-ahead log in front of Cassandra: writes are acknowledged once on
+# local disk and buffered while Cassandra is down.
+[wal]
+# dir = "/var/lib/kairox/wal"         # default: <data_dir>/wal; must be a local disk
+max_bytes = 10737418240               # 10 GiB budget; writes get 503 when it is full
+segment_bytes = 67108864              # 64 MiB
+sync = "fsync"                        # fsync | os
+replay_points_per_sec = 0             # cap on catch-up rate into Cassandra (0 = none)
 
 [security]
 # passwordless | mixed | authenticated. The admin password is always required.

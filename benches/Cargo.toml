@@ -15,12 +15,31 @@ name = "ingest"
 path = "ingest.rs"
 harness = false
 
+[[bench]]
+name = "query"
+path = "query.rs"
+harness = false
+
+[[bench]]
+name = "throughput"
+path = "throughput.rs"
+harness = false
+
 [dependencies]
 serde_json.workspace = true
 
 [dev-dependencies]
-kairox-ingest.workspace = true
+chrono-tz.workspace = true
 criterion = "0.7"
+kairox-core.workspace = true
+kairox-ingest.workspace = true
+kairox-query.workspace = true
+kairox-storage.workspace = true
+kairox-storage-cassandra.workspace = true
+kairox-wal.workspace = true
+scylla.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

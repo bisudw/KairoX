@@ -18,6 +18,7 @@ kairox-auth.workspace = true
 kairox-cluster.workspace = true
 kairox-storage.workspace = true
 kairox-storage-cassandra.workspace = true
+kairox-wal.workspace = true
 serde.workspace = true
 tokio.workspace = true
 toml = "0.9"

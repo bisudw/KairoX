@@ -9,11 +9,14 @@ publish.workspace = true
 
 [dependencies]
 axum.workspace = true
+futures.workspace = true
 kairox-core.workspace = true
 kairox-ingest.workspace = true
 kairox-query.workspace = true
 kairox-storage.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 

@@ -8,6 +8,32 @@ All notable changes to KairoX are recorded here. The format follows
 
 ### Added
 
+- Cassandra 5.0.7+ backend (`kairox-storage-cassandra`): schema creation,
+  series and tag index (roaring bitmaps), 3-week point rows, deletes, lazy
+  connect so a node starts while Cassandra is down. Passes the conformance suite.
+- Binary write-ahead log: 64 MiB segments, CRC32 per record, group commit
+  with fsync, torn-tail repair, checkpoint, disk budget with 503 backpressure.
+- `BufferedStore`: writes acknowledged after the WAL, background flush into
+  the backend with circuit breaker, replay after restart or outage.
+- Telnet listener on port 4242 (`put`, `putm`, `version`, `exit`).
+- `POST /api/v1/datapoints/query/tags`, `POST /api/v1/datapoints/delete`,
+  `DELETE /api/v1/metric/{name}`, `GET /api/v1/tagnames`, `GET /api/v1/tagvalues`,
+  `GET /api/v1/health/status`, `?prefix=` on `metricnames`.
+- Aggregators `dev`, `diff`, `div`, `first`, `last`, `least_squares`,
+  `percentile`, `rate`, `sampler`, `scale` (15 in total).
+- Calendar-aware sampling (days, weeks, months, years) and `time_zone`.
+- `[telnet]` and `[wal]` config sections; `KAIROX_CASSANDRA` env var.
+- CI job running the backend and end-to-end tests against Cassandra 5.0.7.
+- Benchmarks: aggregators, WAL group commit, Cassandra ingest throughput.
+
+### Changed
+
+- Range aggregators without `sampling` now use 1 millisecond buckets
+  (KairosDB default) instead of one bucket for the whole query.
+- `PointStore::scan` takes a structured `TagFilter` and leaves out series
+  with no points in range. `read_datacenter` defaults to the write datacenter.
+- The in-memory backend persists through the binary WAL (was JSON lines).
+
 - Cargo workspace with 11 `kairox-*` crates, seeded from the kairos-rs prototype.
 - KairosDB-compatible REST API: `POST /api/v1/datapoints` (JSON, gzip),
   `POST /api/v1/datapoints/query`, `GET /api/v1/metricnames`, `version`, `health/check`.

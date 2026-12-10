@@ -51,20 +51,24 @@ Rules:
 1. A client posts JSON (or a telnet line, or a connector batch).
 2. `kairox-ingest` parses it into `WriteBatch`es and validates it.
 3. ACL check per distinct metric (phase 2); a denied metric rejects the whole batch.
-4. The point is appended to the local WAL. The client gets 204 after the WAL
-   write (fsync with group commit in phase 1).
-5. Points join the series' in-memory tail. A block is flushed to Cassandra
-   every 2 minutes or 120 points.
-6. If Cassandra is down, a circuit breaker stops retries and the WAL keeps
-   filling up to a disk budget, then the node returns 503 (backpressure).
-   When Cassandra returns, the WAL is replayed oldest first at a capped rate.
+4. The batch is appended to the local WAL (`kairox-wal`). The client gets
+   204 after the group commit's fsync.
+5. A flusher (`kairox_storage::buffered`) tails the WAL and writes to
+   Cassandra in batches of up to 20,000 points, then checkpoints and deletes
+   finished segments. Today points are stored one per row; in-memory tails
+   and Gorilla blocks are a later optimisation.
+6. If Cassandra is down, a circuit breaker backs off (up to 10 s) and the WAL
+   keeps filling up to a disk budget, then the node returns 503
+   (backpressure; telnet connections pause). When Cassandra returns, the WAL
+   is replayed oldest first, optionally at a capped rate.
 
 ## Read path
 
 1. Query JSON is validated (`kairox-query`).
 2. The tag index resolves the series set (roaring bitmaps, phase 1).
-3. Blocks are read from `dc_read` and merged with unflushed tails from
-   ingest nodes, so data is visible within about a second.
+3. Points are read from `dc_read`. Points still in a WAL are not visible
+   yet (normally milliseconds; longer while Cassandra is down). Merging
+   unflushed tails from ingest nodes comes with the block format.
 4. Group by, then the aggregator chain, then limit and order.
 
 ## Storage layer

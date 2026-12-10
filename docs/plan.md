@@ -56,14 +56,14 @@ Workspace with storage traits, golden-test harness against KairosDB 1.3, benchma
 
 REST + telnet ingest, binary WAL, Cassandra backend, tag index, 15 aggregators, query explorer UI, TLS, admin password and API keys. Gate: an existing KairosDB client and dashboard work unchanged.
 
-- [ ] Telnet listener (put/putm, version, backpressure)
-- [ ] Binary WAL: segments, CRC, group commit, replay
-- [ ] Cassandra 5.0.7+ backend with block schema
-- [ ] Tag index with roaring bitmaps
+- [x] Telnet listener (put/putm, version, backpressure)
+- [x] Binary WAL: segments, CRC, group commit, replay
+- [x] Cassandra 5.0.7+ backend (one row per point; Gorilla blocks to follow)
+- [x] Tag index with roaring bitmaps
 - [ ] Exact KairosDB bucketing rules, calendar months/years, time_zone
-- [ ] Phase-1 aggregators (15 total)
-- [ ] POST /api/v1/datapoints/query/tags
-- [ ] Delete datapoints and metrics
+- [x] Phase-1 aggregators (15 total)
+- [x] POST /api/v1/datapoints/query/tags
+- [x] Delete datapoints and metrics
 - [ ] Query explorer UI: tag filters, group_by, aggregator chain, uPlot charts
 - [ ] OpenAPI spec (utoipa) and generated TypeScript types
 - [ ] HTTPS and TLS to Cassandra

@@ -18,6 +18,11 @@ pub async fn get(app: &Router, path: &str) -> (u16, Value) {
     send(app, Request::get(path).body(Body::empty()).expect("request")).await
 }
 
+/// DELETE `path`; returns the status.
+pub async fn delete(app: &Router, path: &str) -> u16 {
+    send(app, Request::delete(path).body(Body::empty()).expect("request")).await.0
+}
+
 async fn send(app: &Router, req: Request<Body>) -> (u16, Value) {
     let res = app.clone().oneshot(req).await.expect("response");
     let status = res.status().as_u16();

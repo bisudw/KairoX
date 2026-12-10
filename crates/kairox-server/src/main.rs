@@ -3,12 +3,17 @@
 //! ```text
 //! kairox [--config /etc/kairox/kairox.toml]
 //! ```
-//! Environment: `KAIROX_CONFIG`, `KAIROX_LISTEN`, `KAIROX_DATA_DIR`, `RUST_LOG`.
+//! Environment: `KAIROX_CONFIG`, `KAIROX_LISTEN`, `KAIROX_TELNET_LISTEN`,
+//! `KAIROX_DATA_DIR`, `KAIROX_CASSANDRA` (comma-separated contact points;
+//! selects the Cassandra backend), `RUST_LOG`.
 
 mod config;
 
 use config::{Backend, Config};
+use kairox_storage::buffered::{BufferConfig, BufferedStore};
 use kairox_storage::memory::MemoryStore;
+use kairox_storage_cassandra::CassandraStore;
+use kairox_wal::WalConfig;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -57,9 +62,53 @@ async fn main() -> ExitCode {
             }
         },
         Backend::Cassandra => {
-            tracing::error!("the cassandra backend is not implemented yet (phase 1)");
-            return ExitCode::FAILURE;
+            let Some(ccfg) = cfg.storage.cassandra.clone() else {
+                tracing::error!("storage.backend = \"cassandra\" needs a [storage.cassandra] section");
+                return ExitCode::FAILURE;
+            };
+            let cassandra = Arc::new(CassandraStore::new(ccfg));
+            // Connect now to report problems early; if Cassandra is down the
+            // node still starts and buffers writes in the WAL.
+            if let Err(e) = kairox_storage::MetaStore::health(cassandra.as_ref()).await {
+                tracing::warn!(error = %e, "cassandra is not reachable yet; buffering writes in the wal");
+            }
+            let wal_dir = cfg.wal.dir.clone().unwrap_or_else(|| cfg.node.data_dir.join("wal"));
+            let wal = WalConfig {
+                dir: wal_dir.clone(),
+                segment_bytes: cfg.wal.segment_bytes,
+                max_bytes: cfg.wal.max_bytes,
+                sync: cfg.wal.sync,
+            };
+            let mut bcfg = BufferConfig::new(wal);
+            bcfg.replay_points_per_sec = cfg.wal.replay_points_per_sec;
+            match BufferedStore::open(cassandra, bcfg) {
+                Ok(s) => Arc::new(s),
+                Err(e) => {
+                    tracing::error!(wal_dir = %wal_dir.display(), "open write-ahead log: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
         }
+    };
+
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let wait_stop = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
+        let _ = rx.wait_for(|s| *s).await;
+    };
+    let telnet = if cfg.telnet.enabled {
+        match tokio::net::TcpListener::bind(&cfg.telnet.listen).await {
+            Ok(l) => {
+                tracing::info!(listen = %cfg.telnet.listen, "telnet listening");
+                let stats = Arc::new(kairox_api::telnet::TelnetStats::default());
+                Some(tokio::spawn(kairox_api::telnet::serve(l, store.clone(), stats, wait_stop(stop_rx.clone()))))
+            }
+            Err(e) => {
+                tracing::error!(listen = %cfg.telnet.listen, "telnet bind: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
     };
 
     let listener = match tokio::net::TcpListener::bind(&cfg.http.listen).await {
@@ -70,10 +119,16 @@ async fn main() -> ExitCode {
         }
     };
     tracing::info!(listen = %cfg.http.listen, data_dir = %cfg.node.data_dir.display(), "listening");
-    let server = axum::serve(listener, kairox_api::router(store)).with_graceful_shutdown(shutdown_signal());
+    let server = axum::serve(listener, kairox_api::router(store)).with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        let _ = stop_tx.send(true);
+    });
     if let Err(e) = server.await {
         tracing::error!("server: {e}");
         return ExitCode::FAILURE;
+    }
+    if let Some(t) = telnet {
+        let _ = t.await;
     }
     ExitCode::SUCCESS
 }

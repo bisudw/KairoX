@@ -5,8 +5,8 @@
 //! putm <metric> <timestamp_ms> <value> <tag>=<value> [...]
 //! ```
 //!
-//! TODO(phase 1): `version` command, `auth <key>` first line (ADR 0006),
-//! and the TCP listener with backpressure.
+//! The TCP listener (with `version`, `exit` and backpressure) is
+//! `kairox_api::telnet`. TODO(phase 1): `auth <key>` first line (ADR 0006).
 
 use kairox_core::{Tags, Value, WriteBatch};
 

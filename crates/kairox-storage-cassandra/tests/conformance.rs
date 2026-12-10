@@ -1,0 +1,67 @@
+//! Runs the storage conformance suite against a real Cassandra.
+//!
+//! Set `KAIROX_TEST_CASSANDRA=host:9042` to run; skipped otherwise. Each
+//! run uses a fresh keyspace that is dropped afterwards.
+
+use kairox_storage::{PointStore, TagFilter, conformance};
+use kairox_storage_cassandra::{CassandraConfig, CassandraStore};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn contact() -> Option<String> {
+    std::env::var("KAIROX_TEST_CASSANDRA").ok().filter(|s| !s.is_empty())
+}
+
+fn config(cp: String, tag: &str) -> CassandraConfig {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let mut cfg = CassandraConfig::new(vec![cp]);
+    cfg.keyspace = format!("kairox_test_{tag}_{}", nanos % 1_000_000_000);
+    cfg.write_datacenter = std::env::var("KAIROX_TEST_CASSANDRA_DC").unwrap_or_else(|_| "dc_write".into());
+    cfg
+}
+
+async fn drop_keyspace(store: &CassandraStore) {
+    // Best effort: a separate session so the store's prepared statements are untouched.
+    let cfg = store.config();
+    if let Ok(s) = scylla_session(&cfg.contact_points).await {
+        let _ = s.query_unpaged(format!("DROP KEYSPACE IF EXISTS {}", cfg.keyspace), &[]).await;
+    }
+}
+
+async fn scylla_session(cps: &[String]) -> Result<scylla::client::session::Session, String> {
+    scylla::client::session_builder::SessionBuilder::new().known_nodes(cps).build().await.map_err(|e| e.to_string())
+}
+
+#[tokio::test]
+async fn cassandra_conformance() {
+    let Some(cp) = contact() else {
+        eprintln!("KAIROX_TEST_CASSANDRA not set; skipping");
+        return;
+    };
+    let store = CassandraStore::connect(config(cp, "conf")).await.expect("connect");
+    conformance::run_all(&store).await;
+    drop_keyspace(&store).await;
+}
+
+#[tokio::test]
+async fn cassandra_tag_index_at_scale() {
+    let Some(cp) = contact() else { return };
+    let store = CassandraStore::connect(config(cp, "idx")).await.expect("connect");
+    // 3,000 series: above the shard-scan threshold for the unfiltered path
+    // and below it for a selective filter.
+    let batches: Vec<_> = (0..3000)
+        .map(|i| kairox_core::WriteBatch {
+            name: "idx.m".into(),
+            tags: [("host".to_string(), format!("h{i}")), ("dc".to_string(), format!("dc{}", i % 3))].into(),
+            points: vec![(1000, kairox_core::Value::Long(i))],
+        })
+        .collect();
+    store.write(batches).await.expect("write");
+    let all = store.scan("idx.m", 0, 2000, &TagFilter::all()).await.unwrap();
+    assert_eq!(all.len(), 3000);
+    let dc1 = store.scan("idx.m", 0, 2000, &TagFilter::all().with("dc", &["dc1"])).await.unwrap();
+    assert_eq!(dc1.len(), 1000);
+    let f = TagFilter::all().with("dc", &["dc1", "dc2"]).with("host", &["h1", "h2", "h3", "h4"]);
+    let two = store.scan("idx.m", 0, 2000, &f).await.unwrap();
+    assert_eq!(two.len(), 3, "h1 (dc1), h2 (dc2), h4 (dc1)");
+    drop_keyspace(&store).await;
+}

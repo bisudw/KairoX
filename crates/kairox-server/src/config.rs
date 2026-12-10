@@ -7,6 +7,7 @@
 use kairox_auth::AccessMode;
 use kairox_cluster::NodeRole;
 use kairox_storage_cassandra::CassandraConfig;
+use kairox_wal::SyncMode;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -17,7 +18,9 @@ pub const DEFAULT_CONFIG_PATH: &str = "/etc/kairox/kairox.toml";
 pub struct Config {
     pub node: NodeConfig,
     pub http: HttpConfig,
+    pub telnet: TelnetConfig,
     pub storage: StorageConfig,
+    pub wal: WalSettings,
     pub security: SecurityConfig,
 }
 
@@ -35,12 +38,52 @@ pub struct HttpConfig {
     pub listen: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TelnetConfig {
+    pub enabled: bool,
+    pub listen: String,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct StorageConfig {
     pub backend: Backend,
-    #[allow(dead_code)] // read once the Cassandra backend lands (phase 1)
     pub cassandra: Option<CassandraConfig>,
+}
+
+/// Write-ahead log in front of the Cassandra backend.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WalSettings {
+    /// Default `<data_dir>/wal`. Must be a local disk.
+    pub dir: Option<PathBuf>,
+    /// Disk budget; writes get 503 when it is used up. Default 10 GiB.
+    pub max_bytes: u64,
+    /// Segment size. Default 64 MiB.
+    pub segment_bytes: u64,
+    /// `fsync` (default) or `os`.
+    pub sync: SyncMode,
+    /// Cap on points/s replayed into Cassandra (0 = no cap).
+    pub replay_points_per_sec: u64,
+}
+
+impl Default for WalSettings {
+    fn default() -> Self {
+        WalSettings {
+            dir: None,
+            max_bytes: 10 << 30,
+            segment_bytes: 64 << 20,
+            sync: SyncMode::Fsync,
+            replay_points_per_sec: 0,
+        }
+    }
+}
+
+impl Default for TelnetConfig {
+    fn default() -> Self {
+        TelnetConfig { enabled: true, listen: "0.0.0.0:4242".into() }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -49,7 +92,7 @@ pub enum Backend {
     /// In-memory with a local WAL. Development and demos only.
     #[default]
     Memory,
-    /// Cassandra 5.0.7+ (phase 1).
+    /// Cassandra 5.0.7+, with the write-ahead log in front.
     Cassandra,
 }
 
@@ -86,6 +129,17 @@ impl Config {
             }
             None => Config::default(),
         };
+        if let Ok(v) = std::env::var("KAIROX_TELNET_LISTEN") {
+            cfg.telnet.listen = v;
+        }
+        if let Ok(v) = std::env::var("KAIROX_CASSANDRA") {
+            let cps: Vec<String> = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            match cfg.storage.cassandra.as_mut() {
+                Some(c) => c.contact_points = cps,
+                None => cfg.storage.cassandra = Some(CassandraConfig::new(cps)),
+            }
+            cfg.storage.backend = Backend::Cassandra;
+        }
         if let Ok(v) = std::env::var("KAIROX_LISTEN") {
             cfg.http.listen = v;
         }
@@ -105,5 +159,28 @@ mod tests {
         let text = include_str!("../../../deploy/config/kairox.toml");
         let cfg: Config = toml::from_str(text).expect("deploy/config/kairox.toml must parse");
         assert_eq!(cfg.node.data_dir, PathBuf::from("/var/lib/kairox"));
+        assert!(cfg.telnet.enabled);
+        assert_eq!(cfg.wal.max_bytes, 10 << 30);
+    }
+
+    #[test]
+    fn cassandra_section_parses() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [storage]
+            backend = "cassandra"
+            [storage.cassandra]
+            contact_points = ["c1:9042"]
+            replication = { dc_write = 3 }
+            [wal]
+            max_bytes = 1000
+            sync = "os"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.storage.backend, Backend::Cassandra);
+        let c = cfg.storage.cassandra.unwrap();
+        assert_eq!(c.replication.get("dc_write"), Some(&3));
+        assert_eq!(cfg.wal.sync, SyncMode::Os);
     }
 }
