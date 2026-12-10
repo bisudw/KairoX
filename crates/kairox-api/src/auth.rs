@@ -54,8 +54,22 @@ pub fn need_for(method: &Method, path: &str) -> Need {
     if let Some(a) = api.strip_prefix("auth/") {
         return if a == "password" { Need::Admin } else { Need::Nothing };
     }
-    if api == "apikeys" || api.starts_with("apikeys/") || api.starts_with("config/") {
+    if api == "apikeys"
+        || api.starts_with("apikeys/")
+        || api.starts_with("config/")
+        || api == "schedules"
+        || api.starts_with("schedules/")
+    {
         return Need::Admin;
+    }
+    if (api == "rollups" || api.starts_with("rollups/")) && method != Method::GET {
+        return Need::Admin;
+    }
+    if let Some(m) = api.strip_prefix("metadata/")
+        && (method == Method::POST || method == Method::DELETE)
+    {
+        // Services starting with `_` hold KairoX's own records (rollups).
+        return if m.starts_with('_') { Need::Admin } else { Need::Write };
     }
     match (method, api) {
         (&Method::POST, "datapoints") | (&Method::POST, "datapoints/delete") => Need::Write,
@@ -86,6 +100,11 @@ fn auth_error(e: AuthError) -> Response {
     }
 }
 
+/// Whether the caller may write data; checked by routes that only
+/// sometimes write (a query with `save_as`).
+#[derive(Clone, Copy, Debug)]
+pub struct MayWrite(pub bool);
+
 /// Identify the caller, check it may do what the route needs, and store
 /// the [`Principal`] in the request extensions.
 pub async fn middleware(State(st): State<AuthState>, mut req: Request, next: Next) -> Response {
@@ -102,6 +121,8 @@ pub async fn middleware(State(st): State<AuthState>, mut req: Request, next: Nex
     if let Err(e) = st.security.authorize(&principal, need) {
         return auth_error(e);
     }
+    let may_write = st.security.authorize(&principal, Need::Write).is_ok();
+    req.extensions_mut().insert(MayWrite(may_write));
     req.extensions_mut().insert(principal);
     next.run(req).await
 }
@@ -271,6 +292,13 @@ mod tests {
         assert_eq!(need_for(&Method::POST, "/api/v1/datapoints"), Need::Write);
         assert_eq!(need_for(&Method::POST, "/api/v1/datapoints/delete"), Need::Write);
         assert_eq!(need_for(&Method::DELETE, "/api/v1/metric/x"), Need::Write);
+        assert_eq!(need_for(&Method::GET, "/api/v1/metadata/s/k/n"), Need::Read);
+        assert_eq!(need_for(&Method::POST, "/api/v1/metadata/s/k/n"), Need::Write);
+        assert_eq!(need_for(&Method::DELETE, "/api/v1/metadata/_rollups/k/n"), Need::Admin);
+        assert_eq!(need_for(&Method::GET, "/api/v1/features/aggregators"), Need::Read);
+        assert_eq!(need_for(&Method::GET, "/api/v1/rollups"), Need::Read);
+        assert_eq!(need_for(&Method::POST, "/api/v1/rollups"), Need::Admin);
+        assert_eq!(need_for(&Method::POST, "/api/v1/rollups/x/run"), Need::Admin);
         assert_eq!(need_for(&Method::POST, "/api/v1/datapoints/query"), Need::Read);
         assert_eq!(need_for(&Method::GET, "/api/v1/metricnames"), Need::Read);
         assert_eq!(need_for(&Method::GET, "/index.html"), Need::Nothing);

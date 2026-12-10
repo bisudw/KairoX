@@ -117,6 +117,17 @@ async fn authenticated_mode() {
         send_full(&app, req("POST", "/api/v1/datapoints/query", Some(&bearer_r), None, Some(query.clone()))).await;
     assert_eq!(s, 200);
     assert_eq!(q["queries"][0]["sample_size"], 1);
+    // save_as writes, so a read-only key may not use it; the admin may.
+    let save = json!({"start_absolute": 0, "metrics": [{"name": "m", "aggregators": [
+        {"name": "save_as", "metric_name": "m.copy"}]}]});
+    assert_eq!(
+        send_full(&app, req("POST", "/api/v1/datapoints/query", Some(&bearer_r), None, Some(save.clone()))).await.0,
+        403
+    );
+    assert_eq!(send_full(&app, req("POST", "/api/v1/datapoints/query", None, Some(&cookie), Some(save))).await.0, 200);
+    let copy = json!({"start_absolute": 0, "metrics": [{"name": "m.copy"}]});
+    let (_, _, q) = send_full(&app, req("POST", "/api/v1/datapoints/query", Some(&bearer_r), None, Some(copy))).await;
+    assert_eq!(q["queries"][0]["results"][0]["tags"]["saved_from"], json!(["m"]));
     assert_eq!(send_full(&app, req("GET", "/api/v1/apikeys", Some(&bearer_r), None, None)).await.0, 403);
     assert_eq!(send_full(&app, req("GET", "/api/v1/metricnames", Some("Bearer kx_bad"), None, None)).await.0, 401);
 

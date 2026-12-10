@@ -14,13 +14,13 @@ level), 🚧 in progress, ⏳ planned.
 | `POST /api/v1/datapoints/query/tags` | 1 | ✅ |
 | Delete datapoints (`POST /api/v1/datapoints/delete`) and metrics (`DELETE /api/v1/metric/{name}`) | 1 | ✅ |
 | Group by tag | 0 | ✅ |
-| Group by time, value, bin | 2 | ⏳ |
+| Group by time, value, bin | 2 | ✅ |
 | Aggregators `sum avg min max count` | 0 | ✅ (bucketing to verify) |
 | Remaining 10 phase-1 aggregators: `dev diff div first last least_squares percentile rate sampler scale` | 1 | ✅ (to verify with golden tests) |
-| Remaining 8 aggregators (all 23) | 2 | ⏳ |
+| Remaining 6 aggregators `filter gaps save_as score sma trim` (all 21 of KairosDB 1.3) | 2 | ✅ |
 | Exact KairosDB bucketing rules, calendar months and years, `time_zone` | 1 | 🚧 (calendar units and `time_zone` done; golden verification pending) |
-| Rollups (API and UI) | 2 | ⏳ |
-| Metadata, features and admin APIs | 2 | ⏳ |
+| Rollups (API and UI) | 2 | ✅ |
+| Metadata and features APIs | 2 | ✅ |
 | Query cache, kill query | 2 | ⏳ |
 | Golden tests against a real KairosDB 1.3 | 0 | ⏳ |
 | Import from an existing KairosDB keyspace | 2 | ⏳ |
@@ -46,7 +46,7 @@ level), 🚧 in progress, ⏳ planned.
 |---|---|---|
 | App shell (React, Vite, Tabler, light/dark) | 0 | 🚧 |
 | Query explorer replacing KairosDB `index.html` | 1 | ✅ (tag filters, group by, aggregator chain, uPlot charts, shareable URL) |
-| Rollups pages | 2 | ⏳ |
+| Rollups pages | 2 | ✅ |
 | Security page: API keys, admin password | 1 | ✅ |
 | Jobs page: export, import, backup, progress, downloads | 2 | ✅ |
 | Settings and connectors pages | 2 | ⏳ |
@@ -106,6 +106,7 @@ Historical Access server, Modbus TCP.
 | Prometheus metrics endpoint (`GET /metrics`) | 1 | ✅ |
 | Query slots so heavy queries never hold up writes; optional separate UI/admin port | 1 | ✅ |
 | Encrypted configuration and security backup, with preview and restore | 2 | ✅ |
-| Scheduled jobs, job files in S3, Azure or GCS | 2 | ⏳ |
+| Scheduled exports and backups | 2 | ✅ |
+| Job files in S3, Azure or GCS | 2 | ⏳ |
 | Cassandra snapshot backup and restore from the UI | 3 | ⏳ |
 | Helm chart | 3 | ⏳ |

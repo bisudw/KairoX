@@ -52,7 +52,7 @@ Units: `milliseconds`, `seconds`, `minutes`, `hours`, `days`, `weeks`,
 |---|---|
 | `name` | Required. The metric name. |
 | `tags` | Filter. Each tag maps to a string or an array of strings; a series matches when, for every listed tag, its value is one of the given values. |
-| `group_by` | `[{ "name": "tag", "tags": ["site", ...] }]` splits results by those tags. Time, value and bin groupers come in phase 2. |
+| `group_by` | Splits results into groups; see [Group by](#group-by). |
 | `aggregators` | A chain applied in order. See [Aggregators](../../reference/aggregators/). |
 | `limit` | Maximum number of points returned per result |
 | `order` | `asc` (default) or `desc` |
@@ -95,3 +95,28 @@ Raw queries return every value, good or not.
 Points become visible once the write-ahead log has flushed them to the
 backend, normally within milliseconds. While Cassandra is down, newly written
 points are buffered and appear when it returns.
+
+## Group by
+
+`group_by` is a list; each grouper splits the results further.
+
+| Grouper | Example | A point's group |
+|---|---|---|
+| `tag` | `{"name": "tag", "tags": ["site"]}` | Its series' values of those tags |
+| `time` | `{"name": "time", "range_size": {"value": 1, "unit": "hours"}, "group_count": 24}` | `(t - query start) / range_size`, modulo `group_count`: here the hour of the day, counted from the query start |
+| `value` | `{"name": "value", "range_size": 10}` | `value / range_size`, truncated toward zero (-19 and 9 fall in groups -1 and 0) |
+| `bin` | `{"name": "bin", "bins": [0, 50, 100]}` | How many bins are at or below the value: below 0 is bin 0, 0 to 49.9 bin 1 |
+
+Each result's `group_by` names its group, as in KairosDB:
+
+```json
+"group_by": [
+  { "name": "value", "range_size": 10, "group": { "group_number": 2 } },
+  { "name": "tag", "tags": ["site"], "group": { "site": "plant1" } },
+  { "name": "type", "type": "number" }
+]
+```
+
+Time, value and bin groups come in the order of their first point, inside
+each tag group. Aggregators run on each group separately. In `time`, months
+and years count as 30 and 365 days.

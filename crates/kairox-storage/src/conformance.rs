@@ -28,6 +28,7 @@ pub async fn run_all<S: Storage + ?Sized>(s: &S) {
     delete_range(s).await;
     delete_metric_then_rewrite(s).await;
     quality_round_trip(s).await;
+    metadata(s).await;
     s.health().await.expect("health");
 }
 
@@ -164,4 +165,23 @@ async fn quality_round_trip<S: Storage + ?Sized>(s: &S) {
     s.write(vec![batch("conf.quality", &[("h", "1")], vec![(3, Value::Long(3))])]).await.expect("write");
     let got = s.scan("conf.quality", 3, 3, &TagFilter::all()).await.unwrap();
     assert_eq!(got[0].points, vec![Point::new(3, Value::Long(3))]);
+}
+
+async fn metadata<S: Storage + ?Sized>(s: &S) {
+    s.meta_put("conf.svc", "k1", "b", "2").await.expect("meta_put");
+    s.meta_put("conf.svc", "k1", "a", "1").await.expect("meta_put");
+    s.meta_put("conf.svc", "k2", "a", "x").await.expect("meta_put");
+    s.meta_put("conf.other", "k9", "a", "y").await.expect("meta_put");
+    s.meta_put("conf.svc", "k1", "a", "one").await.expect("overwrite");
+    assert_eq!(s.meta_service_keys("conf.svc").await.unwrap(), ["k1", "k2"]);
+    assert_eq!(s.meta_keys("conf.svc", "k1").await.unwrap(), ["a", "b"]);
+    assert_eq!(s.meta_get("conf.svc", "k1", "a").await.unwrap().as_deref(), Some("one"));
+    assert_eq!(s.meta_get("conf.svc", "k1", "zz").await.unwrap(), None);
+    s.meta_delete("conf.svc", "k1", "b").await.expect("meta_delete");
+    assert_eq!(s.meta_keys("conf.svc", "k1").await.unwrap(), ["a"]);
+    assert!(s.meta_service_keys("conf.none").await.unwrap().is_empty());
+    for (k, n) in [("k1", "a"), ("k2", "a")] {
+        s.meta_delete("conf.svc", k, n).await.unwrap();
+    }
+    s.meta_delete("conf.other", "k9", "a").await.unwrap();
 }

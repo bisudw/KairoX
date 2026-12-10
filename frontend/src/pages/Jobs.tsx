@@ -2,6 +2,8 @@ import {
   IconDatabaseExport,
   IconDatabaseImport,
   IconDownload,
+  IconCalendarRepeat,
+  IconPlayerPlay,
   IconPlayerStop,
   IconShieldCheck,
   IconTrash,
@@ -9,7 +11,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Alert, Badge, Button, Card, Col, Form, ProgressBar, Row, Table } from 'react-bootstrap'
-import { api, type ImportFormat, type Job, type RestoreReport } from '../api/client.ts'
+import { api, type ImportFormat, type Job, type NewSchedule, type RestoreReport } from '../api/client.ts'
 import { useAuth } from '../auth.tsx'
 import { bytes, describeJob, fileBase64, parseMetrics, parseTags, percent } from '../jobs/util.ts'
 
@@ -464,6 +466,165 @@ function Backup() {
   )
 }
 
+const EVERY: [number, string][] = [
+  [1, 'every hour'],
+  [6, 'every 6 hours'],
+  [24, 'every day'],
+  [168, 'every week'],
+]
+
+function Schedules() {
+  const client = useQueryClient()
+  const invalidate = useInvalidate()
+  const list = useQuery({ queryKey: ['schedules'], queryFn: api.schedules, refetchInterval: 30_000 })
+  const refresh = () => client.invalidateQueries({ queryKey: ['schedules'] })
+  const [name, setName] = useState('')
+  const [kind, setKind] = useState<'export' | 'config_backup'>('config_backup')
+  const [every, setEvery] = useState(24)
+  const [metrics, setMetrics] = useState('')
+  const [format, setFormat] = useState<'jsonl' | 'csv' | 'parquet'>('jsonl')
+  const [pass, setPass] = useState('')
+  const create = useMutation({
+    mutationFn: () => {
+      const job: NewSchedule['job'] =
+        kind === 'export'
+          ? { type: 'export', metrics: parseMetrics(metrics), lookback_hours: every, format }
+          : { type: 'config_backup', passphrase: pass, include_config: true }
+      return api.createSchedule({ name, every_hours: every, job })
+    },
+    onSuccess: () => {
+      setName('')
+      setPass('')
+      return refresh()
+    },
+  })
+  const remove = useMutation({ mutationFn: api.deleteSchedule, onSuccess: refresh })
+  const run = useMutation({
+    mutationFn: api.runSchedule,
+    onSuccess: () => Promise.all([refresh(), invalidate()]),
+  })
+  const label = (h: number) => EVERY.find(([v]) => v === h)?.[1] ?? `every ${h} hours`
+
+  return (
+    <Card className="mb-3">
+      <Card.Header>
+        <Card.Title>
+          <IconCalendarRepeat size={18} className="me-1" />
+          Schedules
+        </Card.Title>
+      </Card.Header>
+      <Card.Body>
+        <p className="text-secondary small">
+          Repeat a backup, or an export of the data since the last run. Runs missed while KairoX was stopped are
+          skipped. A backup schedule keeps its passphrase with the security records so it can run unattended.
+        </p>
+        {(list.data?.length ?? 0) > 0 && (
+          <Table size="sm" responsive className="mb-3">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Runs</th>
+                <th>Next run</th>
+                <th>Last run</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {list.data!.map((s) => (
+                <tr key={s.id}>
+                  <td>
+                    {s.name}
+                    <div className="small text-secondary">
+                      {s.job.type === 'export' ? `Export ${s.job.metrics.join(', ')}` : 'Configuration backup'}
+                    </div>
+                  </td>
+                  <td>{label(s.every_hours)}</td>
+                  <td>{when(s.next_run)}</td>
+                  <td>
+                    {when(s.last_run) || 'never'}
+                    {s.last_error && <div className="small text-danger">{s.last_error}</div>}
+                  </td>
+                  <td className="text-end text-nowrap">
+                    <Button size="sm" variant="ghost-primary" title="Run now" onClick={() => run.mutate(s.id)}>
+                      <IconPlayerPlay size={16} />
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost-danger"
+                      title="Delete schedule"
+                      onClick={() => confirm(`Delete the schedule "${s.name}"?`) && remove.mutate(s.id)}
+                    >
+                      <IconTrash size={16} />
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        )}
+        <Form
+          onSubmit={(e) => {
+            e.preventDefault()
+            create.mutate()
+          }}
+        >
+          <Row className="g-2 mb-2">
+            <Col md={4}>
+              <Form.Control value={name} onChange={(e) => setName(e.target.value)} placeholder="Name, e.g. nightly backup" required />
+            </Col>
+            <Col md={4}>
+              <Form.Select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}>
+                <option value="config_backup">Configuration backup</option>
+                <option value="export">Export</option>
+              </Form.Select>
+            </Col>
+            <Col md={4}>
+              <Form.Select value={every} onChange={(e) => setEvery(Number(e.target.value))}>
+                {EVERY.map(([v, l]) => (
+                  <option key={v} value={v}>
+                    {l}
+                  </option>
+                ))}
+              </Form.Select>
+            </Col>
+          </Row>
+          {kind === 'export' ? (
+            <Row className="g-2 mb-2">
+              <Col md={8}>
+                <Form.Control value={metrics} onChange={(e) => setMetrics(e.target.value)} placeholder="Metrics: boiler.temp, line1.*" required />
+              </Col>
+              <Col md={4}>
+                <Form.Select value={format} onChange={(e) => setFormat(e.target.value as typeof format)}>
+                  <option value="jsonl">JSON lines</option>
+                  <option value="csv">CSV</option>
+                  <option value="parquet">Parquet</option>
+                </Form.Select>
+              </Col>
+            </Row>
+          ) : (
+            <Form.Control
+              className="mb-2"
+              type="password"
+              value={pass}
+              onChange={(e) => setPass(e.target.value)}
+              placeholder="Backup passphrase (12+ characters)"
+              minLength={12}
+              required
+              autoComplete="new-password"
+            />
+          )}
+          {(create.isError || run.isError || remove.isError) && (
+            <Alert variant="danger">{(create.error ?? run.error ?? remove.error)!.message}</Alert>
+          )}
+          <Button type="submit" disabled={create.isPending}>
+            Add schedule
+          </Button>
+        </Form>
+      </Card.Body>
+    </Card>
+  )
+}
+
 export default function Jobs() {
   const auth = useAuth()
   return (
@@ -484,6 +645,7 @@ export default function Jobs() {
           <ImportForm />
         </Col>
       </Row>
+      {auth.isAdmin && <Schedules />}
       {auth.isAdmin && <Backup />}
     </>
   )

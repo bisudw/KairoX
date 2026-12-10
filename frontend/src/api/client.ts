@@ -29,6 +29,7 @@ export interface Aggregator {
   divisor?: number
   factor?: number
   unit?: RelativeTime['unit']
+  size?: number
 }
 
 export interface MetricQuery {
@@ -76,6 +77,11 @@ export type Job = Schemas['Job']
 export type NewJob = Schemas['NewJob']
 export type ImportFormat = Schemas['ImportFormat']
 export type RestoreReport = Schemas['RestoreReport']
+export type Schedule = Schemas['Schedule']
+export type NewSchedule = Schemas['NewSchedule']
+/** The query uses the client's own (looser) QueryRequest. */
+export type RollupTask = Omit<Schemas['RollupTask'], 'rollups'> & { rollups: { save_as: string; query: QueryRequest }[] }
+export type RollupStatus = Schemas['RollupStatus']
 
 export class ApiError extends Error {
   readonly status: number
@@ -147,6 +153,22 @@ export const api = {
   deleteJob: (id: string) => request<void>(`/api/v1/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   jobFileUrl: (id: string, name: string) =>
     `/api/v1/jobs/${encodeURIComponent(id)}/files/${encodeURIComponent(name)}`,
+  schedules: () => request<{ schedules: Schedule[] }>('/api/v1/schedules').then((r) => r.schedules),
+  createSchedule: (s: NewSchedule) => request<Schedule>('/api/v1/schedules', post(s)),
+  deleteSchedule: (id: string) => request<void>(`/api/v1/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  runSchedule: (id: string) => request<Job>(`/api/v1/schedules/${encodeURIComponent(id)}/run`, post({})),
+  rollups: () => request<RollupTask[]>('/api/v1/rollups'),
+  createRollup: (t: RollupTask) => request<{ id: string }>('/api/v1/rollups', post(t)),
+  updateRollup: (id: string, t: RollupTask) =>
+    request<{ id: string }>(`/api/v1/rollups/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(t) }),
+  deleteRollup: (id: string) => request<void>(`/api/v1/rollups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /** `null` when the task has not run yet. */
+  rollupStatus: (id: string) =>
+    request<RollupStatus>(`/api/v1/rollups/status/${encodeURIComponent(id)}`).catch((e: unknown) => {
+      if (e instanceof ApiError && e.status === 404) return null
+      throw e
+    }),
+  runRollup: (id: string) => request<RollupStatus>(`/api/v1/rollups/${encodeURIComponent(id)}/run`, post({})),
   /** Preview a configuration backup, or apply it with confirm = 'RESTORE'. */
   restoreConfig: (file: string, passphrase: string, confirm?: string) =>
     request<RestoreReport>('/api/v1/config/restore', post({ file, passphrase, confirm })),

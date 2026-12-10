@@ -237,6 +237,14 @@ struct Stmts {
     release_version: PreparedStatement,
 }
 
+struct MetaStmts {
+    service_keys: PreparedStatement,
+    keys: PreparedStatement,
+    get: PreparedStatement,
+    put: PreparedStatement,
+    del: PreparedStatement,
+}
+
 struct KvStmts {
     all: PreparedStatement,
     put: PreparedStatement,
@@ -274,6 +282,8 @@ pub struct CassandraStore {
     kv: OnceCell<KvStmts>,
     /// Background job records, prepared on first use like `kv`.
     jobs: OnceCell<KvStmts>,
+    /// KairosDB metadata (`<keyspace>.metadata`), prepared on first use.
+    meta: OnceCell<MetaStmts>,
     caches: Mutex<Caches>,
 }
 
@@ -285,6 +295,7 @@ impl CassandraStore {
             conn: OnceCell::new(),
             kv: OnceCell::new(),
             jobs: OnceCell::new(),
+            meta: OnceCell::new(),
             caches: Mutex::new(Caches::default()),
         }
     }
@@ -321,6 +332,44 @@ impl CassandraStore {
             })
         })
         .await
+    }
+
+    async fn meta_stmts<'a>(&'a self, c: &Connected) -> Result<&'a MetaStmts> {
+        let t = format!("{}.metadata", self.cfg.keyspace);
+        self.meta
+            .get_or_try_init(|| async {
+                let prep = |q: String| async {
+                    let mut p = c.session.prepare(q).await.map_err(|e| {
+                        Error::Storage(format!("table {t}: {e} (create it or set create_schema = true)"))
+                    })?;
+                    p.set_execution_profile_handle(Some(c.write.clone()));
+                    Ok::<_, Error>(p)
+                };
+                Ok(MetaStmts {
+                    service_keys: prep(format!("SELECT service_key FROM {t} WHERE service = ?")).await?,
+                    keys: prep(format!("SELECT key FROM {t} WHERE service = ? AND service_key = ?")).await?,
+                    get: prep(format!("SELECT value FROM {t} WHERE service = ? AND service_key = ? AND key = ?"))
+                        .await?,
+                    put: prep(format!("INSERT INTO {t} (service, service_key, key, value) VALUES (?, ?, ?, ?)"))
+                        .await?,
+                    del: prep(format!("DELETE FROM {t} WHERE service = ? AND service_key = ? AND key = ?")).await?,
+                })
+            })
+            .await
+    }
+
+    async fn meta_strings(&self, which: bool, values: Vec<String>) -> Result<Vec<String>> {
+        let c = self.conn().await?;
+        let m = self.meta_stmts(c).await?;
+        let st = if which { m.service_keys.clone() } else { m.keys.clone() };
+        let mut rows =
+            c.session.execute_iter(st, values).await.map_err(unavailable)?.rows_stream::<(String,)>().map_err(err)?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next().await {
+            out.push(r.map_err(unavailable)?.0);
+        }
+        out.dedup();
+        Ok(out)
     }
 
     async fn table_list(&self, jobs: bool) -> Result<Vec<(String, String)>> {
@@ -672,6 +721,10 @@ async fn create_schema(session: &Session, cfg: &CassandraConfig) -> Result<()> {
         format!("CREATE TABLE IF NOT EXISTS {ks}.string_index (kind text, value text, PRIMARY KEY ((kind), value))"),
         format!("CREATE TABLE IF NOT EXISTS {ks}.jobs (k text PRIMARY KEY, v text)"),
         format!(
+            "CREATE TABLE IF NOT EXISTS {ks}.metadata (service text, service_key text, key text, value text, \
+             PRIMARY KEY ((service), service_key, key))"
+        ),
+        format!(
             "CREATE KEYSPACE IF NOT EXISTS {sks} WITH replication = {{'class': 'NetworkTopologyStrategy', {}}}",
             repl.join(", ")
         ),
@@ -912,6 +965,41 @@ impl MetaStore for CassandraStore {
     async fn health(&self) -> Result<()> {
         let c = self.conn().await?;
         c.session.execute_unpaged(&c.st.release_version, &[]).await.map_err(unavailable)?;
+        Ok(())
+    }
+
+    // Rows are clustered by service key then key, so results come sorted.
+    async fn meta_service_keys(&self, service: &str) -> Result<Vec<String>> {
+        self.meta_strings(true, vec![service.to_string()]).await
+    }
+
+    async fn meta_keys(&self, service: &str, service_key: &str) -> Result<Vec<String>> {
+        self.meta_strings(false, vec![service.to_string(), service_key.to_string()]).await
+    }
+
+    async fn meta_get(&self, service: &str, service_key: &str, key: &str) -> Result<Option<String>> {
+        let c = self.conn().await?;
+        let r = c
+            .session
+            .execute_unpaged(&self.meta_stmts(c).await?.get, (service, service_key, key))
+            .await
+            .map_err(unavailable)?
+            .into_rows_result()
+            .map_err(err)?;
+        Ok(r.maybe_first_row::<(Option<String>,)>().map_err(err)?.and_then(|r| r.0))
+    }
+
+    async fn meta_put(&self, service: &str, service_key: &str, key: &str, value: &str) -> Result<()> {
+        let c = self.conn().await?;
+        let st = &self.meta_stmts(c).await?.put;
+        c.session.execute_unpaged(st, (service, service_key, key, value)).await.map_err(unavailable)?;
+        Ok(())
+    }
+
+    async fn meta_delete(&self, service: &str, service_key: &str, key: &str) -> Result<()> {
+        let c = self.conn().await?;
+        let st = &self.meta_stmts(c).await?.del;
+        c.session.execute_unpaged(st, (service, service_key, key)).await.map_err(unavailable)?;
         Ok(())
     }
 

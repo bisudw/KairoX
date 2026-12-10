@@ -8,7 +8,7 @@
 //! |-----------------|------------------------------------------------------------------|
 //! | [`SeriesIndex`] | metric + tags to series, tag filter lookup, metric/tag names     |
 //! | [`PointStore`]  | write points, read a series over a time range, delete            |
-//! | [`MetaStore`]   | health and status (rollups, metadata, retention later)           |
+//! | [`MetaStore`]   | health, status and the KairosDB metadata (service key-value) store |
 //!
 //! A backend is done when it passes [`conformance`] (run it from the
 //! backend's own tests). [`buffered::BufferedStore`] wraps any backend with
@@ -104,6 +104,37 @@ pub trait MetaStore: Send + Sync {
     fn metrics(&self) -> Vec<Metric> {
         Vec::new()
     }
+
+    /// KairosDB metadata: the service keys of `service`, sorted, without duplicates.
+    async fn meta_service_keys(&self, service: &str) -> Result<Vec<String>> {
+        let _ = service;
+        Err(no_metadata())
+    }
+
+    /// The keys under `service`/`service_key`, sorted.
+    async fn meta_keys(&self, service: &str, service_key: &str) -> Result<Vec<String>> {
+        let _ = (service, service_key);
+        Err(no_metadata())
+    }
+
+    async fn meta_get(&self, service: &str, service_key: &str, key: &str) -> Result<Option<String>> {
+        let _ = (service, service_key, key);
+        Err(no_metadata())
+    }
+
+    async fn meta_put(&self, service: &str, service_key: &str, key: &str, value: &str) -> Result<()> {
+        let _ = (service, service_key, key, value);
+        Err(no_metadata())
+    }
+
+    async fn meta_delete(&self, service: &str, service_key: &str, key: &str) -> Result<()> {
+        let _ = (service, service_key, key);
+        Err(no_metadata())
+    }
+}
+
+fn no_metadata() -> kairox_core::Error {
+    kairox_core::Error::Storage("this backend has no metadata store".into())
 }
 
 /// One Prometheus sample exported by a backend.

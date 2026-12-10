@@ -1,0 +1,270 @@
+{
+ "data": "series_data",
+ "path": "/api/v1/datapoints/query",
+ "query": {
+  "end_absolute": 1704067500000,
+  "metrics": [
+   {
+    "group_by": [
+     {
+      "group_count": 2,
+      "name": "time",
+      "range_size": {
+       "unit": "minutes",
+       "value": 1
+      }
+     },
+     {
+      "bins": [
+       3
+      ],
+      "name": "bin"
+     }
+    ],
+    "name": "golden.main",
+    "tags": {
+     "host": "a"
+    }
+   }
+  ],
+  "start_absolute": 1704067200000
+ },
+ "response": {
+  "queries": [
+   {
+    "results": [
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 0
+        },
+        "group_count": 2,
+        "name": "time",
+        "range_size": {
+         "unit": "MINUTES",
+         "value": 1
+        }
+       },
+       {
+        "bins": [
+         3
+        ],
+        "group": {
+         "bin_number": 0
+        },
+        "name": "bin"
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.main",
+      "tags": {
+       "dc": [
+        "x"
+       ],
+       "host": [
+        "a"
+       ]
+      },
+      "values": [
+       [
+        1704067200000,
+        0
+       ],
+       [
+        1704067217000,
+        1
+       ],
+       [
+        1704067234000,
+        2
+       ],
+       [
+        1704067336000,
+        1
+       ],
+       [
+        1704067353000,
+        2
+       ],
+       [
+        1704067455000,
+        1
+       ],
+       [
+        1704067472000,
+        2
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 0
+        },
+        "group_count": 2,
+        "name": "time",
+        "range_size": {
+         "unit": "MINUTES",
+         "value": 1
+        }
+       },
+       {
+        "bins": [
+         3
+        ],
+        "group": {
+         "bin_number": 1
+        },
+        "name": "bin"
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.main",
+      "tags": {
+       "dc": [
+        "x"
+       ],
+       "host": [
+        "a"
+       ]
+      },
+      "values": [
+       [
+        1704067251000,
+        3
+       ],
+       [
+        1704067370000,
+        3
+       ],
+       [
+        1704067489000,
+        3
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 1
+        },
+        "group_count": 2,
+        "name": "time",
+        "range_size": {
+         "unit": "MINUTES",
+         "value": 1
+        }
+       },
+       {
+        "bins": [
+         3
+        ],
+        "group": {
+         "bin_number": 1
+        },
+        "name": "bin"
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.main",
+      "tags": {
+       "dc": [
+        "x"
+       ],
+       "host": [
+        "a"
+       ]
+      },
+      "values": [
+       [
+        1704067268000,
+        4
+       ],
+       [
+        1704067285000,
+        5
+       ],
+       [
+        1704067302000,
+        6
+       ],
+       [
+        1704067387000,
+        4
+       ],
+       [
+        1704067404000,
+        5
+       ],
+       [
+        1704067421000,
+        6
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 1
+        },
+        "group_count": 2,
+        "name": "time",
+        "range_size": {
+         "unit": "MINUTES",
+         "value": 1
+        }
+       },
+       {
+        "bins": [
+         3
+        ],
+        "group": {
+         "bin_number": 0
+        },
+        "name": "bin"
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.main",
+      "tags": {
+       "dc": [
+        "x"
+       ],
+       "host": [
+        "a"
+       ]
+      },
+      "values": [
+       [
+        1704067319000,
+        0
+       ],
+       [
+        1704067438000,
+        0
+       ]
+      ]
+     }
+    ],
+    "sample_size": 18
+   }
+  ]
+ },
+ "status": 200
+}

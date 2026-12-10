@@ -40,8 +40,12 @@ impl Index {
     }
 }
 
+/// (service, service key, key) -> value.
+type Metadata = BTreeMap<(String, String, String), String>;
+
 pub struct MemoryStore {
     index: RwLock<Index>,
+    meta: RwLock<Metadata>,
     /// Persistence: every write and delete is logged and replayed on open.
     /// The log is never truncated.
     wal: Option<Wal>,
@@ -51,17 +55,19 @@ pub struct MemoryStore {
 const REC_WRITE: u8 = 0;
 const REC_DELETE_RANGE: u8 = 1;
 const REC_DELETE_METRIC: u8 = 2;
+/// Metadata put or delete: four length-prefixed strings, the value absent for a delete.
+const REC_META: u8 = 3;
 
 impl MemoryStore {
     /// No persistence at all.
     pub fn new() -> Self {
-        MemoryStore { index: RwLock::new(Index::default()), wal: None }
+        MemoryStore { index: RwLock::new(Index::default()), meta: RwLock::default(), wal: None }
     }
 
     /// Persist to `dir/memory-wal/`, replaying it on open.
     pub fn open(dir: &Path) -> Result<Self> {
         let wal = Wal::open(WalConfig { max_bytes: u64::MAX, ..WalConfig::new(dir.join("memory-wal")) })?;
-        let store = MemoryStore { index: RwLock::new(Index::default()), wal: None };
+        let store = MemoryStore::new();
         let mut reader = wal.reader(1);
         loop {
             let recs = reader.read(64 << 20)?;
@@ -96,7 +102,41 @@ impl MemoryStore {
                     self.apply_delete_range(&d.name, start, end, &filter);
                 }
             }
+            REC_META => {
+                let (mut f, _) = decode_strings(body, 4).ok_or_else(bad)?;
+                let value = f.pop().flatten();
+                match (f[0].as_deref(), f[1].as_deref(), f[2].as_deref()) {
+                    (Some(s), Some(k), Some(n)) => self.apply_meta(s, k, n, value),
+                    _ => return Err(bad()),
+                }
+            }
             _ => return Err(bad()),
+        }
+        Ok(())
+    }
+
+    fn apply_meta(&self, service: &str, service_key: &str, key: &str, value: Option<String>) {
+        let mut m = self.meta.write().unwrap_or_else(|e| e.into_inner());
+        let k = (service.to_string(), service_key.to_string(), key.to_string());
+        match value {
+            Some(v) => m.insert(k, v),
+            None => m.remove(&k),
+        };
+    }
+
+    async fn log_meta(&self, fields: [Option<&str>; 4]) -> Result<()> {
+        if let Some(wal) = &self.wal {
+            let mut rec = vec![REC_META];
+            for f in fields {
+                match f {
+                    Some(s) => {
+                        rec.extend((s.len() as u32).to_le_bytes());
+                        rec.extend(s.as_bytes());
+                    }
+                    None => rec.extend(u32::MAX.to_le_bytes()),
+                }
+            }
+            wal.append(rec).await?;
         }
         Ok(())
     }
@@ -239,6 +279,51 @@ impl MetaStore for MemoryStore {
     async fn health(&self) -> Result<()> {
         Ok(())
     }
+
+    async fn meta_service_keys(&self, service: &str) -> Result<Vec<String>> {
+        let m = self.meta.read().unwrap_or_else(|e| e.into_inner());
+        let keys: BTreeSet<String> = m.keys().filter(|k| k.0 == service).map(|k| k.1.clone()).collect();
+        Ok(keys.into_iter().collect())
+    }
+
+    async fn meta_keys(&self, service: &str, service_key: &str) -> Result<Vec<String>> {
+        let m = self.meta.read().unwrap_or_else(|e| e.into_inner());
+        Ok(m.keys().filter(|k| k.0 == service && k.1 == service_key).map(|k| k.2.clone()).collect())
+    }
+
+    async fn meta_get(&self, service: &str, service_key: &str, key: &str) -> Result<Option<String>> {
+        let m = self.meta.read().unwrap_or_else(|e| e.into_inner());
+        Ok(m.get(&(service.to_string(), service_key.to_string(), key.to_string())).cloned())
+    }
+
+    async fn meta_put(&self, service: &str, service_key: &str, key: &str, value: &str) -> Result<()> {
+        self.log_meta([Some(service), Some(service_key), Some(key), Some(value)]).await?;
+        self.apply_meta(service, service_key, key, Some(value.to_string()));
+        Ok(())
+    }
+
+    async fn meta_delete(&self, service: &str, service_key: &str, key: &str) -> Result<()> {
+        self.log_meta([Some(service), Some(service_key), Some(key), None]).await?;
+        self.apply_meta(service, service_key, key, None);
+        Ok(())
+    }
+}
+
+/// `n` length-prefixed strings (`u32::MAX` length = absent); the rest of the input.
+fn decode_strings(mut b: &[u8], n: usize) -> Option<(Vec<Option<String>>, &[u8])> {
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let len = u32::from_le_bytes(b.get(..4)?.try_into().ok()?);
+        b = &b[4..];
+        if len == u32::MAX {
+            out.push(None);
+        } else {
+            let (s, rest) = (b.get(..len as usize)?, &b[len as usize..]);
+            out.push(Some(String::from_utf8(s.to_vec()).ok()?));
+            b = rest;
+        }
+    }
+    Some((out, b))
 }
 
 #[cfg(test)]
@@ -256,8 +341,12 @@ mod tests {
         {
             let s = MemoryStore::open(dir.path()).unwrap();
             crate::conformance::run_all(&s).await;
+            s.meta_put("svc", "k", "kept", "v").await.unwrap();
+            s.meta_put("svc", "k", "dropped", "v").await.unwrap();
+            s.meta_delete("svc", "k", "dropped").await.unwrap();
         }
         let s = MemoryStore::open(dir.path()).unwrap();
+        assert_eq!(s.meta_keys("svc", "k").await.unwrap(), ["kept"], "metadata replayed");
         let names = s.metric_names().await.unwrap();
         assert!(names.contains(&"conf.cpu".to_string()));
         assert!(!names.contains(&"conf.gone".to_string()), "metric delete replayed");

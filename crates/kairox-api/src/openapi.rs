@@ -22,22 +22,27 @@ use utoipa::{OpenApi, ToSchema};
     ),
     paths(
         write, query, query_tags, delete_points, delete_metric, metric_names, tag_names, tag_values, version,
+        meta_service_keys, meta_keys, meta_get, meta_put, meta_delete, features, feature,
         health_check, health_status, metrics, auth_status, auth_setup, auth_login, auth_logout, auth_password,
         list_keys, create_key, revoke_key, list_jobs, submit_job, import_job, get_job, cancel_job, delete_job,
-        job_file, config_restore
+        job_file, list_schedules, create_schedule, delete_schedule, run_schedule, config_restore,
+        list_rollups, create_rollup, get_rollup, update_rollup, delete_rollup, rollup_status, run_rollup
     ),
     components(schemas(
         Metric, DataPoint, Quality, QueryRequest, MetricQuery, RelativeTime, TimeUnit, GroupBy, Aggregator,
         QueryResponse, MetricResult, SeriesResult, Errors, Results, Version, AuthStatus, AccessMode, Principal,
-        Permission, ApiKey, NewKey, CreatedKey, KeyList, Setup, Login, PasswordChange, NewJob, ExportFormat,
-        ExportCompression, ImportFormat, JobStatus, JobProgress, JobFile, Job, JobList, RestoreRequest, RestoreReport
+        ScoreThreshold, Permission, ApiKey, NewKey, CreatedKey, KeyList, Setup, Login, PasswordChange, NewJob, ExportFormat,
+        ExportCompression, ImportFormat, JobStatus, JobProgress, JobFile, Job, JobList, RestoreRequest, RestoreReport,
+        ScheduledJob, NewSchedule, Schedule, ScheduleList, RollupTask, Rollup, RollupCreated, RollupStatus,
+        RollupRunStatus
     )),
     modifiers(&Security),
     tags(
         (name = "data", description = "Writing, querying and deleting data points"),
         (name = "metadata", description = "Metric and tag names, version, health"),
         (name = "security", description = "Login, admin password and API keys"),
-        (name = "jobs", description = "Background export, import and configuration backup")
+        (name = "jobs", description = "Background export, import and configuration backup"),
+        (name = "rollups", description = "Queries run on a timer that write their result to another metric")
     )
 )]
 pub struct ApiDoc;
@@ -127,9 +132,17 @@ pub struct RelativeTime {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct GroupBy {
-    /// `tag` (time, value and bin groupers come in phase 2).
+    /// `tag`, `time`, `value` or `bin`.
     pub name: String,
-    pub tags: Vec<String>,
+    /// `tag`: the tag names to group by.
+    pub tags: Option<Vec<String>>,
+    /// `value`: a whole number of at least 1; `time`: a relative time.
+    #[schema(value_type = Object, example = json!({"value": 1, "unit": "hours"}))]
+    pub range_size: Option<J>,
+    /// `time`: number of groups the ranges cycle through (24 hours a day).
+    pub group_count: Option<u64>,
+    /// `bin`: bin boundaries; a point's bin is how many are at or below its value.
+    pub bins: Option<Vec<f64>>,
 }
 
 /// One step of the aggregator chain; fields beyond `name` depend on the
@@ -150,6 +163,34 @@ pub struct Aggregator {
     pub factor: Option<f64>,
     /// `rate`, `sampler`.
     pub unit: Option<TimeUnit>,
+    /// `filter`: `lt`, `lte`, `gt`, `gte`, `equal` (default) or `ne`; points that match are dropped.
+    pub filter_op: Option<String>,
+    /// `filter`.
+    pub threshold: Option<f64>,
+    /// `trim`: `first`, `last` or `both`. `gaps`: `true` drops empty buckets before and after the data.
+    #[schema(value_type = Option<Object>)]
+    pub trim: Option<J>,
+    /// `sma`: window size in points.
+    pub size: Option<u64>,
+    /// `score`: thresholds; a point scores how many it is above.
+    pub thresholds: Option<Vec<ScoreThreshold>>,
+    /// `score`: `ascending` (default) or `descending`.
+    pub order: Option<String>,
+    /// `save_as`: the metric to write the result to (needs write access).
+    pub metric_name: Option<String>,
+    /// `save_as`: extra tags on the saved series.
+    pub tags: Option<std::collections::BTreeMap<String, String>>,
+    /// `save_as`: accepted for KairosDB compatibility and ignored.
+    pub ttl: Option<i64>,
+    /// `save_as`: add a `saved_from` tag naming the source metric (default true).
+    pub add_saved_from: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct ScoreThreshold {
+    pub value: f64,
+    /// `superior` (default): counts when the value is above; `inferior`: at or above.
+    pub boundary: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -403,6 +444,105 @@ pub struct JobList {
     pub jobs: Vec<Job>,
 }
 
+/// What a schedule starts each time.
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ScheduledJob {
+    Export {
+        metrics: Vec<String>,
+        tags: Option<std::collections::BTreeMap<String, Vec<String>>>,
+        /// Each run exports the hours before it (1 to 87600).
+        lookback_hours: u32,
+        format: Option<ExportFormat>,
+        compression: Option<ExportCompression>,
+    },
+    ConfigBackup {
+        /// At least 12 characters. Stored with the security records for
+        /// unattended runs; never returned.
+        passphrase: Option<String>,
+        include_config: Option<bool>,
+    },
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct NewSchedule {
+    pub name: String,
+    /// Hours between runs (1 to 8760).
+    pub every_hours: u32,
+    /// First run, ms since the epoch; default one interval from now.
+    pub first_run: Option<i64>,
+    pub job: ScheduledJob,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Schedule {
+    pub id: String,
+    pub name: String,
+    pub every_hours: u32,
+    pub next_run: i64,
+    pub job: ScheduledJob,
+    pub owner: String,
+    pub created: i64,
+    pub last_run: Option<i64>,
+    /// The job the last run started.
+    pub last_job: Option<String>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct ScheduleList {
+    pub schedules: Vec<Schedule>,
+}
+
+/// A roll-up task, as in KairosDB 1.3.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct RollupTask {
+    /// Set by the server; leave it out when creating.
+    pub id: Option<String>,
+    pub name: String,
+    /// How often the task runs.
+    pub execution_interval: RelativeTime,
+    pub rollups: Vec<Rollup>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Rollup {
+    /// Metric the result is written to.
+    pub save_as: String,
+    /// A query with at least one range aggregator per metric.
+    pub query: QueryRequest,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct RollupCreated {
+    pub id: String,
+    pub name: String,
+    /// `{"url": "/api/v1/rollups/{id}"}`.
+    #[schema(value_type = Object)]
+    pub attributes: serde_json::Value,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct RollupRunStatus {
+    pub metric_name: String,
+    pub save_as: String,
+    /// RFC 3339.
+    pub last_executed: String,
+    /// Milliseconds since the epoch.
+    pub last_execution_time: i64,
+    pub data_point_count: u64,
+    /// Milliseconds.
+    pub execution_length: i64,
+    pub error_message: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct RollupStatus {
+    pub statuses: Vec<RollupRunStatus>,
+    /// RFC 3339; absent after a run started by hand.
+    pub next_scheduled: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct RestoreRequest {
     /// The `.kxbackup` file, base64.
@@ -484,6 +624,50 @@ fn tag_names() {}
 #[utoipa::path(get, path = "/api/v1/tagvalues", tag = "metadata", responses((status = 200, body = Results)),
     security((), ("bearer" = []), ("basic" = [])))]
 fn tag_values() {}
+
+/// Service keys of a metadata service, sorted.
+#[utoipa::path(get, path = "/api/v1/metadata/{service}", tag = "metadata", params(("service" = String, Path)),
+    responses((status = 200, body = Results)), security((), ("bearer" = []), ("basic" = [])))]
+fn meta_service_keys() {}
+
+/// Keys under a service key, sorted.
+#[utoipa::path(get, path = "/api/v1/metadata/{service}/{serviceKey}", tag = "metadata",
+    params(("service" = String, Path), ("serviceKey" = String, Path)),
+    responses((status = 200, body = Results)), security((), ("bearer" = []), ("basic" = [])))]
+fn meta_keys() {}
+
+/// A metadata value, as text.
+#[utoipa::path(get, path = "/api/v1/metadata/{service}/{serviceKey}/{key}", tag = "metadata",
+    params(("service" = String, Path), ("serviceKey" = String, Path), ("key" = String, Path)),
+    responses((status = 200, content_type = "text/plain", body = String), (status = 404, description = "No such key")),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn meta_get() {}
+
+/// Set a metadata value (the body, as text; at most 1 MiB). Needs write
+/// access; services starting with `_` need admin.
+#[utoipa::path(post, path = "/api/v1/metadata/{service}/{serviceKey}/{key}", tag = "metadata",
+    params(("service" = String, Path), ("serviceKey" = String, Path), ("key" = String, Path)),
+    request_body(content = String, content_type = "text/plain"),
+    responses((status = 204, description = "Stored"), (status = 400, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn meta_put() {}
+
+/// Delete a metadata value.
+#[utoipa::path(delete, path = "/api/v1/metadata/{service}/{serviceKey}/{key}", tag = "metadata",
+    params(("service" = String, Path), ("serviceKey" = String, Path), ("key" = String, Path)),
+    responses((status = 204, description = "Deleted")), security((), ("bearer" = []), ("basic" = [])))]
+fn meta_delete() {}
+
+/// Supported aggregators and groupers with their parameters (KairosDB layout).
+#[utoipa::path(get, path = "/api/v1/features", tag = "metadata",
+    responses((status = 200, body = Vec<Object>)), security((), ("bearer" = []), ("basic" = [])))]
+fn features() {}
+
+/// One feature's list: `aggregators` or `group_by`.
+#[utoipa::path(get, path = "/api/v1/features/{name}", tag = "metadata", params(("name" = String, Path)),
+    responses((status = 200, body = Vec<Object>), (status = 404, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn feature() {}
 
 /// Server version. No credentials needed.
 #[utoipa::path(get, path = "/api/v1/version", tag = "metadata", responses((status = 200, body = Version)))]
@@ -592,8 +776,68 @@ fn delete_job() {}
     security((), ("bearer" = []), ("basic" = [])))]
 fn job_file() {}
 
+/// Repeating exports and backups (admin).
+#[utoipa::path(get, path = "/api/v1/schedules", tag = "jobs", responses((status = 200, body = ScheduleList)),
+    security(("basic" = [])))]
+fn list_schedules() {}
+
+/// Create a schedule (admin). Missed runs while the node is down are skipped.
+#[utoipa::path(post, path = "/api/v1/schedules", tag = "jobs", request_body = NewSchedule,
+    responses((status = 201, body = Schedule), (status = 400, body = Errors), (status = 403, body = Errors)),
+    security(("basic" = [])))]
+fn create_schedule() {}
+
+/// Delete a schedule; the jobs it started stay (admin).
+#[utoipa::path(delete, path = "/api/v1/schedules/{id}", tag = "jobs", params(("id" = String, Path)),
+    responses((status = 204, description = "Deleted"), (status = 404, body = Errors)), security(("basic" = [])))]
+fn delete_schedule() {}
+
+/// Start a schedule's job now (admin).
+#[utoipa::path(post, path = "/api/v1/schedules/{id}/run", tag = "jobs", params(("id" = String, Path)),
+    responses((status = 202, body = Job), (status = 404, body = Errors)), security(("basic" = [])))]
+fn run_schedule() {}
+
 /// Preview or apply a configuration backup (admin).
 #[utoipa::path(post, path = "/api/v1/config/restore", tag = "jobs", request_body = RestoreRequest,
     responses((status = 200, body = RestoreReport), (status = 400, body = Errors), (status = 403, body = Errors)),
     security(("basic" = [])))]
 fn config_restore() {}
+
+/// Every roll-up task.
+#[utoipa::path(get, path = "/api/v1/rollups", tag = "rollups",
+    responses((status = 200, body = Vec<RollupTask>)), security((), ("bearer" = []), ("basic" = [])))]
+fn list_rollups() {}
+
+/// Create a roll-up task (admin).
+#[utoipa::path(post, path = "/api/v1/rollups", tag = "rollups", request_body = RollupTask,
+    responses((status = 200, body = RollupCreated), (status = 400, body = Errors)), security(("basic" = [])))]
+fn create_rollup() {}
+
+/// One roll-up task.
+#[utoipa::path(get, path = "/api/v1/rollups/{id}", tag = "rollups", params(("id" = String, Path)),
+    responses((status = 200, body = RollupTask), (status = 404, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn get_rollup() {}
+
+/// Replace a roll-up task; it keeps its id and starts again from its query's start (admin).
+#[utoipa::path(put, path = "/api/v1/rollups/{id}", tag = "rollups", params(("id" = String, Path)),
+    request_body = RollupTask,
+    responses((status = 200, body = RollupCreated), (status = 400, body = Errors), (status = 404, body = Errors)),
+    security(("basic" = [])))]
+fn update_rollup() {}
+
+/// Delete a roll-up task; data it wrote stays (admin).
+#[utoipa::path(delete, path = "/api/v1/rollups/{id}", tag = "rollups", params(("id" = String, Path)),
+    responses((status = 204, description = "Deleted"), (status = 404, body = Errors)), security(("basic" = [])))]
+fn delete_rollup() {}
+
+/// What the last run of a task did.
+#[utoipa::path(get, path = "/api/v1/rollups/status/{id}", tag = "rollups", params(("id" = String, Path)),
+    responses((status = 200, body = RollupStatus), (status = 404, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn rollup_status() {}
+
+/// Run a task now (admin, KairoX extension).
+#[utoipa::path(post, path = "/api/v1/rollups/{id}/run", tag = "rollups", params(("id" = String, Path)),
+    responses((status = 200, body = RollupStatus), (status = 404, body = Errors)), security(("basic" = [])))]
+fn run_rollup() {}

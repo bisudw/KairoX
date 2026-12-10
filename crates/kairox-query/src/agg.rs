@@ -1,9 +1,13 @@
-//! Phase-1 aggregators (15), applied in order as a chain.
+//! The 21 aggregators of KairosDB 1.3, applied in order as a chain.
 //!
 //! | Kind   | Aggregators                                                                  |
 //! |--------|------------------------------------------------------------------------------|
 //! | Range  | `avg` `count` `dev` `first` `last` `least_squares` `max` `min` `percentile` `sum` |
-//! | Point  | `diff` `div` `rate` `sampler` `scale`                                        |
+//! | Point  | `diff` `div` `filter` `rate` `sampler` `scale` `score` `sma` `trim`          |
+//! | Other  | `gaps` (null markers for empty buckets), `save_as` (writes the result to a new metric) |
+//!
+//! A gap marker is a `Double(NaN)`, which serializes as JSON `null`;
+//! ingestion never stores NaN, so it cannot be confused with data.
 //!
 //! Range aggregators cut the series into `sampling`-wide buckets (default
 //! 1 millisecond, as KairosDB: without sampling they merge points with the
@@ -21,6 +25,15 @@
 use crate::time::{Buckets, CalUnit, Step, Tz, anchor_unit, floor_to, parse_tz};
 use kairox_core::{RelTime, TimeUnit, Value};
 use serde::Deserialize;
+use serde_json::Value as J;
+use std::collections::BTreeMap;
+
+/// The value a `gaps` marker carries; serialized as `null`.
+pub const GAP: Value = Value::Double(f64::NAN);
+
+pub fn is_gap(v: &Value) -> bool {
+    matches!(v, Value::Double(d) if d.is_nan())
+}
 
 /// One entry of a metric's `aggregators` array.
 #[derive(Debug, Clone, Deserialize)]
@@ -42,6 +55,73 @@ pub struct AggregatorSpec {
     pub divisor: Option<f64>,
     /// `rate` and `sampler`.
     pub unit: Option<TimeUnit>,
+    /// `filter`: lt, lte, gt, gte, equal, ne.
+    pub filter_op: Option<String>,
+    /// `filter`: a number (or a numeric string).
+    pub threshold: Option<J>,
+    /// `trim` aggregator: first, last or both. Range aggregators: a boolean
+    /// (only `gaps` uses it: drop empty buckets before and after the data).
+    pub trim: Option<J>,
+    /// `sma`: window size in points.
+    pub size: Option<J>,
+    /// `score`: `[{"value": 3, "boundary": "superior"}]`.
+    pub thresholds: Option<Vec<ThresholdSpec>>,
+    /// `score`: ascending (default) or descending.
+    pub order: Option<String>,
+    /// `save_as`.
+    pub metric_name: Option<String>,
+    /// `save_as`: extra tags on the saved series.
+    pub tags: Option<BTreeMap<String, String>>,
+    /// `save_as`: accepted for compatibility; KairoX keeps data per keyspace retention.
+    pub ttl: Option<i64>,
+    /// `save_as`: add a `saved_from` tag (default true).
+    pub add_saved_from: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ThresholdSpec {
+    pub value: J,
+    pub boundary: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FilterOp {
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+    Equal,
+    Ne,
+}
+
+impl FilterOp {
+    fn matches(self, v: f64, t: f64) -> bool {
+        match self {
+            FilterOp::Lt => v < t,
+            FilterOp::Lte => v <= t,
+            FilterOp::Gt => v > t,
+            FilterOp::Gte => v >= t,
+            FilterOp::Equal => v == t,
+            FilterOp::Ne => v != t,
+        }
+    }
+}
+
+/// `save_as` target.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SaveAs {
+    pub metric: String,
+    pub tags: BTreeMap<String, String>,
+    pub add_saved_from: bool,
+}
+
+/// A number given as a JSON number or a numeric string, as KairosDB accepts.
+pub fn number(v: &J) -> Option<f64> {
+    match v {
+        J::Number(n) => n.as_f64(),
+        J::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -60,21 +140,56 @@ pub enum RangeKind {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Aggregator {
-    Range { kind: RangeKind, step: Step, anchor: CalUnit, tz: Tz, align_start: bool, align_end: bool },
+    Range {
+        kind: RangeKind,
+        step: Step,
+        anchor: CalUnit,
+        tz: Tz,
+        align_start: bool,
+        align_end: bool,
+    },
     Diff,
     Div(f64),
     Rate(f64),
     Sampler(f64),
     Scale(f64),
+    /// Drop points for which the operation is true.
+    Filter(FilterOp, f64),
+    /// Points pass through; each empty bucket between the query start and
+    /// end gets a null marker at its start.
+    Gaps {
+        step: Step,
+        anchor: CalUnit,
+        tz: Tz,
+        trim: bool,
+    },
+    /// Points pass through; the caller writes them to another metric.
+    SaveAs(SaveAs),
+    /// Thresholds sorted by value; `true` = inferior boundary (value >= t counts).
+    Score {
+        thresholds: Vec<(f64, bool)>,
+        descending: bool,
+    },
+    Sma(usize),
+    Trim {
+        first: bool,
+        last: bool,
+    },
 }
 
-pub const NAMES: [&str; 15] = [
+/// The aggregators that cut the series into buckets.
+pub const RANGE: [&str; 10] =
+    ["avg", "count", "dev", "first", "last", "least_squares", "max", "min", "percentile", "sum"];
+
+pub const NAMES: [&str; 21] = [
     "avg",
     "count",
     "dev",
     "diff",
     "div",
+    "filter",
     "first",
+    "gaps",
     "last",
     "least_squares",
     "max",
@@ -82,8 +197,12 @@ pub const NAMES: [&str; 15] = [
     "percentile",
     "rate",
     "sampler",
+    "save_as",
     "scale",
+    "score",
+    "sma",
     "sum",
+    "trim",
 ];
 
 impl Aggregator {
@@ -129,6 +248,80 @@ impl Aggregator {
                 };
                 return Ok(if spec.name == "rate" { Aggregator::Rate(per) } else { Aggregator::Sampler(per) });
             }
+            "filter" => {
+                let op = match spec.filter_op.as_deref().unwrap_or("equal").to_ascii_lowercase().as_str() {
+                    "lt" => FilterOp::Lt,
+                    "lte" => FilterOp::Lte,
+                    "gt" => FilterOp::Gt,
+                    "gte" => FilterOp::Gte,
+                    "equal" => FilterOp::Equal,
+                    "ne" => FilterOp::Ne,
+                    o => return Err(format!("filter_op must be lt, lte, gt, gte, equal or ne, not '{o}'")),
+                };
+                let t = spec.threshold.as_ref().and_then(number).ok_or("threshold must be a number")?;
+                return Ok(Aggregator::Filter(op, t));
+            }
+            "sma" => {
+                return match spec.size.as_ref().and_then(number) {
+                    Some(n) if n >= 1.0 && n.fract() == 0.0 => Ok(Aggregator::Sma(n as usize)),
+                    _ => Err("size must be a whole number of at least 1".into()),
+                };
+            }
+            "trim" => {
+                let how = match &spec.trim {
+                    None | Some(J::Null) => None,
+                    Some(J::String(s)) => Some(s.to_ascii_lowercase()),
+                    Some(other) => return Err(format!("trim must be first, last or both, not {other}")),
+                };
+                let (first, last) = match how.as_deref() {
+                    None => (false, false),
+                    Some("first") => (true, false),
+                    Some("last") => (false, true),
+                    Some("both") => (true, true),
+                    Some(o) => return Err(format!("trim must be first, last or both, not '{o}'")),
+                };
+                return Ok(Aggregator::Trim { first, last });
+            }
+            "score" => {
+                let list = spec.thresholds.as_ref().filter(|t| !t.is_empty()).ok_or("thresholds may not be empty")?;
+                let mut thresholds = Vec::new();
+                for t in list {
+                    let v = number(&t.value).ok_or("threshold value must be a number")?;
+                    let inferior = match t.boundary.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                        None | Some("superior") => false,
+                        Some("inferior") => true,
+                        Some(o) => return Err(format!("boundary must be superior or inferior, not '{o}'")),
+                    };
+                    thresholds.push((v, inferior));
+                }
+                thresholds.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                let descending = match spec.order.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    None | Some("ascending") => false,
+                    Some("descending") => true,
+                    Some(o) => return Err(format!("order must be ascending or descending, not '{o}'")),
+                };
+                return Ok(Aggregator::Score { thresholds, descending });
+            }
+            "save_as" => {
+                let metric = spec.metric_name.as_deref().map(str::trim).unwrap_or("");
+                if metric.is_empty() {
+                    return Err("metric_name may not be empty".into());
+                }
+                return Ok(Aggregator::SaveAs(SaveAs {
+                    metric: metric.to_string(),
+                    tags: spec.tags.clone().unwrap_or_default(),
+                    add_saved_from: spec.add_saved_from.unwrap_or(true),
+                }));
+            }
+            "gaps" => {
+                let sampling = spec.sampling.unwrap_or(RelTime { value: 1, unit: TimeUnit::Milliseconds });
+                return Ok(Aggregator::Gaps {
+                    step: Step::new(sampling, &tz)?,
+                    anchor: anchor_unit(sampling.unit),
+                    tz,
+                    trim: matches!(spec.trim, Some(J::Bool(true))),
+                });
+            }
             other => return Err(format!("invalid aggregator name '{other}'")),
         };
         let sampling = spec.sampling.unwrap_or(RelTime { value: 1, unit: TimeUnit::Milliseconds });
@@ -142,8 +335,29 @@ impl Aggregator {
         })
     }
 
-    /// Apply to points sorted by timestamp; output is sorted too.
-    pub fn apply(&self, points: &[(i64, Value)], query_start: i64) -> Vec<(i64, Value)> {
+    /// Start of the range bucket holding `t`, for a query that starts in
+    /// the same bucket. `None` for aggregators without buckets.
+    pub fn bucket_start(&self, t: i64) -> Option<i64> {
+        match self {
+            Aggregator::Range { step, anchor, tz, .. } => {
+                Some(Buckets::new(step.clone(), floor_to(*anchor, tz, t)).bucket(t).0)
+            }
+            _ => None,
+        }
+    }
+
+    /// Empty buckets `gaps` would mark between `start` and `end`, roughly;
+    /// used to refuse queries that would answer with millions of nulls.
+    pub fn marker_estimate(&self, start: i64, end: i64) -> i64 {
+        match self {
+            Aggregator::Gaps { step, .. } => (end - start) / step.approx_ms().max(1),
+            _ => 0,
+        }
+    }
+
+    /// Apply to points sorted by timestamp; output is sorted too. `gaps`
+    /// marks buckets up to `query_end`.
+    pub fn apply(&self, points: &[(i64, Value)], query_start: i64, query_end: i64) -> Vec<(i64, Value)> {
         match self {
             Aggregator::Range { kind, step, anchor, tz, align_start, align_end } => {
                 let origin = floor_to(*anchor, tz, query_start);
@@ -168,6 +382,74 @@ impl Aggregator {
                 .filter(|w| w[1].0 != w[0].0)
                 .map(|w| (w[1].0, Value::Double(w[1].1.as_f64() * *per / (w[1].0 - w[0].0) as f64)))
                 .collect(),
+            Aggregator::Filter(op, t) => points.iter().filter(|p| !op.matches(p.1.as_f64(), *t)).copied().collect(),
+            Aggregator::SaveAs(_) => points.to_vec(),
+            Aggregator::Score { thresholds, descending } => points
+                .iter()
+                .map(|&(t, v)| {
+                    let x = v.as_f64();
+                    let n = thresholds.iter().filter(|(th, inf)| if *inf { x >= *th } else { x > *th }).count();
+                    let s = if *descending { thresholds.len() - n } else { n };
+                    (t, Value::Double(s as f64))
+                })
+                .collect(),
+            Aggregator::Sma(size) => {
+                let mut out = Vec::with_capacity(points.len());
+                let mut sum = 0.0;
+                for (i, &(t, v)) in points.iter().enumerate() {
+                    sum += v.as_f64();
+                    if i >= *size {
+                        sum -= points[i - size].1.as_f64();
+                    }
+                    if i + 1 >= *size {
+                        // Recompute the window when it is small enough, so
+                        // rounding drift never builds up over long series.
+                        let avg = if *size <= 64 {
+                            points[i + 1 - size..=i].iter().map(|p| p.1.as_f64()).sum::<f64>() / *size as f64
+                        } else {
+                            sum / *size as f64
+                        };
+                        out.push((t, Value::Double(avg)));
+                    }
+                }
+                out
+            }
+            Aggregator::Trim { first, last } => {
+                let from = usize::from(*first).min(points.len());
+                let to = points.len().saturating_sub(usize::from(*last)).max(from);
+                points[from..to].to_vec()
+            }
+            Aggregator::Gaps { step, anchor, tz, trim } => {
+                let b = Buckets::new(step.clone(), floor_to(*anchor, tz, query_start));
+                let mut out = Vec::with_capacity(points.len());
+                let mut i = 0;
+                let (mut s, mut e) = b.bucket(query_start);
+                while s <= query_end {
+                    let from = i;
+                    while i < points.len() && points[i].0 < e {
+                        i += 1;
+                    }
+                    if i == from {
+                        out.push((s, GAP));
+                    } else {
+                        out.extend_from_slice(&points[from..i]);
+                    }
+                    (s, e) = (e, b.bucket(e).1);
+                }
+                // Points after the last bucket (the query end) still pass.
+                out.extend_from_slice(&points[i..]);
+                if *trim {
+                    let lead = out.iter().take_while(|p| is_gap(&p.1)).count();
+                    let tail = out.iter().rev().take_while(|p| is_gap(&p.1)).count();
+                    if lead == out.len() {
+                        out.clear();
+                    } else {
+                        out.truncate(out.len() - tail);
+                        out.drain(..lead);
+                    }
+                }
+                out
+            }
         }
     }
 }
@@ -335,7 +617,7 @@ mod tests {
     #[test]
     fn default_sampling_merges_equal_timestamps() {
         let pts = [l(1, 1), l(1, 2), l(2, 5)];
-        assert_eq!(agg(json!({"name": "sum"})).apply(&pts, 0), vec![d(1, 3.0), d(2, 5.0)]);
+        assert_eq!(agg(json!({"name": "sum"})).apply(&pts, 0, 0), vec![d(1, 3.0), d(2, 5.0)]);
     }
 
     #[test]
@@ -345,7 +627,7 @@ mod tests {
         let one = |name: &str, extra: serde_json::Value| {
             let mut s = json!({"name": name, "sampling": {"value": 1, "unit": "minutes"}});
             s.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-            agg(s).apply(&pts, 0)
+            agg(s).apply(&pts, 0, 0)
         };
         assert_eq!(one("count", json!({})), vec![l(0, 6), l(60_000, 2)]);
         assert_eq!(one("first", json!({})), vec![l(0, 2), l(60_000, 7)]);
@@ -369,7 +651,7 @@ mod tests {
     #[test]
     fn least_squares_fits_a_line() {
         let pts = [l(0, 1), l(10, 3), l(20, 5)];
-        let out = agg(json!({"name": "least_squares", "sampling": {"value": 1, "unit": "minutes"}})).apply(&pts, 0);
+        let out = agg(json!({"name": "least_squares", "sampling": {"value": 1, "unit": "minutes"}})).apply(&pts, 0, 0);
         assert_eq!(out, vec![d(0, 1.0), d(20, 5.0)]);
     }
 
@@ -379,7 +661,7 @@ mod tests {
         let s = |extra: serde_json::Value| {
             let mut v = json!({"name": "sum", "sampling": {"value": 1, "unit": "minutes"}});
             v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-            agg(v).apply(&pts, 30_000)[0].0
+            agg(v).apply(&pts, 30_000, 30_000)[0].0
         };
         assert_eq!(s(json!({})), 65_000, "first point in bucket");
         assert_eq!(s(json!({"align_start_time": true})), 60_000, "buckets count from the start of the day");
@@ -390,12 +672,12 @@ mod tests {
     #[test]
     fn point_aggregators() {
         let pts = [l(0, 10), l(1000, 30), l(3000, 30)];
-        assert_eq!(agg(json!({"name": "diff"})).apply(&pts, 0), vec![d(1000, 20.0), d(3000, 0.0)]);
-        assert_eq!(agg(json!({"name": "scale", "factor": 2})).apply(&pts[..1], 0), vec![d(0, 20.0)]);
-        assert_eq!(agg(json!({"name": "div", "divisor": 4})).apply(&pts[..1], 0), vec![d(0, 2.5)]);
-        let rate = agg(json!({"name": "rate", "unit": "seconds"})).apply(&pts, 0);
+        assert_eq!(agg(json!({"name": "diff"})).apply(&pts, 0, 0), vec![d(1000, 20.0), d(3000, 0.0)]);
+        assert_eq!(agg(json!({"name": "scale", "factor": 2})).apply(&pts[..1], 0, 0), vec![d(0, 20.0)]);
+        assert_eq!(agg(json!({"name": "div", "divisor": 4})).apply(&pts[..1], 0, 0), vec![d(0, 2.5)]);
+        let rate = agg(json!({"name": "rate", "unit": "seconds"})).apply(&pts, 0, 0);
         assert_eq!(rate, vec![d(1000, 20.0), d(3000, 0.0)]);
-        let sampler = agg(json!({"name": "sampler", "unit": "seconds"})).apply(&pts, 0);
+        let sampler = agg(json!({"name": "sampler", "unit": "seconds"})).apply(&pts, 0, 0);
         assert_eq!(sampler, vec![d(1000, 30.0), d(3000, 15.0)]);
     }
 
@@ -411,6 +693,82 @@ mod tests {
         assert!(bad(json!({"name": "scale"})).contains("factor"));
         assert!(bad(json!({"name": "sum", "sampling": {"value": 0, "unit": "hours"}})).contains("greater than 0"));
         assert!(bad(json!({"name": "sum", "time_zone": "Nowhere/City"})).contains("time zone"));
-        assert_eq!(NAMES.len(), 15);
+        assert_eq!(NAMES.len(), 21);
+        assert!(bad(json!({"name": "sma", "size": 0})).contains("size"));
+        assert!(bad(json!({"name": "filter", "filter_op": "gt"})).contains("threshold"));
+        assert!(bad(json!({"name": "filter", "filter_op": "between", "threshold": 1})).contains("filter_op"));
+        assert!(bad(json!({"name": "trim", "trim": "middle"})).contains("trim"));
+        assert!(bad(json!({"name": "score", "thresholds": []})).contains("thresholds"));
+        assert!(bad(json!({"name": "score", "thresholds": [{"value": 1}], "order": "asc"})).contains("order"));
+        assert!(bad(json!({"name": "save_as"})).contains("metric_name"));
+    }
+
+    #[test]
+    fn filter_score_sma_trim() {
+        let pts = [l(0, 0), l(1, 1), l(2, 2), l(3, 3), l(4, 4)];
+        let f = agg(json!({"name": "filter", "filter_op": "gt", "threshold": 2})).apply(&pts, 0, 0);
+        assert_eq!(f, vec![l(0, 0), l(1, 1), l(2, 2)], "drops points the operation matches; longs stay longs");
+        let f = agg(json!({"name": "filter", "filter_op": "LTE", "threshold": "2"})).apply(&pts, 0, 0);
+        assert_eq!(f, vec![l(3, 3), l(4, 4)]);
+
+        let score = |s: serde_json::Value| {
+            agg(s).apply(&pts, 0, 0).into_iter().map(|p| p.1.as_f64() as i64).collect::<Vec<_>>()
+        };
+        assert_eq!(score(json!({"name": "score", "thresholds": [{"value": 3}]})), [0, 0, 0, 0, 1]);
+        assert_eq!(
+            score(json!({"name": "score", "thresholds": [{"value": 3, "boundary": "inferior"}]})),
+            [0, 0, 0, 1, 1]
+        );
+        let two = json!([{"value": 3}, {"value": 1, "boundary": "INFERIOR"}]);
+        assert_eq!(score(json!({"name": "score", "thresholds": two})), [0, 1, 1, 1, 2]);
+        assert_eq!(score(json!({"name": "score", "thresholds": two, "order": "descending"})), [2, 1, 1, 1, 0]);
+
+        let sma = agg(json!({"name": "sma", "size": 3})).apply(&pts, 0, 0);
+        assert_eq!(sma, vec![d(2, 1.0), d(3, 2.0), d(4, 3.0)]);
+        assert_eq!(agg(json!({"name": "sma", "size": "1"})).apply(&pts[..1], 0, 0), vec![d(0, 0.0)]);
+
+        let trim = |how: &str, p: &[(i64, Value)]| agg(json!({"name": "trim", "trim": how})).apply(p, 0, 0);
+        assert_eq!(trim("first", &pts), pts[1..]);
+        assert_eq!(trim("last", &pts), pts[..4]);
+        assert_eq!(trim("both", &pts), pts[1..4]);
+        assert!(trim("both", &pts[..1]).is_empty());
+        assert!(trim("first", &pts[..1]).is_empty());
+        assert_eq!(agg(json!({"name": "trim"})).apply(&pts, 0, 0), pts, "no trim given: unchanged");
+    }
+
+    #[test]
+    fn gaps_marks_empty_buckets() {
+        let gaps = |extra: serde_json::Value, start: i64, end: i64, pts: &[(i64, Value)]| {
+            let mut v = json!({"name": "gaps", "sampling": {"value": 20, "unit": "seconds"}});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            agg(v)
+                .apply(pts, start, end)
+                .into_iter()
+                .map(|(t, v)| (t / 1000, (!is_gap(&v)).then(|| v.as_f64())))
+                .collect::<Vec<_>>()
+        };
+        let pts = [l(0, 1), l(5_000, 2), l(30_000, 3), l(90_000, 4)];
+        assert_eq!(
+            gaps(json!({}), -15_000, 100_000, &pts),
+            vec![
+                (-20, None),
+                (0, Some(1.0)),
+                (5, Some(2.0)),
+                (30, Some(3.0)),
+                (40, None),
+                (60, None),
+                (90, Some(4.0)),
+                (100, None)
+            ],
+            "a marker at the start of each empty bucket, through the bucket holding the end"
+        );
+        assert_eq!(
+            gaps(json!({"trim": true}), -15_000, 100_000, &pts),
+            vec![(0, Some(1.0)), (5, Some(2.0)), (30, Some(3.0)), (40, None), (60, None), (90, Some(4.0))]
+        );
+        assert!(gaps(json!({"trim": true}), 0, 100_000, &[]).is_empty());
+        let gap = agg(json!({"name": "gaps", "sampling": {"value": 1, "unit": "minutes"}}));
+        assert_eq!(gap.marker_estimate(0, 3_600_000), 60);
+        assert_eq!(serde_json::to_string(&GAP).unwrap(), "null");
     }
 }

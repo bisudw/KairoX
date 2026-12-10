@@ -9,6 +9,10 @@
 //! | `POST   /api/v1/jobs/{id}/cancel`         | read  | stop a queued or running job               |
 //! | `DELETE /api/v1/jobs/{id}`                | read  | cancel and delete with its files           |
 //! | `GET    /api/v1/jobs/{id}/files/{name}`   | read  | download a finished job's file             |
+//! | `GET    /api/v1/schedules`                | admin | repeating exports and backups              |
+//! | `POST   /api/v1/schedules`                | admin | `{name, every_hours, first_run, job}`      |
+//! | `DELETE /api/v1/schedules/{id}`           | admin | delete a schedule (its jobs stay)          |
+//! | `POST   /api/v1/schedules/{id}/run`       | admin | start its job now                          |
 //! | `POST   /api/v1/config/restore`           | admin | `{file, passphrase, confirm}`; preview unless `confirm` is `RESTORE` |
 //!
 //! "Read" is checked by the middleware; the handlers add the rest: a job
@@ -26,6 +30,7 @@ use base64::Engine;
 use futures::StreamExt;
 use kairox_auth::{Need, Principal, Security};
 use kairox_jobs::import::{ImportFormat, ImportSpec, UPLOAD};
+use kairox_jobs::schedule::NewSchedule;
 use kairox_jobs::{Job, JobSpec, Jobs, SubmitError};
 use serde::Deserialize;
 use serde_json::json;
@@ -48,6 +53,9 @@ pub fn routes(st: JobsState) -> Router {
         .route("/api/v1/jobs/{id}", get(one).delete(remove))
         .route("/api/v1/jobs/{id}/cancel", post(cancel))
         .route("/api/v1/jobs/{id}/files/{name}", get(download))
+        .route("/api/v1/schedules", get(schedules).post(create_schedule))
+        .route("/api/v1/schedules/{id}", axum::routing::delete(delete_schedule))
+        .route("/api/v1/schedules/{id}/run", post(run_schedule))
         .route("/api/v1/config/restore", post(restore))
         .with_state(st)
 }
@@ -117,6 +125,58 @@ async fn submit(State(st): State<JobsState>, req: Request) -> Response {
         return r;
     }
     match st.jobs.submit(spec, &owner(&p)).await {
+        Ok(j) => (StatusCode::ACCEPTED, Json(j)).into_response(),
+        Err(e) => submit_error(e),
+    }
+}
+
+// Schedules run unattended, so only the admin manages them.
+
+async fn schedules(State(st): State<JobsState>, req: Request) -> Response {
+    if let Err(r) = allowed(&st, &principal(&req), Need::Admin) {
+        return r;
+    }
+    Json(json!({ "schedules": st.jobs.schedules() })).into_response()
+}
+
+async fn create_schedule(State(st): State<JobsState>, req: Request) -> Response {
+    let p = principal(&req);
+    if let Err(r) = allowed(&st, &p, Need::Admin) {
+        return r;
+    }
+    let body = match axum::body::to_bytes(req.into_body(), 1 << 20).await {
+        Ok(b) => b,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
+    let s: NewSchedule = match serde_json::from_slice(&body) {
+        Ok(s) => s,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("Invalid schedule: {e}")),
+    };
+    match st.jobs.create_schedule(s, &owner(&p)).await {
+        Ok(s) => (StatusCode::CREATED, Json(s)).into_response(),
+        Err(e) => submit_error(e),
+    }
+}
+
+async fn delete_schedule(State(st): State<JobsState>, Path(id): Path<String>, req: Request) -> Response {
+    if let Err(r) = allowed(&st, &principal(&req), Need::Admin) {
+        return r;
+    }
+    match st.jobs.delete_schedule(&id).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => err(StatusCode::NOT_FOUND, format!("no such schedule: {id}")),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn run_schedule(State(st): State<JobsState>, Path(id): Path<String>, req: Request) -> Response {
+    if let Err(r) = allowed(&st, &principal(&req), Need::Admin) {
+        return r;
+    }
+    if st.jobs.schedule(&id).is_none() {
+        return err(StatusCode::NOT_FOUND, format!("no such schedule: {id}"));
+    }
+    match st.jobs.run_schedule(&id).await {
         Ok(j) => (StatusCode::ACCEPTED, Json(j)).into_response(),
         Err(e) => submit_error(e),
     }

@@ -76,16 +76,17 @@ REST ingest, binary WAL, Cassandra backend, tag index, 15 aggregators, query exp
 
 ### Phase 2: Full parity
 
-All 23 aggregators, all groupers, rollups, metadata/admin APIs, import, users/groups/ACL/audit, settings UI, connector interface, historian features. Gate: all KairosDB 1.3 golden tests pass.
+All 21 aggregators, all groupers, rollups, metadata/admin APIs, import, users/groups/ACL/audit, settings UI, connector interface, historian features. Gate: all KairosDB 1.3 golden tests pass.
 
-- [ ] Remaining 8 aggregators (all 23)
-- [ ] Group by time, value and bin
-- [ ] Rollups: API, scheduler and UI pages
-- [ ] Metadata, features and admin APIs
+- [x] Remaining 6 aggregators (all 21 that KairosDB 1.3 has; the plan's "23" was a miscount)
+- [x] Group by time, value and bin
+- [x] Rollups: API, scheduler and UI page (ADR 0013)
+- [x] Metadata and features APIs (KairosDB 1.3 has no other admin API; KairoX's own admin APIs are keys, jobs, schedules and restore)
 - [ ] Query cache and kill query
 - [ ] Import from an existing KairosDB keyspace
 - [x] Background jobs: export (JSON lines, CSV, Parquet), import with dry run, encrypted configuration backup and restore, Jobs page (ADR 0011)
-- [ ] Scheduled jobs, job files in object storage, encrypted exports
+- [x] Scheduled exports and backups (ADR 0012)
+- [ ] Job files in object storage, encrypted exports
 - [ ] Users, groups and per-metric ACL
 - [ ] Audit log
 - [ ] Every setting editable in the UI

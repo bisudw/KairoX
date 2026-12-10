@@ -1,0 +1,367 @@
+{
+ "data": "series_data",
+ "path": "/api/v1/datapoints/query",
+ "query": {
+  "end_absolute": 1704067500000,
+  "metrics": [
+   {
+    "group_by": [
+     {
+      "name": "tag",
+      "tags": [
+       "host"
+      ]
+     },
+     {
+      "name": "value",
+      "range_size": 3
+     }
+    ],
+    "name": "golden.main",
+    "tags": {
+     "host": [
+      "a",
+      "b"
+     ]
+    }
+   }
+  ],
+  "start_absolute": 1704067200000
+ },
+ "response": {
+  "queries": [
+   {
+    "results": [
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 0
+        },
+        "name": "value",
+        "range_size": 3
+       },
+       {
+        "group": {
+         "host": "a"
+        },
+        "name": "tag",
+        "tags": [
+         "host"
+        ]
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.main",
+      "tags": {
+       "dc": [
+        "x"
+       ],
+       "host": [
+        "a"
+       ]
+      },
+      "values": [
+       [
+        1704067200000,
+        0
+       ],
+       [
+        1704067217000,
+        1
+       ],
+       [
+        1704067234000,
+        2
+       ],
+       [
+        1704067319000,
+        0
+       ],
+       [
+        1704067336000,
+        1
+       ],
+       [
+        1704067353000,
+        2
+       ],
+       [
+        1704067438000,
+        0
+       ],
+       [
+        1704067455000,
+        1
+       ],
+       [
+        1704067472000,
+        2
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 1
+        },
+        "name": "value",
+        "range_size": 3
+       },
+       {
+        "group": {
+         "host": "a"
+        },
+        "name": "tag",
+        "tags": [
+         "host"
+        ]
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.main",
+      "tags": {
+       "dc": [
+        "x"
+       ],
+       "host": [
+        "a"
+       ]
+      },
+      "values": [
+       [
+        1704067251000,
+        3
+       ],
+       [
+        1704067268000,
+        4
+       ],
+       [
+        1704067285000,
+        5
+       ],
+       [
+        1704067370000,
+        3
+       ],
+       [
+        1704067387000,
+        4
+       ],
+       [
+        1704067404000,
+        5
+       ],
+       [
+        1704067489000,
+        3
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 2
+        },
+        "name": "value",
+        "range_size": 3
+       },
+       {
+        "group": {
+         "host": "a"
+        },
+        "name": "tag",
+        "tags": [
+         "host"
+        ]
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.main",
+      "tags": {
+       "dc": [
+        "x"
+       ],
+       "host": [
+        "a"
+       ]
+      },
+      "values": [
+       [
+        1704067302000,
+        6
+       ],
+       [
+        1704067421000,
+        6
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": -6
+        },
+        "name": "value",
+        "range_size": 3
+       },
+       {
+        "group": {
+         "host": "b"
+        },
+        "name": "tag",
+        "tags": [
+         "host"
+        ]
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.main",
+      "tags": {
+       "dc": [
+        "x"
+       ],
+       "host": [
+        "b"
+       ]
+      },
+      "values": [
+       [
+        1704067200000,
+        -20
+       ],
+       [
+        1704067230000,
+        -19.25
+       ],
+       [
+        1704067260000,
+        -18.5
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": -5
+        },
+        "name": "value",
+        "range_size": 3
+       },
+       {
+        "group": {
+         "host": "b"
+        },
+        "name": "tag",
+        "tags": [
+         "host"
+        ]
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.main",
+      "tags": {
+       "dc": [
+        "x"
+       ],
+       "host": [
+        "b"
+       ]
+      },
+      "values": [
+       [
+        1704067290000,
+        -17.75
+       ],
+       [
+        1704067320000,
+        -17
+       ],
+       [
+        1704067350000,
+        -16.25
+       ],
+       [
+        1704067380000,
+        -15.5
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": -4
+        },
+        "name": "value",
+        "range_size": 3
+       },
+       {
+        "group": {
+         "host": "b"
+        },
+        "name": "tag",
+        "tags": [
+         "host"
+        ]
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.main",
+      "tags": {
+       "dc": [
+        "x"
+       ],
+       "host": [
+        "b"
+       ]
+      },
+      "values": [
+       [
+        1704067410000,
+        -14.75
+       ],
+       [
+        1704067440000,
+        -14
+       ],
+       [
+        1704067470000,
+        -13.25
+       ],
+       [
+        1704067500000,
+        -12.5
+       ]
+      ]
+     }
+    ],
+    "sample_size": 29
+   }
+  ]
+ },
+ "status": 200
+}

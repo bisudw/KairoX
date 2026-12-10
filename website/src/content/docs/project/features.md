@@ -21,10 +21,10 @@ description: Every planned KairoX feature with its phase and current status.
 | 15 aggregators | 1 | <span class="kx-ok">Done</span> |
 | Exact KairosDB bucketing, calendar units, `time_zone` | 1 | <span class="kx-ok">Done</span> |
 | Golden tests against KairosDB 1.3.0 (43 cases) | 0 | <span class="kx-ok">Done</span> |
-| Group by time, value, bin | 2 | <span class="kx-plan">Planned</span> |
-| Remaining 8 aggregators (all 23) | 2 | <span class="kx-plan">Planned</span> |
-| Rollups (API and UI) | 2 | <span class="kx-plan">Planned</span> |
-| Metadata, features and admin APIs | 2 | <span class="kx-plan">Planned</span> |
+| Group by time, value, bin | 2 | <span class="kx-ok">Done</span> |
+| `filter`, `gaps`, `save_as`, `score`, `sma`, `trim` (all 21 of KairosDB 1.3) | 2 | <span class="kx-ok">Done</span> |
+| Rollups (API and UI) | 2 | <span class="kx-ok">Done</span> |
+| Metadata and features APIs | 2 | <span class="kx-ok">Done</span> |
 | Query cache, kill query | 2 | <span class="kx-plan">Planned</span> |
 | Import from an existing KairosDB keyspace | 2 | <span class="kx-plan">Planned</span> |
 | Export to JSON lines (KairosDB export format), CSV or Parquet as a background job | 2 | <span class="kx-ok">Done</span> |
@@ -51,7 +51,7 @@ description: Every planned KairoX feature with its phase and current status.
 | Query explorer | 1 | <span class="kx-ok">Done</span> |
 | Setup, login, API key and password pages | 1 | <span class="kx-ok">Done</span> |
 | Jobs page: export, import, backup, progress, downloads | 2 | <span class="kx-ok">Done</span> |
-| Rollups pages | 2 | <span class="kx-plan">Planned</span> |
+| Rollups pages | 2 | <span class="kx-ok">Done</span> |
 | Settings and connectors pages | 2 | <span class="kx-plan">Planned</span> |
 | Cluster page (nodes, shards, buffers) | 3 | <span class="kx-plan">Planned</span> |
 
@@ -104,6 +104,7 @@ description: Every planned KairoX feature with its phase and current status.
 | Prometheus metrics endpoint (`GET /metrics`) | 1 | <span class="kx-ok">Done</span> |
 | Query slots so heavy queries never hold up writes; optional separate UI/admin port | 1 | <span class="kx-ok">Done</span> |
 | Encrypted configuration and security backup, with preview and restore | 2 | <span class="kx-ok">Done</span> |
-| Scheduled jobs, job files in S3, Azure or GCS | 2 | <span class="kx-plan">Planned</span> |
+| Scheduled exports and backups | 2 | <span class="kx-ok">Done</span> |
+| Job files in S3, Azure or GCS | 2 | <span class="kx-plan">Planned</span> |
 | Cassandra snapshot backup and restore from the UI | 3 | <span class="kx-plan">Planned</span> |
 | Helm chart | 3 | <span class="kx-plan">Planned</span> |

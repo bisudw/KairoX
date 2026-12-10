@@ -89,6 +89,8 @@ Background jobs: [export, import and backup](../../api/jobs/).
 | `max_concurrent` | `1` | Jobs running at once; the rest wait |
 | `points_per_sec` | `500000` | Points per second each job may read or write (0 = no limit) |
 | `retention_days` | `7` | Days finished jobs and their files are kept |
+| `run_schedules` | `true` | Start [scheduled jobs](../../api/jobs/#schedules) on this node. With several nodes, leave it on for one only. |
+| `run_rollups` | `true` | Run [roll-up tasks](../../api/rollups/) on this node. With several nodes, leave it on for one only. |
 
 ## `[security]`
 

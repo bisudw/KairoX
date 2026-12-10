@@ -25,9 +25,11 @@
 //! `GET /api/v1/openapi.json`.
 
 pub mod auth;
+pub mod features;
 pub mod jobs;
 pub mod metrics;
 pub mod openapi;
+pub mod rollups;
 pub mod tls;
 
 use axum::{
@@ -183,6 +185,15 @@ fn data_routes(api: Ctx) -> Router {
         .route("/api/v1/metricnames", get(metric_names))
         .route("/api/v1/tagnames", get(tag_names))
         .route("/api/v1/tagvalues", get(tag_values))
+        .route("/api/v1/metadata/{service}", get(meta_service_keys))
+        .route("/api/v1/metadata/{service}/{key}", get(meta_keys))
+        .route("/api/v1/metadata/{service}/{key}/{name}", get(meta_get).post(meta_put).delete(meta_delete))
+        .route("/api/v1/rollups", get(rollups::list).post(rollups::create))
+        .route("/api/v1/rollups/status/{id}", get(rollups::status))
+        .route("/api/v1/rollups/{id}", get(rollups::get_one).put(rollups::update).delete(rollups::remove))
+        .route("/api/v1/rollups/{id}/run", post(rollups::run_now))
+        .route("/api/v1/features", get(features::all))
+        .route("/api/v1/features/{name}", get(features::one))
         .route("/api/v1/version", get(version))
         .route("/api/v1/openapi.json", get(openapi_json))
         .route("/api/v1/health/check", get(health))
@@ -316,11 +327,16 @@ async fn run_query<T>(api: &Api, f: impl Future<Output = Result<T, QueryError>>)
     })
 }
 
-async fn query(State(api): State<Ctx>, body: Bytes) -> Response {
+async fn query(State(api): State<Ctx>, may_write: Option<axum::Extension<auth::MayWrite>>, body: Bytes) -> Response {
     let req = match parse_query(&body) {
         Ok(r) => r,
         Err(r) => return r,
     };
+    // save_as writes a new metric, so it needs write access. Without the
+    // auth layer (embedded use, tests) everything is allowed.
+    if req.writes() && matches!(may_write, Some(axum::Extension(auth::MayWrite(false)))) {
+        return errors(StatusCode::FORBIDDEN, vec!["save_as needs write access".into()]);
+    }
     match run_query(&api, kairox_query::execute(api.store.as_ref(), req, now_ms())).await {
         Ok(v) => Json(v).into_response(),
         Err(r) => r,
@@ -371,6 +387,52 @@ async fn metric_names(State(api): State<Ctx>, Query(q): Query<HashMap<String, St
         names
     });
     results(r)
+}
+
+// KairosDB metadata API: a small key-value store grouped by service and
+// service key. Values are plain text.
+
+/// Largest metadata value. GUESS: 1 MiB; KairosDB has no limit.
+const META_VALUE_LIMIT: usize = 1 << 20;
+
+async fn meta_service_keys(State(api): State<Ctx>, Path(service): Path<String>) -> Response {
+    results(api.store.meta_service_keys(&service).await)
+}
+
+async fn meta_keys(State(api): State<Ctx>, Path((service, key)): Path<(String, String)>) -> Response {
+    results(api.store.meta_keys(&service, &key).await)
+}
+
+async fn meta_get(State(api): State<Ctx>, Path((service, key, name)): Path<(String, String, String)>) -> Response {
+    match api.store.meta_get(&service, &key, &name).await {
+        Ok(Some(v)) => ([(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")], v).into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => storage_error(e),
+    }
+}
+
+async fn meta_put(
+    State(api): State<Ctx>,
+    Path((service, key, name)): Path<(String, String, String)>,
+    body: Bytes,
+) -> Response {
+    if body.len() > META_VALUE_LIMIT {
+        return errors(StatusCode::PAYLOAD_TOO_LARGE, vec![format!("a value may be at most {META_VALUE_LIMIT} bytes")]);
+    }
+    let Ok(value) = std::str::from_utf8(&body) else {
+        return errors(StatusCode::BAD_REQUEST, vec!["the value must be UTF-8 text".into()]);
+    };
+    match api.store.meta_put(&service, &key, &name, value).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => storage_error(e),
+    }
+}
+
+async fn meta_delete(State(api): State<Ctx>, Path((service, key, name)): Path<(String, String, String)>) -> Response {
+    match api.store.meta_delete(&service, &key, &name).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => storage_error(e),
+    }
 }
 
 async fn tag_names(State(api): State<Ctx>) -> Response {

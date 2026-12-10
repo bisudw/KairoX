@@ -19,6 +19,10 @@ and its files are deleted.
 | `POST /api/v1/jobs/{id}/cancel` | read | Stop a queued or running job |
 | `DELETE /api/v1/jobs/{id}` | read | Delete the job and its files |
 | `GET /api/v1/jobs/{id}/files/{name}` | read | Download a file |
+| `GET /api/v1/schedules` | admin | Repeating exports and backups |
+| `POST /api/v1/schedules` | admin | Create a schedule |
+| `DELETE /api/v1/schedules/{id}` | admin | Delete a schedule (the jobs it started stay) |
+| `POST /api/v1/schedules/{id}/run` | admin | Start its job now |
 | `POST /api/v1/config/restore` | admin | Preview or apply a configuration backup |
 
 A job belongs to whoever started it (the admin or an API key); others get
@@ -117,9 +121,38 @@ curl -u admin -X POST http://localhost:8080/api/v1/config/restore \
 The config file is returned in the preview for you to copy into place;
 KairoX does not overwrite it.
 
+## Schedules
+
+An admin can repeat a backup or an export every N hours, from the
+**Schedules** card on the Jobs page or over the API:
+
+```sh
+curl -u admin -X POST http://localhost:8080/api/v1/schedules \
+  -H 'Content-Type: application/json' -d '{
+  "name": "daily export",
+  "every_hours": 24,
+  "first_run": 1765411200000,
+  "job": {"type": "export", "metrics": ["boiler.*"], "lookback_hours": 24, "format": "parquet"}
+}'
+```
+
+| Field | | |
+|---|---|---|
+| `every_hours` | required | 1 to 8760 |
+| `first_run` | one interval from now | Milliseconds since the epoch |
+| `job` | required | `{"type": "export", ...}` with `lookback_hours` (each run exports the hours before it) instead of `start`/`end`, or `{"type": "config_backup", "passphrase": ...}` |
+
+Each run starts an ordinary job, owned by the admin, that shows up in the
+job list and expires like any other. A run missed while KairoX was stopped
+is skipped, not caught up. A backup schedule needs its passphrase at every
+run, so KairoX keeps it with the security records (next to the password
+hashes, never in the job table and never returned by the API); anyone who
+can read those records can read it. Deleting the schedule deletes the
+passphrase.
+
 ## Not yet
 
-Scheduled (repeating) jobs, files in S3, Azure or GCS, encrypted exports,
+Files in S3, Azure or GCS, encrypted exports,
 and Cassandra snapshot backups (phase 3) are planned. Today job files are
 kept on the node that ran the job; with several nodes serving the UI, put
 `[jobs] dir` on a shared volume.

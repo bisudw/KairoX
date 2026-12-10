@@ -1,6 +1,6 @@
 //! KairosDB query JSON: `POST /api/v1/datapoints/query`, `.../query/tags`
-//! and `.../delete`. Validation, tag filters, group by tag, the aggregator
-//! chain ([`agg`]), limit and order.
+//! and `.../delete`. Validation, tag filters, group by tag, time, value and
+//! bin ([`group`]), the aggregator chain ([`agg`]), limit and order.
 //!
 //! Data quality (KairoX extension): values with bad quality are left out
 //! before aggregators run, as OPC UA aggregates do; raw queries return every
@@ -8,10 +8,13 @@
 //! `[timestamp, value, quality]`.
 
 pub mod agg;
+pub mod group;
+pub mod rollup;
 pub mod time;
 
-use agg::{Aggregator, AggregatorSpec};
-use kairox_core::{Quality, RelTime, Value};
+use agg::{Aggregator, AggregatorSpec, is_gap};
+use group::Grouper;
+use kairox_core::{Point, Quality, RelTime, Tags, Value, WriteBatch};
 use kairox_storage::{Storage, TagFilter};
 use serde::Deserialize;
 use serde_json::{Map, Value as J, json};
@@ -74,13 +77,29 @@ pub struct GroupBy {
     pub name: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// `value`: a whole number; `time`: `{"value", "unit"}`.
+    pub range_size: Option<J>,
+    /// `time`.
+    pub group_count: Option<J>,
+    /// `bin`.
+    pub bins: Option<Vec<J>>,
 }
+
+impl QueryRequest {
+    /// The query writes data (`save_as`), so the caller needs write access.
+    pub fn writes(&self) -> bool {
+        self.metrics.iter().any(|m| m.aggregators.iter().any(|a| a.name == "save_as"))
+    }
+}
+
+/// Most null markers `gaps` may add to one answer.
+const MAX_GAP_MARKERS: i64 = 1_000_000;
 
 /// A validated query.
 struct Plan<'a> {
     start: i64,
     end: i64,
-    metrics: Vec<(&'a MetricQuery, TagFilter, Vec<Aggregator>)>,
+    metrics: Vec<(&'a MetricQuery, TagFilter, Vec<Aggregator>, Vec<Grouper>)>,
 }
 
 fn filter_of(m: &MetricQuery) -> TagFilter {
@@ -127,16 +146,29 @@ fn plan(req: &QueryRequest, now: i64, check_aggregators: bool) -> Result<Plan<'_
             errors.push(format!("query.metric[{i}].name may not be empty."));
         }
         let mut aggs = Vec::new();
+        let mut groupers = Vec::new();
         if check_aggregators {
             for (j, a) in m.aggregators.iter().enumerate() {
                 match Aggregator::parse(a, &tz) {
+                    Ok(a) if a.marker_estimate(start, end) > MAX_GAP_MARKERS => errors.push(format!(
+                        "query.metric[{i}].aggregators[{j}] gaps would add more than {MAX_GAP_MARKERS} null points; use a larger sampling"
+                    )),
+                    Ok(Aggregator::SaveAs(s))
+                        if !s.add_saved_from && s.tags.is_empty() && !m.group_by.iter().any(|g| g.name == "tag") =>
+                    {
+                        errors.push(format!(
+                            "query.metric[{i}].aggregators[{j}] save_as needs at least one tag: keep add_saved_from, set tags or group by tag"
+                        ))
+                    }
                     Ok(a) => aggs.push(a),
                     Err(e) => errors.push(format!("query.metric[{i}].aggregators[{j}] {e}")),
                 }
             }
             for (j, g) in m.group_by.iter().enumerate() {
-                if g.name != "tag" {
-                    errors.push(format!("query.metric[{i}].group_by[{j}] unsupported group_by '{}'", g.name));
+                match Grouper::parse(g, start) {
+                    Ok(Some(gr)) => groupers.push(gr),
+                    Ok(None) => {}
+                    Err(e) => errors.push(format!("query.metric[{i}].group_by[{j}].{e}")),
                 }
             }
             if m.include_quality && !m.aggregators.is_empty() {
@@ -148,7 +180,7 @@ fn plan(req: &QueryRequest, now: i64, check_aggregators: bool) -> Result<Plan<'_
                 errors.push(format!("query.metric[{i}].order must be 'asc' or 'desc', not '{o}'"));
             }
         }
-        metrics.push((m, filter_of(m), aggs));
+        metrics.push((m, filter_of(m), aggs, groupers));
     }
     if !errors.is_empty() {
         return Err(QueryError::Invalid(errors));
@@ -160,8 +192,8 @@ fn plan(req: &QueryRequest, now: i64, check_aggregators: bool) -> Result<Plan<'_
 pub async fn execute<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: i64) -> Result<J, QueryError> {
     let p = plan(&req, now, true)?;
     let mut queries = Vec::new();
-    for (m, filter, aggs) in &p.metrics {
-        queries.push(run_metric(store, m, filter, aggs, p.start, p.end).await?);
+    for (m, filter, aggs, groupers) in &p.metrics {
+        queries.push(run_metric(store, m, filter, aggs, groupers, p.start, p.end).await?);
     }
     Ok(json!({ "queries": queries }))
 }
@@ -171,7 +203,7 @@ pub async fn execute<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: i64
 pub async fn query_tags<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: i64) -> Result<J, QueryError> {
     let p = plan(&req, now, false)?;
     let mut queries = Vec::new();
-    for (m, filter, _) in &p.metrics {
+    for (m, filter, _, _) in &p.metrics {
         let mut tags: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for t in store.series(&m.name, filter, p.start, p.end).await? {
             for (k, v) in t {
@@ -188,7 +220,7 @@ pub async fn query_tags<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: 
 /// Aggregators, group_by and limit are ignored, as in KairosDB.
 pub async fn delete<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: i64) -> Result<(), QueryError> {
     let p = plan(&req, now, false)?;
-    for (m, filter, _) in &p.metrics {
+    for (m, filter, _, _) in &p.metrics {
         store.delete_range(&m.name, p.start, p.end, filter).await?;
     }
     Ok(())
@@ -208,10 +240,12 @@ async fn run_metric<S: Storage + ?Sized>(
     m: &MetricQuery,
     filter: &TagFilter,
     aggs: &[Aggregator],
+    groupers: &[Grouper],
     start: i64,
     end: i64,
 ) -> Result<J, QueryError> {
-    let group_tags: Vec<String> = m.group_by.iter().flat_map(|g| g.tags.iter().cloned()).collect();
+    let group_tags: Vec<String> =
+        m.group_by.iter().filter(|g| g.name == "tag").flat_map(|g| g.tags.iter().cloned()).collect();
 
     let mut groups: BTreeMap<Vec<Option<String>>, Group> = BTreeMap::new();
     let mut sample_size = 0usize;
@@ -242,9 +276,10 @@ async fn run_metric<S: Storage + ?Sized>(
             "values": [],
         }));
     }
+    let mut saves: Vec<WriteBatch> = Vec::new();
     for (_, mut g) in groups {
         g.points.sort_unstable_by_key(|p| (p.0, p.1));
-        let mut points = g.points;
+        let mut points = std::mem::take(&mut g.points);
         if let Some(limit) = m.limit {
             if desc {
                 let n = points.len();
@@ -255,39 +290,72 @@ async fn run_metric<S: Storage + ?Sized>(
         }
         // KairosDB counts the points read after the limit.
         sample_size += points.len();
-        let values: Vec<J> = if aggs.is_empty() {
-            let mut out: Vec<J> = points
-                .into_iter()
-                .map(|(t, _, v, q)| if m.include_quality { json!([t, v, q.as_str()]) } else { json!([t, v]) })
-                .collect();
-            if desc {
-                out.reverse();
+        // Time, value and bin groups split the tag group's points; they
+        // come in the order of their first point, as in KairosDB. Each
+        // keeps the tag group's tags.
+        let tags: Map<String, J> = g.tags.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+        for (sub_key, points) in group::split(groupers, points) {
+            let values = render(m, aggs, &g.key, points, start, end, desc, &mut saves);
+            let mut group_by: Vec<J> = groupers.iter().zip(&sub_key).map(|(gr, k)| gr.describe(*k)).collect();
+            if !group_tags.is_empty() {
+                group_by.push(json!({"name": "tag", "tags": group_tags, "group": g.key}));
             }
-            out
-        } else {
-            let mut values: Vec<(i64, Value)> =
-                points.into_iter().filter(|p| p.3 != Quality::Bad).map(|p| (p.0, p.2)).collect();
-            for a in aggs {
-                values = a.apply(&values, start);
-            }
-            if desc {
-                values.reverse();
-            }
-            values.into_iter().map(|(t, v)| json!([t, v])).collect()
-        };
-
-        let mut group_by = Vec::new();
-        if !group_tags.is_empty() {
-            group_by.push(json!({"name": "tag", "tags": group_tags, "group": g.key}));
+            group_by.push(json!({"name": "type", "type": "number"}));
+            results.push(json!({
+                "name": m.name,
+                "group_by": group_by,
+                "tags": tags,
+                "values": values,
+            }));
         }
-        group_by.push(json!({"name": "type", "type": "number"}));
-        let tags: Map<String, J> = g.tags.into_iter().map(|(k, v)| (k, json!(v))).collect();
-        results.push(json!({
-            "name": m.name,
-            "group_by": group_by,
-            "tags": tags,
-            "values": values,
-        }));
+    }
+    if !saves.is_empty() {
+        store.write(saves).await?;
     }
     Ok(json!({ "sample_size": sample_size, "results": results }))
+}
+
+/// Run the aggregator chain on one group's points (collecting `save_as`
+/// writes) and render the values.
+#[allow(clippy::too_many_arguments)]
+fn render(
+    m: &MetricQuery,
+    aggs: &[Aggregator],
+    group_key: &BTreeMap<String, String>,
+    points: Vec<(i64, usize, Value, Quality)>,
+    start: i64,
+    end: i64,
+    desc: bool,
+    saves: &mut Vec<WriteBatch>,
+) -> Vec<J> {
+    if aggs.is_empty() {
+        let mut out: Vec<J> = points
+            .into_iter()
+            .map(|(t, _, v, q)| if m.include_quality { json!([t, v, q.as_str()]) } else { json!([t, v]) })
+            .collect();
+        if desc {
+            out.reverse();
+        }
+        return out;
+    }
+    let mut values: Vec<(i64, Value)> =
+        points.into_iter().filter(|p| p.3 != Quality::Bad).map(|p| (p.0, p.2)).collect();
+    for a in aggs {
+        values = a.apply(&values, start, end);
+        if let Aggregator::SaveAs(s) = a {
+            let mut tags: Tags = group_key.clone();
+            tags.extend(s.tags.iter().map(|(k, v)| (k.clone(), v.clone())));
+            if s.add_saved_from {
+                tags.insert("saved_from".into(), m.name.clone());
+            }
+            let points: Vec<Point> = values.iter().filter(|p| !is_gap(&p.1)).map(|&(t, v)| Point::new(t, v)).collect();
+            if !points.is_empty() {
+                saves.push(WriteBatch { name: s.metric.clone(), tags, points });
+            }
+        }
+    }
+    if desc {
+        values.reverse();
+    }
+    values.into_iter().map(|(t, v)| json!([t, v])).collect()
 }

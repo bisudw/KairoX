@@ -333,6 +333,27 @@ impl<S: Storage + 'static> MetaStore for BufferedStore<S> {
         self.inner.health().await
     }
 
+    // Metadata is small and rarely written: straight to the backend.
+    async fn meta_service_keys(&self, service: &str) -> Result<Vec<String>> {
+        self.inner.meta_service_keys(service).await
+    }
+
+    async fn meta_keys(&self, service: &str, service_key: &str) -> Result<Vec<String>> {
+        self.inner.meta_keys(service, service_key).await
+    }
+
+    async fn meta_get(&self, service: &str, service_key: &str, key: &str) -> Result<Option<String>> {
+        self.inner.meta_get(service, service_key, key).await
+    }
+
+    async fn meta_put(&self, service: &str, service_key: &str, key: &str, value: &str) -> Result<()> {
+        self.inner.meta_put(service, service_key, key, value).await
+    }
+
+    async fn meta_delete(&self, service: &str, service_key: &str, key: &str) -> Result<()> {
+        self.inner.meta_delete(service, service_key, key).await
+    }
+
     async fn status(&self) -> Vec<String> {
         let mut v = self.inner.status().await;
         let s = self.stats();

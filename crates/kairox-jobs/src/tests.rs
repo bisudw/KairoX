@@ -338,3 +338,78 @@ async fn config_backup_and_restore() {
     now.sort();
     assert_eq!(now, vec![("admin".into(), "hash-1".into()), ("apikey/a".into(), "key-a".into())]);
 }
+
+#[tokio::test]
+async fn schedules() {
+    use crate::schedule::{NewSchedule, ScheduledJob};
+    let dir = tempfile::tempdir().unwrap();
+    let records: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
+    let open = || {
+        let (records, secrets, dir) = (records.clone(), secrets.clone(), dir.path().to_path_buf());
+        async move {
+            let mut cfg = JobsConfig::new(dir);
+            cfg.points_per_sec = 0;
+            Jobs::open(sample().await, records, secrets, None, cfg).await.unwrap()
+        }
+    };
+    let jobs = open().await;
+    let export = ScheduledJob::Export {
+        metrics: vec!["boiler.*".into()],
+        tags: Default::default(),
+        lookback_hours: 24,
+        format: Format::Csv,
+        compression: Compression::None,
+    };
+    let bad = NewSchedule { name: " ".into(), job: export.clone(), every_hours: 24, first_run: None };
+    assert!(jobs.create_schedule(bad, "admin").await.is_err());
+    let bad = NewSchedule { name: "x".into(), job: export.clone(), every_hours: 0, first_run: None };
+    assert!(jobs.create_schedule(bad, "admin").await.is_err());
+
+    let s = jobs
+        .create_schedule(
+            NewSchedule { name: "daily".into(), job: export, every_hours: 24, first_run: Some(0) },
+            "admin",
+        )
+        .await
+        .unwrap();
+    let pass = "nightly backup passphrase";
+    let b = jobs
+        .create_schedule(
+            NewSchedule {
+                name: "backup".into(),
+                job: ScheduledJob::ConfigBackup { passphrase: pass.into(), include_config: false },
+                every_hours: 24,
+                first_run: None,
+            },
+            "admin",
+        )
+        .await
+        .unwrap();
+    assert!(!serde_json::to_string(&b).unwrap().contains(pass));
+    assert!(records.list().await.unwrap().iter().all(|(_, v)| !v.contains(pass)), "passphrase not in job table");
+
+    // Due now: runs once and moves past now, skipping missed runs.
+    let now = now_ms();
+    jobs.run_due(now).await;
+    let after = jobs.schedule(&s.id).unwrap();
+    assert!(after.next_run > now && after.next_run <= now + 24 * 3600 * 1000);
+    let job = finish(&jobs, after.last_job.as_deref().unwrap()).await;
+    assert_eq!(job.status, Status::Succeeded, "{:?}", job.error);
+    assert_eq!(job.owner, "admin");
+    assert!(jobs.schedule(&b.id).unwrap().last_run.is_none(), "not due yet");
+
+    // Run now uses the stored passphrase; the file opens with it.
+    let j = jobs.run_schedule(&b.id).await.unwrap();
+    let j = finish(&jobs, &j.id).await;
+    assert_eq!(j.status, Status::Succeeded, "{:?}", j.error);
+    let file = std::fs::read(jobs.file(&j.id, &j.files[0].name).unwrap()).unwrap();
+    assert!(backup::restore(secrets.as_ref(), &file, pass, false).await.is_ok());
+
+    // Schedules survive a restart; deleting removes the stored passphrase.
+    let jobs = open().await;
+    assert_eq!(jobs.schedules().len(), 2);
+    assert!(jobs.delete_schedule(&b.id).await.unwrap());
+    assert!(secrets.list().await.unwrap().iter().all(|(k, _)| !k.starts_with("schedule-secret/")));
+    assert_eq!(open().await.schedules().len(), 1);
+}

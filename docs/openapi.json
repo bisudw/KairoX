@@ -530,6 +530,89 @@
         ]
       }
     },
+    "/api/v1/features": {
+      "get": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Supported aggregators and groupers with their parameters (KairosDB layout).",
+        "operationId": "features",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/features/{name}": {
+      "get": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "One feature's list: `aggregators` or `group_by`.",
+        "operationId": "feature",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
     "/api/v1/health/check": {
       "get": {
         "tags": [
@@ -945,6 +1028,263 @@
         ]
       }
     },
+    "/api/v1/metadata/{service}": {
+      "get": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Service keys of a metadata service, sorted.",
+        "operationId": "meta_service_keys",
+        "parameters": [
+          {
+            "name": "service",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Results"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/metadata/{service}/{serviceKey}": {
+      "get": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Keys under a service key, sorted.",
+        "operationId": "meta_keys",
+        "parameters": [
+          {
+            "name": "service",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "serviceKey",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Results"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/metadata/{service}/{serviceKey}/{key}": {
+      "get": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "A metadata value, as text.",
+        "operationId": "meta_get",
+        "parameters": [
+          {
+            "name": "service",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "serviceKey",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such key"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Set a metadata value (the body, as text; at most 1 MiB). Needs write\naccess; services starting with `_` need admin.",
+        "operationId": "meta_put",
+        "parameters": [
+          {
+            "name": "service",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "serviceKey",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Stored"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Delete a metadata value.",
+        "operationId": "meta_delete",
+        "parameters": [
+          {
+            "name": "service",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "serviceKey",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
     "/api/v1/metric/{name}": {
       "delete": {
         "tags": [
@@ -1013,6 +1353,475 @@
           {
             "bearer": []
           },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/rollups": {
+      "get": {
+        "tags": [
+          "rollups"
+        ],
+        "summary": "Every roll-up task.",
+        "operationId": "list_rollups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RollupTask"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "rollups"
+        ],
+        "summary": "Create a roll-up task (admin).",
+        "operationId": "create_rollup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RollupTask"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RollupCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/rollups/status/{id}": {
+      "get": {
+        "tags": [
+          "rollups"
+        ],
+        "summary": "What the last run of a task did.",
+        "operationId": "rollup_status",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RollupStatus"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/rollups/{id}": {
+      "get": {
+        "tags": [
+          "rollups"
+        ],
+        "summary": "One roll-up task.",
+        "operationId": "get_rollup",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RollupTask"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "rollups"
+        ],
+        "summary": "Replace a roll-up task; it keeps its id and starts again from its query's start (admin).",
+        "operationId": "update_rollup",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RollupTask"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RollupCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "rollups"
+        ],
+        "summary": "Delete a roll-up task; data it wrote stays (admin).",
+        "operationId": "delete_rollup",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/rollups/{id}/run": {
+      "post": {
+        "tags": [
+          "rollups"
+        ],
+        "summary": "Run a task now (admin, KairoX extension).",
+        "operationId": "run_rollup",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RollupStatus"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/schedules": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Repeating exports and backups (admin).",
+        "operationId": "list_schedules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleList"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Create a schedule (admin). Missed runs while the node is down are skipped.",
+        "operationId": "create_schedule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewSchedule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/schedules/{id}": {
+      "delete": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Delete a schedule; the jobs it started stay (admin).",
+        "operationId": "delete_schedule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/schedules/{id}/run": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Start a schedule's job now (admin).",
+        "operationId": "run_schedule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
           {
             "basic": []
           }
@@ -1215,6 +2024,89 @@
                 "type": "null"
               }
             ]
+          },
+          "filter_op": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`filter`: `lt`, `lte`, `gt`, `gte`, `equal` (default) or `ne`; points that match are dropped."
+          },
+          "threshold": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "`filter`."
+          },
+          "trim": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "`trim`: `first`, `last` or `both`. `gaps`: `true` drops empty buckets before and after the data."
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`sma`: window size in points.",
+            "minimum": 0
+          },
+          "thresholds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ScoreThreshold"
+            },
+            "description": "`score`: thresholds; a point scores how many it is above."
+          },
+          "order": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`score`: `ascending` (default) or `descending`."
+          },
+          "metric_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`save_as`: the metric to write the result to (needs write access)."
+          },
+          "tags": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "`save_as`: extra tags on the saved series.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "ttl": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`save_as`: accepted for KairosDB compatibility and ignored."
+          },
+          "add_saved_from": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`save_as`: add a `saved_from` tag naming the source metric (default true)."
           }
         }
       },
@@ -1327,18 +2219,46 @@
         "type": "object",
         "required": [
           "name",
-          "tags"
+          "range_size"
         ],
         "properties": {
           "name": {
             "type": "string",
-            "description": "`tag` (time, value and bin groupers come in phase 2)."
+            "description": "`tag`, `time`, `value` or `bin`."
           },
           "tags": {
-            "type": "array",
+            "type": [
+              "array",
+              "null"
+            ],
             "items": {
               "type": "string"
-            }
+            },
+            "description": "`tag`: the tag names to group by."
+          },
+          "range_size": {
+            "type": "object",
+            "description": "`value`: a whole number of at least 1; `time`: a relative time."
+          },
+          "group_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`time`: number of groups the ranges cycle through (24 hours a day).",
+            "minimum": 0
+          },
+          "bins": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "`bin`: bin boundaries; a point's bin is how many are at or below its value."
           }
         }
       },
@@ -1804,6 +2724,36 @@
           }
         }
       },
+      "NewSchedule": {
+        "type": "object",
+        "required": [
+          "name",
+          "every_hours",
+          "job"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "every_hours": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Hours between runs (1 to 8760).",
+            "minimum": 0
+          },
+          "first_run": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "First run, ms since the epoch; default one interval from now."
+          },
+          "job": {
+            "$ref": "#/components/schemas/ScheduledJob"
+          }
+        }
+      },
       "PasswordChange": {
         "type": "object",
         "required": [
@@ -2096,6 +3046,326 @@
           }
         }
       },
+      "Rollup": {
+        "type": "object",
+        "required": [
+          "save_as",
+          "query"
+        ],
+        "properties": {
+          "save_as": {
+            "type": "string",
+            "description": "Metric the result is written to."
+          },
+          "query": {
+            "$ref": "#/components/schemas/QueryRequest",
+            "description": "A query with at least one range aggregator per metric."
+          }
+        }
+      },
+      "RollupCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "attributes"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "attributes": {
+            "type": "object",
+            "description": "`{\"url\": \"/api/v1/rollups/{id}\"}`."
+          }
+        }
+      },
+      "RollupRunStatus": {
+        "type": "object",
+        "required": [
+          "metric_name",
+          "save_as",
+          "last_executed",
+          "last_execution_time",
+          "data_point_count",
+          "execution_length"
+        ],
+        "properties": {
+          "metric_name": {
+            "type": "string"
+          },
+          "save_as": {
+            "type": "string"
+          },
+          "last_executed": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "last_execution_time": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since the epoch."
+          },
+          "data_point_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "execution_length": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds."
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RollupStatus": {
+        "type": "object",
+        "required": [
+          "statuses"
+        ],
+        "properties": {
+          "statuses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RollupRunStatus"
+            }
+          },
+          "next_scheduled": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339; absent after a run started by hand."
+          }
+        }
+      },
+      "RollupTask": {
+        "type": "object",
+        "description": "A roll-up task, as in KairosDB 1.3.",
+        "required": [
+          "name",
+          "execution_interval",
+          "rollups"
+        ],
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set by the server; leave it out when creating."
+          },
+          "name": {
+            "type": "string"
+          },
+          "execution_interval": {
+            "$ref": "#/components/schemas/RelativeTime",
+            "description": "How often the task runs."
+          },
+          "rollups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Rollup"
+            }
+          }
+        }
+      },
+      "Schedule": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "every_hours",
+          "next_run",
+          "job",
+          "owner",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "every_hours": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "next_run": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "job": {
+            "$ref": "#/components/schemas/ScheduledJob"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "last_run": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "last_job": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The job the last run started."
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ScheduleList": {
+        "type": "object",
+        "required": [
+          "schedules"
+        ],
+        "properties": {
+          "schedules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Schedule"
+            }
+          }
+        }
+      },
+      "ScheduledJob": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "metrics",
+              "lookback_hours",
+              "type"
+            ],
+            "properties": {
+              "metrics": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "tags": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "lookback_hours": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Each run exports the hours before it (1 to 87600).",
+                "minimum": 0
+              },
+              "format": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ExportFormat"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "compression": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ExportCompression"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "export"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "passphrase": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "At least 12 characters. Stored with the security records for\nunattended runs; never returned."
+              },
+              "include_config": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "config_backup"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What a schedule starts each time."
+      },
+      "ScoreThreshold": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "number",
+            "format": "double"
+          },
+          "boundary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`superior` (default): counts when the value is above; `inferior`: at or above."
+          }
+        }
+      },
       "SeriesResult": {
         "type": "object",
         "required": [
@@ -2204,6 +3474,10 @@
     {
       "name": "jobs",
       "description": "Background export, import and configuration backup"
+    },
+    {
+      "name": "rollups",
+      "description": "Queries run on a timer that write their result to another metric"
     }
   ]
 }

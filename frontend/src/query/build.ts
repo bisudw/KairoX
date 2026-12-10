@@ -23,7 +23,9 @@ export const AGGREGATORS = {
   rate: 'unit',
   sampler: 'unit',
   scale: 'factor',
-} as const satisfies Record<string, 'range' | 'percentile' | 'divisor' | 'factor' | 'unit' | 'none'>
+  gaps: 'range',
+  sma: 'size',
+} as const satisfies Record<string, 'range' | 'percentile' | 'divisor' | 'factor' | 'unit' | 'size' | 'none'>
 
 export type AggName = keyof typeof AGGREGATORS
 export type Align = 'none' | 'sampling' | 'start' | 'end'
@@ -60,7 +62,7 @@ export const DEFAULT_STATE: ExplorerState = {
 }
 
 export function newAggregator(name: AggName = 'avg'): AggRow {
-  const param = name === 'percentile' ? 0.95 : name === 'div' ? 1 : name === 'scale' ? 1 : 0
+  const param = name === 'percentile' ? 0.95 : name === 'div' ? 1 : name === 'scale' ? 1 : name === 'sma' ? 5 : 0
   return { name, value: 1, unit: 'minutes', align: 'sampling', param }
 }
 
@@ -77,6 +79,7 @@ function aggregator(row: AggRow, timeZone: string): Aggregator {
   if (kind === 'percentile') a.percentile = row.param
   if (kind === 'divisor') a.divisor = row.param
   if (kind === 'factor') a.factor = row.param
+  if (kind === 'size') a.size = row.param
   if (kind === 'unit') a.unit = row.unit
   return a
 }

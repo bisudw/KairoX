@@ -23,7 +23,7 @@ fn aggregators(c: &mut Criterion) {
     ] {
         let s: AggregatorSpec = serde_json::from_value(spec).unwrap();
         let a = Aggregator::parse(&s, &kairox_query::time::Tz::utc()).unwrap();
-        g.bench_function(name, |b| b.iter(|| a.apply(black_box(&pts), 1_700_000_000_000)));
+        g.bench_function(name, |b| b.iter(|| a.apply(black_box(&pts), 1_700_000_000_000, 1_700_099_999_000)));
     }
     g.finish();
 }
