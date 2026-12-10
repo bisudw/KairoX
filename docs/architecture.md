@@ -1,0 +1,101 @@
+# KairoX architecture
+
+The full build plan lives in the project's plan document; this page is the
+code-level map. Decisions with trade-offs are recorded in [adr/](adr/).
+
+## One binary, four roles
+
+`kairox` runs as `ingest`, `query`, `coordinator` or `all` (small installs).
+
+```
+             load balancer (HTTP L7, telnet L4)
+                 |                      |
+        +--------+-------+     +--------+-------+
+        | ingest nodes   |     | query nodes    |---- UI, query API
+        | REST, telnet,  |     | plan, fan out, |
+        | connectors     |<----| aggregate      |  (unflushed tails)
+        | WAL + tails    |     +--------+-------+
+        +--------+-------+              |
+                 | LOCAL_QUORUM         | LOCAL_ONE / LOCAL_QUORUM
+        +--------v-------+     +--------v-------+
+        | Cassandra      |====>| Cassandra      |
+        | dc_write       | rep | dc_read        |
+        +----------------+     +----------------+
+```
+
+Coordinators (any 3 nodes) hold the shard map and schedule rollups; leader
+election uses a Cassandra lightweight-transaction lease.
+
+## Crate map
+
+```
+kairox-server ──> kairox-api ──> kairox-query ──> kairox-storage ──> kairox-wal
+      │               └────────> kairox-ingest        ▲    └──────> kairox-core
+      ├──> kairox-storage-cassandra ──────────────────┘
+      ├──> kairox-auth
+      └──> kairox-cluster
+kairox-connector-sdk ──> kairox-core   (used by connectors, outside this repo)
+```
+
+Rules:
+
+- `kairox-core` has no IO and minimal dependencies.
+- Only `kairox-storage-*` crates talk to a database. Everything else uses
+  the traits in `kairox-storage`.
+- Parsers (`kairox-ingest`) are pure functions so they can be fuzzed and
+  benchmarked.
+- Network listeners live in `kairox-api` (HTTP now; telnet and gRPC later).
+
+## Write path
+
+1. A client posts JSON (or a telnet line, or a connector batch).
+2. `kairox-ingest` parses it into `WriteBatch`es and validates it.
+3. ACL check per distinct metric (phase 2); a denied metric rejects the whole batch.
+4. The point is appended to the local WAL. The client gets 204 after the WAL
+   write (fsync with group commit in phase 1).
+5. Points join the series' in-memory tail. A block is flushed to Cassandra
+   every 2 minutes or 120 points.
+6. If Cassandra is down, a circuit breaker stops retries and the WAL keeps
+   filling up to a disk budget, then the node returns 503 (backpressure).
+   When Cassandra returns, the WAL is replayed oldest first at a capped rate.
+
+## Read path
+
+1. Query JSON is validated (`kairox-query`).
+2. The tag index resolves the series set (roaring bitmaps, phase 1).
+3. Blocks are read from `dc_read` and merged with unflushed tails from
+   ingest nodes, so data is visible within about a second.
+4. Group by, then the aggregator chain, then limit and order.
+
+## Storage layer
+
+Three traits in `kairox-storage`: `SeriesIndex`, `PointStore`, `MetaStore`.
+Every backend runs `kairox_storage::conformance::run_all` in its tests.
+See [ADR 0002](adr/0002-cassandra-first-storage-abstraction.md) and the schema
+in `crates/kairox-storage-cassandra/src/lib.rs`.
+
+## Security
+
+Access mode (passwordless, mixed, authenticated) plus a mandatory admin
+password. Credentials, API keys, ACL rules, sessions and the audit log live in
+the Cassandra keyspace `kairos_security`, cached on every node. See
+[ADR 0006](adr/0006-security-model.md).
+
+## Cluster
+
+Discovery by seed list, DNS, Kubernetes or mDNS, with a Cassandra registry
+table as fallback. Membership by gossip (`chitchat`). Series hash into 4,096
+virtual shards spread over ingest nodes. See [ADR 0007](adr/0007-gossip-wal-split-clusters.md).
+
+## Deployment (Linux-first)
+
+| Item | Location |
+|---|---|
+| Binary | `/usr/bin/kairox` |
+| Config | `/etc/kairox/kairox.toml` ([default](../deploy/config/kairox.toml)) |
+| Data (WAL, local state) | `/var/lib/kairox` |
+| UI static files | `/usr/share/kairox/ui` |
+| systemd unit | [deploy/systemd/kairox.service](../deploy/systemd/kairox.service) |
+| Container | [deploy/docker/Dockerfile](../deploy/docker/Dockerfile) |
+
+See [ADR 0008](adr/0008-linux-first.md).

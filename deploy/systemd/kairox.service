@@ -1,0 +1,43 @@
+[Unit]
+Description=KairoX time-series historian
+Documentation=https://github.com/bisudw/KairoX
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=kairox
+Group=kairox
+ExecStart=/usr/bin/kairox --config /etc/kairox/kairox.toml
+Restart=on-failure
+RestartSec=2s
+# Let the node flush its WAL on stop.
+TimeoutStopSec=60s
+KillSignal=SIGTERM
+LimitNOFILE=1048576
+Environment=RUST_LOG=info
+
+# Directories (created and owned by systemd)
+StateDirectory=kairox
+ConfigurationDirectory=kairox
+LogsDirectory=kairox
+
+# Hardening (IEC 62443 / NERC CIP: least privilege)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/kairox
+
+[Install]
+WantedBy=multi-user.target

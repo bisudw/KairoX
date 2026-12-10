@@ -1,0 +1,16 @@
+# Architecture decision records
+
+One file per decision, numbered, never rewritten once accepted (write a new
+ADR that supersedes it instead). Template: [0000-template.md](0000-template.md).
+
+| # | Decision | Status |
+|---|---|---|
+| [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
+| [0002](0002-cassandra-first-storage-abstraction.md) | Cassandra 5.0.7+ first, behind storage traits | Accepted |
+| [0003](0003-drop-graphite.md) | Drop Graphite ingest | Accepted |
+| [0004](0004-connectors-over-grpc.md) | Plant protocols as separate connectors over gRPC | Accepted |
+| [0005](0005-frontend-react-vite-tabler.md) | Web UI with npm, React, Vite and Tabler | Accepted |
+| [0006](0006-security-model.md) | Security model: access modes, accounts, API keys, ACL | Accepted |
+| [0007](0007-gossip-wal-split-clusters.md) | Gossip discovery, local WAL, split read/write clusters | Accepted |
+| [0008](0008-linux-first.md) | Linux-first | Accepted |
+| [0009](0009-cargo-workspace-layout.md) | Cargo workspace layout | Accepted |

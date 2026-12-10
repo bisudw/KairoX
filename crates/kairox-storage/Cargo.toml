@@ -1,0 +1,21 @@
+[package]
+name = "kairox-storage"
+description = "Storage translation layer: the traits every backend implements, plus the in-memory backend."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+kairox-core.workspace = true
+kairox-wal.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "kairox-wal"
+description = "Write-ahead log that buffers points on local disk, e.g. while Cassandra is down."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

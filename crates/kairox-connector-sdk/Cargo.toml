@@ -1,0 +1,15 @@
+[package]
+name = "kairox-connector-sdk"
+description = "SDK for out-of-process connectors (OPC UA, MQTT, ...) speaking the KairoX gRPC plugin API."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+kairox-core.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true
