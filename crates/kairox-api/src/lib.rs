@@ -25,6 +25,7 @@
 //! `GET /api/v1/openapi.json`.
 
 pub mod auth;
+pub mod features;
 pub mod jobs;
 pub mod metrics;
 pub mod openapi;
@@ -183,6 +184,11 @@ fn data_routes(api: Ctx) -> Router {
         .route("/api/v1/metricnames", get(metric_names))
         .route("/api/v1/tagnames", get(tag_names))
         .route("/api/v1/tagvalues", get(tag_values))
+        .route("/api/v1/metadata/{service}", get(meta_service_keys))
+        .route("/api/v1/metadata/{service}/{key}", get(meta_keys))
+        .route("/api/v1/metadata/{service}/{key}/{name}", get(meta_get).post(meta_put).delete(meta_delete))
+        .route("/api/v1/features", get(features::all))
+        .route("/api/v1/features/{name}", get(features::one))
         .route("/api/v1/version", get(version))
         .route("/api/v1/openapi.json", get(openapi_json))
         .route("/api/v1/health/check", get(health))
@@ -376,6 +382,52 @@ async fn metric_names(State(api): State<Ctx>, Query(q): Query<HashMap<String, St
         names
     });
     results(r)
+}
+
+// KairosDB metadata API: a small key-value store grouped by service and
+// service key. Values are plain text.
+
+/// Largest metadata value. GUESS: 1 MiB; KairosDB has no limit.
+const META_VALUE_LIMIT: usize = 1 << 20;
+
+async fn meta_service_keys(State(api): State<Ctx>, Path(service): Path<String>) -> Response {
+    results(api.store.meta_service_keys(&service).await)
+}
+
+async fn meta_keys(State(api): State<Ctx>, Path((service, key)): Path<(String, String)>) -> Response {
+    results(api.store.meta_keys(&service, &key).await)
+}
+
+async fn meta_get(State(api): State<Ctx>, Path((service, key, name)): Path<(String, String, String)>) -> Response {
+    match api.store.meta_get(&service, &key, &name).await {
+        Ok(Some(v)) => ([(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")], v).into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => storage_error(e),
+    }
+}
+
+async fn meta_put(
+    State(api): State<Ctx>,
+    Path((service, key, name)): Path<(String, String, String)>,
+    body: Bytes,
+) -> Response {
+    if body.len() > META_VALUE_LIMIT {
+        return errors(StatusCode::PAYLOAD_TOO_LARGE, vec![format!("a value may be at most {META_VALUE_LIMIT} bytes")]);
+    }
+    let Ok(value) = std::str::from_utf8(&body) else {
+        return errors(StatusCode::BAD_REQUEST, vec!["the value must be UTF-8 text".into()]);
+    };
+    match api.store.meta_put(&service, &key, &name, value).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => storage_error(e),
+    }
+}
+
+async fn meta_delete(State(api): State<Ctx>, Path((service, key, name)): Path<(String, String, String)>) -> Response {
+    match api.store.meta_delete(&service, &key, &name).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => storage_error(e),
+    }
 }
 
 async fn tag_names(State(api): State<Ctx>) -> Response {

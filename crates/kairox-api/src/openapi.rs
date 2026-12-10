@@ -22,6 +22,7 @@ use utoipa::{OpenApi, ToSchema};
     ),
     paths(
         write, query, query_tags, delete_points, delete_metric, metric_names, tag_names, tag_values, version,
+        meta_service_keys, meta_keys, meta_get, meta_put, meta_delete, features, feature,
         health_check, health_status, metrics, auth_status, auth_setup, auth_login, auth_logout, auth_password,
         list_keys, create_key, revoke_key, list_jobs, submit_job, import_job, get_job, cancel_job, delete_job,
         job_file, list_schedules, create_schedule, delete_schedule, run_schedule, config_restore
@@ -571,6 +572,50 @@ fn tag_names() {}
 #[utoipa::path(get, path = "/api/v1/tagvalues", tag = "metadata", responses((status = 200, body = Results)),
     security((), ("bearer" = []), ("basic" = [])))]
 fn tag_values() {}
+
+/// Service keys of a metadata service, sorted.
+#[utoipa::path(get, path = "/api/v1/metadata/{service}", tag = "metadata", params(("service" = String, Path)),
+    responses((status = 200, body = Results)), security((), ("bearer" = []), ("basic" = [])))]
+fn meta_service_keys() {}
+
+/// Keys under a service key, sorted.
+#[utoipa::path(get, path = "/api/v1/metadata/{service}/{serviceKey}", tag = "metadata",
+    params(("service" = String, Path), ("serviceKey" = String, Path)),
+    responses((status = 200, body = Results)), security((), ("bearer" = []), ("basic" = [])))]
+fn meta_keys() {}
+
+/// A metadata value, as text.
+#[utoipa::path(get, path = "/api/v1/metadata/{service}/{serviceKey}/{key}", tag = "metadata",
+    params(("service" = String, Path), ("serviceKey" = String, Path), ("key" = String, Path)),
+    responses((status = 200, content_type = "text/plain", body = String), (status = 404, description = "No such key")),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn meta_get() {}
+
+/// Set a metadata value (the body, as text; at most 1 MiB). Needs write
+/// access; services starting with `_` need admin.
+#[utoipa::path(post, path = "/api/v1/metadata/{service}/{serviceKey}/{key}", tag = "metadata",
+    params(("service" = String, Path), ("serviceKey" = String, Path), ("key" = String, Path)),
+    request_body(content = String, content_type = "text/plain"),
+    responses((status = 204, description = "Stored"), (status = 400, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn meta_put() {}
+
+/// Delete a metadata value.
+#[utoipa::path(delete, path = "/api/v1/metadata/{service}/{serviceKey}/{key}", tag = "metadata",
+    params(("service" = String, Path), ("serviceKey" = String, Path), ("key" = String, Path)),
+    responses((status = 204, description = "Deleted")), security((), ("bearer" = []), ("basic" = [])))]
+fn meta_delete() {}
+
+/// Supported aggregators and groupers with their parameters (KairosDB layout).
+#[utoipa::path(get, path = "/api/v1/features", tag = "metadata",
+    responses((status = 200, body = Vec<Object>)), security((), ("bearer" = []), ("basic" = [])))]
+fn features() {}
+
+/// One feature's list: `aggregators` or `group_by`.
+#[utoipa::path(get, path = "/api/v1/features/{name}", tag = "metadata", params(("name" = String, Path)),
+    responses((status = 200, body = Vec<Object>), (status = 404, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn feature() {}
 
 /// Server version. No credentials needed.
 #[utoipa::path(get, path = "/api/v1/version", tag = "metadata", responses((status = 200, body = Version)))]

@@ -42,7 +42,7 @@ from KairosDB 1.3.0 and replayed on every test run.
 
 These KairosDB features are planned for [phase 2](../../project/roadmap/):
 
-- Rollups, metadata API, features API and admin APIs
+- Rollups
 - Query cache and kill query
 
 ## What is dropped

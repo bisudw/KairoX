@@ -24,7 +24,7 @@ description: Every planned KairoX feature with its phase and current status.
 | Group by time, value, bin | 2 | <span class="kx-ok">Done</span> |
 | `filter`, `gaps`, `save_as`, `score`, `sma`, `trim` (all 21 of KairosDB 1.3) | 2 | <span class="kx-ok">Done</span> |
 | Rollups (API and UI) | 2 | <span class="kx-plan">Planned</span> |
-| Metadata, features and admin APIs | 2 | <span class="kx-plan">Planned</span> |
+| Metadata and features APIs | 2 | <span class="kx-ok">Done</span> |
 | Query cache, kill query | 2 | <span class="kx-plan">Planned</span> |
 | Import from an existing KairosDB keyspace | 2 | <span class="kx-plan">Planned</span> |
 | Export to JSON lines (KairosDB export format), CSV or Parquet as a background job | 2 | <span class="kx-ok">Done</span> |

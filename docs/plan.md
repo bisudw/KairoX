@@ -81,7 +81,7 @@ All 21 aggregators, all groupers, rollups, metadata/admin APIs, import, users/gr
 - [x] Remaining 6 aggregators (all 21 that KairosDB 1.3 has; the plan's "23" was a miscount)
 - [x] Group by time, value and bin
 - [ ] Rollups: API, scheduler and UI pages
-- [ ] Metadata, features and admin APIs
+- [x] Metadata and features APIs (KairosDB 1.3 has no other admin API; KairoX's own admin APIs are keys, jobs, schedules and restore)
 - [ ] Query cache and kill query
 - [ ] Import from an existing KairosDB keyspace
 - [x] Background jobs: export (JSON lines, CSV, Parquet), import with dry run, encrypted configuration backup and restore, Jobs page (ADR 0011)

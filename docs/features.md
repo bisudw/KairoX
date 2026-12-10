@@ -20,7 +20,7 @@ level), 🚧 in progress, ⏳ planned.
 | Remaining 6 aggregators `filter gaps save_as score sma trim` (all 21 of KairosDB 1.3) | 2 | ✅ |
 | Exact KairosDB bucketing rules, calendar months and years, `time_zone` | 1 | 🚧 (calendar units and `time_zone` done; golden verification pending) |
 | Rollups (API and UI) | 2 | ⏳ |
-| Metadata, features and admin APIs | 2 | ⏳ |
+| Metadata and features APIs | 2 | ✅ |
 | Query cache, kill query | 2 | ⏳ |
 | Golden tests against a real KairosDB 1.3 | 0 | ⏳ |
 | Import from an existing KairosDB keyspace | 2 | ⏳ |

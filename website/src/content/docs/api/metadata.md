@@ -50,6 +50,37 @@ curl -X DELETE localhost:8080/api/v1/metric/boiler.temp
 
 Removes the metric, all its series and points. Answers `204`.
 
+## Metadata store
+
+A small key-value store with KairosDB's metadata API, for notes that
+belong with the data: a metric's description, a dashboard's settings. Keys
+are grouped by a service and a service key. Values are plain text, up to 1 MiB.
+
+| Endpoint | Needs | Answer |
+|---|---|---|
+| `GET /api/v1/metadata/{service}` | read | `{"results": [service keys]}`, sorted |
+| `GET /api/v1/metadata/{service}/{serviceKey}` | read | `{"results": [keys]}`, sorted |
+| `GET /api/v1/metadata/{service}/{serviceKey}/{key}` | read | The value as text, or `404` |
+| `POST /api/v1/metadata/{service}/{serviceKey}/{key}` | write | Body: the value. `204` |
+| `DELETE /api/v1/metadata/{service}/{serviceKey}/{key}` | write | `204` |
+
+```sh
+curl -X POST --data 'Boiler 1 outlet temperature, °C' \
+  http://localhost:8080/api/v1/metadata/docs/boiler.temp/description
+curl http://localhost:8080/api/v1/metadata/docs/boiler.temp/description
+```
+
+Services whose name starts with `_` hold KairoX's own records (rollups use
+`_rollups`); changing them needs the admin. KairosDB lists a service key
+once per key under it; KairoX lists each service key once.
+
+## Features
+
+`GET /api/v1/features` lists the aggregators and groupers with their
+parameters, in KairosDB's layout, so query builders written for KairosDB
+can draw their forms. `GET /api/v1/features/aggregators` and
+`GET /api/v1/features/group_by` return one list.
+
 ## Version
 
 ```sh

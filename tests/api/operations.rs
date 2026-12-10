@@ -134,3 +134,34 @@ async fn data_listener_without_admin_endpoints() {
     assert_eq!(post_json(&app, "/api/v1/datapoints", body).await.0, 204);
     assert_eq!(get(&app, "/api/v1/version").await.0, 200);
 }
+
+async fn send_text(app: &Router, method: &str, path: &str, body: &str) -> (u16, String) {
+    let req = Request::builder().method(method).uri(path).body(Body::from(body.to_string())).unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status().as_u16();
+    (status, String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn metadata_and_features() {
+    let app = app_with(Arc::new(MemoryStore::new()), Limits::default(), false);
+    assert_eq!(send_text(&app, "POST", "/api/v1/metadata/svc/k1/b", "world").await.0, 204);
+    assert_eq!(send_text(&app, "POST", "/api/v1/metadata/svc/k1/a", "hello").await.0, 204);
+    assert_eq!(send_text(&app, "POST", "/api/v1/metadata/svc/k2/a", "x").await.0, 204);
+    assert_eq!(get(&app, "/api/v1/metadata/svc").await.1, json!({"results": ["k1", "k2"]}));
+    assert_eq!(get(&app, "/api/v1/metadata/svc/k1").await.1, json!({"results": ["a", "b"]}));
+    assert_eq!(send_text(&app, "GET", "/api/v1/metadata/svc/k1/a", "").await, (200, "hello".into()));
+    assert_eq!(send_text(&app, "GET", "/api/v1/metadata/svc/k1/zz", "").await.0, 404);
+    assert_eq!(send_text(&app, "DELETE", "/api/v1/metadata/svc/k1/b", "").await.0, 204);
+    assert_eq!(get(&app, "/api/v1/metadata/svc/k1").await.1, json!({"results": ["a"]}));
+    assert_eq!(get(&app, "/api/v1/metadata/none").await.1, json!({"results": []}));
+
+    let (s, f) = get(&app, "/api/v1/features").await;
+    assert_eq!(s, 200);
+    assert_eq!(f[0]["name"], "group_by");
+    assert_eq!(f[1]["properties"].as_array().unwrap().len(), 21);
+    let (s, a) = get(&app, "/api/v1/features/aggregators").await;
+    assert_eq!(s, 200);
+    assert!(a.as_array().unwrap().iter().any(|x| x["name"] == "save_as"));
+    assert_eq!(get(&app, "/api/v1/features/nope").await.0, 404);
+}
