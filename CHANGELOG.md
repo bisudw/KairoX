@@ -8,6 +8,8 @@ All notable changes to KairoX are recorded here. The format follows
 
 ### Added
 
+- Query replies are built without copying every value array twice (the same
+  bytes as before, measured on 17 queries); less CPU and memory on big replies.
 - Queries read the metrics of one query, and the 3-week rows of one series,
   side by side, with 20,000-row pages. A month of 5 metrics went from about
   1.6 s to 0.23 s on the test server. `tests/bench/compare_kairosdb.py` times

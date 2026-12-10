@@ -198,7 +198,7 @@ pub async fn execute<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: i64
             .map(|(m, filter, aggs, groupers)| run_metric(store, m, filter, aggs, groupers, p.start, p.end)),
     )
     .await?;
-    Ok(json!({ "queries": queries }))
+    Ok(object([("queries", J::Array(queries))]))
 }
 
 /// `POST /api/v1/datapoints/query/tags`: the tags of matching series, one
@@ -304,18 +304,24 @@ async fn run_metric<S: Storage + ?Sized>(
                 group_by.push(json!({"name": "tag", "tags": group_tags, "group": g.key}));
             }
             group_by.push(json!({"name": "type", "type": "number"}));
-            results.push(json!({
-                "name": m.name,
-                "group_by": group_by,
-                "tags": tags,
-                "values": values,
-            }));
+            // Built by moving, not with json!: json! copies every value array it is given.
+            results.push(object([
+                ("name", J::String(m.name.clone())),
+                ("group_by", J::Array(group_by)),
+                ("tags", J::Object(tags.clone())),
+                ("values", J::Array(values)),
+            ]));
         }
     }
     if !saves.is_empty() {
         store.write(saves).await?;
     }
-    Ok(json!({ "sample_size": sample_size, "results": results }))
+    Ok(object([("sample_size", J::from(sample_size)), ("results", J::Array(results))]))
+}
+
+/// A JSON object from owned values (no copies, unlike `json!`).
+fn object<const N: usize>(fields: [(&str, J); N]) -> J {
+    J::Object(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
 /// Run the aggregator chain on one group's points (collecting `save_as`

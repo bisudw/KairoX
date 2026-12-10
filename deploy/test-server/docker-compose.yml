@@ -32,7 +32,8 @@ services:
       MAX_HEAP_SIZE: 2G
       HEAP_NEWSIZE: 400M
     volumes:
-      - cassandra-data:/var/lib/cassandra
+      # CASSANDRA_DATA in .env puts the data on a host folder (an SSD, say).
+      - ${CASSANDRA_DATA:-cassandra-data}:/var/lib/cassandra
     healthcheck:
       test: ["CMD-SHELL", "cqlsh $$CASSANDRA_LISTEN_ADDRESS -e 'describe keyspaces' || exit 1"]
       interval: 15s
