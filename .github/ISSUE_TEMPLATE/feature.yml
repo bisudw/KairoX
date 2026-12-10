@@ -1,0 +1,26 @@
+name: Feature
+description: A new capability or improvement
+labels: ["type:feature"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What
+      description: What should KairoX do?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: Who needs it and what problem does it solve?
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [storage, ingest, query, ui, security, cluster, historian, connectors, ops, compat]
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: How we know it works (tests, golden cases, benchmarks).

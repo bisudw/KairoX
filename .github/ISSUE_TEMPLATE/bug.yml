@@ -1,0 +1,26 @@
+name: Bug
+description: Something does not work as expected
+labels: ["type:bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: For compatibility bugs, include what KairosDB 1.3 returns.
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: Requests (curl or JSON), config, data.
+      render: shell
+  - type: input
+    id: version
+    attributes:
+      label: KairoX version and platform
+      placeholder: "0.1.0, Ubuntu 24.04, Docker"

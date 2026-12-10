@@ -58,16 +58,19 @@ frontend/                   web UI (npm, React, Vite, Tabler)
 tests/                      API integration tests, KairosDB golden tests
 benches/                    ingest and query benchmarks (criterion)
 deploy/                     Docker, docker-compose, systemd, default config
-docs/                       features, architecture, roadmap, ADRs
-.github/workflows/          CI on Ubuntu
+docs/                       plan, features, architecture, roadmap, releasing, ADRs
+scripts/github/             creates milestones, labels, issues, Projects board
+.github/                    CI and release workflows, issue templates, backlog.json
 ```
 
 ## Documentation
 
+- [Development plan](docs/plan.md)
 - [Feature list](docs/features.md)
 - [Architecture](docs/architecture.md)
 - [Roadmap](docs/roadmap.md)
 - [Development setup](docs/development.md)
+- [Releasing](docs/releasing.md) and [CHANGELOG](CHANGELOG.md)
 - [Architecture decision records](docs/adr/)
 
 ## License
