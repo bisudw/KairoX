@@ -1,0 +1,76 @@
+/* KairoX docs theme: cool slate surfaces with a signal-amber accent. */
+
+:root {
+  --sl-font: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --sl-font-mono: 'JetBrains Mono Variable', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --kx-teal: #2dd4bf;
+  --kx-amber: #f5a524;
+}
+
+/* Dark (default) */
+:root,
+::backdrop {
+  --sl-color-accent-low: #3a2a07;
+  --sl-color-accent: #f5a524;
+  --sl-color-accent-high: #fde3a7;
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #e6ebf2;
+  --sl-color-gray-2: #c3ccd9;
+  --sl-color-gray-3: #8b98ab;
+  --sl-color-gray-4: #566377;
+  --sl-color-gray-5: #344054;
+  --sl-color-gray-6: #1a2434;
+  --sl-color-black: #0b121e;
+}
+
+/* Light */
+:root[data-theme='light'],
+[data-theme='light'] ::backdrop {
+  --sl-color-accent-low: #fdecc8;
+  --sl-color-accent: #a35f00;
+  --sl-color-accent-high: #5c3500;
+  --sl-color-white: #0b121e;
+  --sl-color-gray-1: #1a2434;
+  --sl-color-gray-2: #344054;
+  --sl-color-gray-3: #566377;
+  --sl-color-gray-4: #8b98ab;
+  --sl-color-gray-5: #c3ccd9;
+  --sl-color-gray-6: #eef1f6;
+  --sl-color-gray-7: #f7f9fc;
+  --sl-color-black: #ffffff;
+}
+
+.sl-markdown-content table {
+  font-size: var(--sl-text-sm);
+}
+
+.sl-markdown-content code:not(pre code) {
+  font-size: 0.875em;
+}
+
+/* Status pills used in tables */
+.kx-ok,
+.kx-wip,
+.kx-plan {
+  display: inline-block;
+  padding: 0.05rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.kx-ok {
+  background: color-mix(in srgb, var(--kx-teal) 18%, transparent);
+  color: var(--kx-teal);
+}
+:root[data-theme='light'] .kx-ok {
+  color: #0f766e;
+}
+.kx-wip {
+  background: color-mix(in srgb, var(--kx-amber) 20%, transparent);
+  color: var(--sl-color-accent-high);
+}
+.kx-plan {
+  background: var(--sl-color-gray-6);
+  color: var(--sl-color-gray-3);
+}

@@ -1,0 +1,101 @@
+// @ts-check
+import { defineConfig } from 'astro/config';
+import starlight from '@astrojs/starlight';
+
+// Served from GitHub Pages as a project site: https://bisudw.github.io/KairoX/
+// Override with SITE_URL / BASE_PATH for a custom domain.
+const site = process.env.SITE_URL ?? 'https://bisudw.github.io';
+const base = process.env.BASE_PATH ?? '/KairoX';
+
+export default defineConfig({
+  site,
+  base,
+  trailingSlash: 'ignore',
+  integrations: [
+    starlight({
+      title: 'KairoX',
+      description:
+        'KairoX is an industrial-grade time-series historian written in Rust, compatible with the KairosDB 1.3 APIs.',
+      logo: { src: './src/assets/logo.svg', replacesTitle: false },
+      favicon: '/favicon.svg',
+      social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/bisudw/KairoX' }],
+      editLink: { baseUrl: 'https://github.com/bisudw/KairoX/edit/main/website/' },
+      lastUpdated: false,
+      customCss: [
+        '@fontsource-variable/inter',
+        '@fontsource-variable/jetbrains-mono',
+        './src/styles/theme.css',
+      ],
+      expressiveCode: { themes: ['github-dark-default', 'github-light-default'] },
+      sidebar: [
+        {
+          label: 'Start here',
+          items: [
+            { label: 'Introduction', slug: 'docs/introduction' },
+            { label: 'Quick start', slug: 'docs/quick-start' },
+            { label: 'Coming from KairosDB', slug: 'docs/kairosdb-compatibility' },
+          ],
+        },
+        {
+          label: 'Installation',
+          items: [
+            { label: 'Overview', slug: 'install' },
+            { label: 'Linux packages', slug: 'install/linux' },
+            { label: 'Docker', slug: 'install/docker' },
+            { label: 'systemd service', slug: 'install/systemd' },
+            { label: 'Cassandra setup', slug: 'install/cassandra' },
+            { label: 'Build from source', slug: 'install/from-source' },
+          ],
+        },
+        {
+          label: 'API',
+          items: [
+            { label: 'REST overview', slug: 'api/overview' },
+            { label: 'Writing data', slug: 'api/write' },
+            { label: 'Querying data', slug: 'api/query' },
+            { label: 'Metadata and deletes', slug: 'api/metadata' },
+            { label: 'Telnet protocol', slug: 'api/telnet' },
+            { label: 'Auth and API key endpoints', slug: 'api/auth' },
+          ],
+        },
+        {
+          label: 'Reference',
+          items: [
+            { label: 'Aggregators', slug: 'reference/aggregators' },
+            { label: 'Configuration', slug: 'reference/configuration' },
+            { label: 'Environment variables', slug: 'reference/environment' },
+          ],
+        },
+        {
+          label: 'Security',
+          items: [
+            { label: 'Security model', slug: 'security/overview' },
+            { label: 'API keys', slug: 'security/api-keys' },
+            { label: 'Access control (ACL)', slug: 'security/acl' },
+            { label: 'TLS', slug: 'security/tls' },
+          ],
+        },
+        {
+          label: 'Architecture and scaling',
+          items: [
+            { label: 'Architecture', slug: 'architecture/overview' },
+            { label: 'Write-ahead log', slug: 'architecture/wal' },
+            { label: 'Storage', slug: 'architecture/storage' },
+            { label: 'Scaling and clusters', slug: 'architecture/scaling' },
+            { label: 'Design decisions', slug: 'architecture/decisions' },
+          ],
+        },
+        {
+          label: 'Project',
+          items: [
+            { label: 'Roadmap', slug: 'project/roadmap' },
+            { label: 'Feature status', slug: 'project/features' },
+            { label: 'Downloads', slug: 'project/downloads' },
+            { label: 'Releases and versioning', slug: 'project/releases' },
+            { label: 'Contributing', slug: 'project/contributing' },
+          ],
+        },
+      ],
+    }),
+  ],
+});

@@ -59,11 +59,15 @@ tests/                      API integration tests, KairosDB golden tests
 benches/                    ingest and query benchmarks (criterion)
 deploy/                     Docker, docker-compose, systemd, default config
 docs/                       plan, features, architecture, roadmap, releasing, ADRs
+website/                    project website and docs (Astro Starlight, GitHub Pages)
 scripts/github/             creates milestones, labels, issues, Projects board
 .github/                    CI and release workflows, issue templates, backlog.json
 ```
 
 ## Documentation
+
+The project website with user documentation, installation guides and the
+roadmap is at **https://bisudw.github.io/KairoX/** (source in [website/](website/)).
 
 - [Development plan](docs/plan.md)
 - [Feature list](docs/features.md)

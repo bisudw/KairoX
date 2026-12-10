@@ -1,0 +1,77 @@
+---
+title: Architecture
+description: How a KairoX node is built, and how data flows on writes and queries.
+---
+
+## One binary, four roles
+
+The `kairox` binary runs as `ingest`, `query`, `coordinator` or `all`. Small
+installs run one or a few `all` nodes; large installs split the roles so
+ingest and dashboards scale independently (phase 3).
+
+```
+             load balancer (HTTP L7, telnet L4)
+                 |                      |
+        +--------+-------+     +--------+-------+
+        | ingest nodes   |     | query nodes    |---- UI, query API
+        | REST, telnet,  |     | plan, fan out, |
+        | connectors     |<----| aggregate      |  (unflushed tails)
+        | WAL + tails    |     +--------+-------+
+        +--------+-------+              |
+                 | LOCAL_QUORUM         | LOCAL_ONE / LOCAL_QUORUM
+        +--------v-------+     +--------v-------+
+        | Cassandra      |====>| Cassandra      |
+        | dc_write       | rep | dc_read        |
+        +----------------+     +----------------+
+```
+
+Coordinators (any three nodes) hold the shard map and schedule rollups;
+leader election uses a Cassandra lightweight-transaction lease.
+
+## Write path
+
+1. A client posts JSON, sends a telnet line, or a connector sends a batch.
+2. The ingest parser turns it into write batches and validates them.
+3. ACL check per distinct metric (phase 2). A denied metric rejects the
+   whole batch.
+4. The batch is appended to the local [write-ahead log](../../architecture/wal/).
+   The client gets `204` after the group commit's fsync.
+5. A flusher tails the WAL and writes to Cassandra in batches of up to
+   20,000 points, then checkpoints and deletes finished segments.
+6. If Cassandra is down, a circuit breaker backs off and the WAL keeps
+   filling up to its disk budget; after that the node answers `503`. When
+   Cassandra returns, the WAL is replayed oldest first.
+
+## Read path
+
+1. The query JSON is validated.
+2. The tag index resolves the set of series (roaring bitmaps).
+3. Points are read from the read datacenter.
+4. Group by, then the aggregator chain, then `limit` and `order`.
+
+Points still in a WAL are not visible yet: normally for milliseconds, longer
+while Cassandra is down. Merging unflushed tails from ingest nodes comes with
+the compressed block format.
+
+## Crates
+
+```
+kairox-server ──> kairox-api ──> kairox-query ──> kairox-storage ──> kairox-wal
+      │               └────────> kairox-ingest        ▲    └──────> kairox-core
+      ├──> kairox-storage-cassandra ──────────────────┘
+      ├──> kairox-auth
+      └──> kairox-cluster
+kairox-connector-sdk ──> kairox-core   (used by connectors, outside this repo)
+```
+
+- `kairox-core` has no IO and minimal dependencies.
+- Only `kairox-storage-*` crates talk to a database; everything else uses
+  the storage traits.
+- Parsers are pure functions, so they can be fuzzed and benchmarked.
+- Network listeners live in `kairox-api`.
+
+## Web UI
+
+A single-page app (React, TypeScript, Vite, Tabler) served as static files by
+the server. It uses only the public REST API, so anything the UI does can be
+scripted.

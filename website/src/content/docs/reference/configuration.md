@@ -1,0 +1,136 @@
+---
+title: Configuration
+description: Every section of kairox.toml, with defaults.
+---
+
+KairoX reads a TOML file, by default `/etc/kairox/kairox.toml`. Settings are
+applied in this order, later ones winning: built-in defaults, the file, then
+[environment variables](../../reference/environment/). Unknown keys are an
+error, so typos are caught at start.
+
+In phase 2 every setting will also be editable in the web UI.
+
+## `[node]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `role` | `"all"` | `ingest`, `query`, `coordinator` or `all`. Roles take effect with clustering in phase 3. |
+| `data_dir` | `"/var/lib/kairox"` | WAL and local state. Must be a local disk, not NFS. |
+
+## `[http]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `listen` | `"0.0.0.0:8080"` | Address for the REST API and UI |
+| `ui_dir` | `/usr/share/kairox/ui` if present | Built web UI files |
+
+### `[http.tls]`
+
+| Key | Meaning |
+|---|---|
+| `cert_file` | PEM certificate chain |
+| `key_file` | PEM private key |
+
+When set, the port serves HTTPS only. Send `SIGHUP` (`systemctl reload
+kairox`) after renewing the files. See [TLS](../../security/tls/).
+
+## `[telnet]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Run the telnet listener |
+| `listen` | `"0.0.0.0:4242"` | Address |
+
+`[telnet.tls]` takes `cert_file` and `key_file`. When set, plain-text clients
+can no longer connect.
+
+## `[storage]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `backend` | `"memory"` | `memory` (development and demos) or `cassandra` |
+
+### `[storage.cassandra]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `contact_points` | | List of `host:port` |
+| `keyspace` | `"kairox"` | Data keyspace |
+| `write_datacenter` | `"dc_write"` | Datacenter for writes (LOCAL_QUORUM) |
+| `read_datacenter` | same as write | Datacenter for queries |
+| `replication` | `{ <write dc> = 1 }` | Used when KairoX creates the keyspace, e.g. `{ dc_write = 3, dc_read = 3 }` |
+| `create_schema` | `true` | Create keyspaces and tables at start |
+| `username`, `password` | | Cassandra credentials |
+| `concurrency` | `256` | Concurrent requests per node |
+| `request_timeout_ms` | `12000` | Per-request timeout |
+| `security_keyspace` | `"kairos_security"` | Admin password hash and API key records |
+
+### `[storage.cassandra.tls]`
+
+| Key | Meaning |
+|---|---|
+| `ca_file` | CA that signed the Cassandra node certificates |
+| `cert_file`, `key_file` | Client certificate for mutual TLS (optional) |
+| `verify_hostname` | Default `true`. Set `false` only if node certificates lack IP SANs. |
+
+## `[wal]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `dir` | `<data_dir>/wal` | Log directory; must be a local disk |
+| `max_bytes` | `10737418240` (10 GiB) | Disk budget. When full, writes get `503`. |
+| `segment_bytes` | `67108864` (64 MiB) | Segment file size |
+| `sync` | `"fsync"` | `fsync`: acknowledge after fsync. `os`: acknowledge after the OS write (faster, may lose the last moments on power loss). |
+| `replay_points_per_sec` | `0` | Cap on catch-up rate into Cassandra after an outage (0 = no cap) |
+
+See [Write-ahead log](../../architecture/wal/).
+
+## `[security]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `access_mode` | `"passwordless"` | `passwordless`, `mixed` or `authenticated`. See [Security model](../../security/overview/). |
+
+## Production example
+
+```toml
+[node]
+role = "all"
+data_dir = "/var/lib/kairox"
+
+[http]
+listen = "0.0.0.0:8443"
+
+[http.tls]
+cert_file = "/etc/kairox/tls/server.pem"
+key_file = "/etc/kairox/tls/server.key"
+
+[telnet]
+listen = "0.0.0.0:4242"
+
+[telnet.tls]
+cert_file = "/etc/kairox/tls/server.pem"
+key_file = "/etc/kairox/tls/server.key"
+
+[storage]
+backend = "cassandra"
+
+[storage.cassandra]
+contact_points = ["cass-1:9042", "cass-2:9042", "cass-3:9042"]
+keyspace = "kairox"
+write_datacenter = "dc_write"
+read_datacenter = "dc_read"
+replication = { dc_write = 3, dc_read = 3 }
+username = "kairox"
+password = "change-me"
+
+[storage.cassandra.tls]
+ca_file = "/etc/kairox/tls/cassandra-ca.pem"
+
+[wal]
+max_bytes = 53687091200   # 50 GiB
+sync = "fsync"
+
+[security]
+access_mode = "authenticated"
+```

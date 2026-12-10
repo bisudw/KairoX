@@ -1,0 +1,79 @@
+---
+title: Quick start
+description: Run KairoX locally, write a data point and query it back.
+---
+
+import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
+
+This guide runs a single KairoX node with the in-memory store, which keeps
+data in a local write-ahead log. It is meant for trying KairoX out; production
+installs use [Cassandra](../../install/cassandra/).
+
+<Steps>
+
+1. **Start the server.**
+
+   <Tabs syncKey="qs">
+   <TabItem label="Docker Compose">
+   ```sh
+   git clone https://github.com/bisudw/KairoX.git && cd KairoX
+   docker compose -f deploy/docker-compose.yml up --build
+   ```
+   This starts KairoX and a Cassandra 5.0.7 node.
+   </TabItem>
+   <TabItem label="Cargo">
+   ```sh
+   git clone https://github.com/bisudw/KairoX.git && cd KairoX
+   KAIROX_DATA_DIR=./data cargo run --release
+   ```
+   On Windows PowerShell: `$env:KAIROX_DATA_DIR="./data"; cargo run --release`.
+   </TabItem>
+   </Tabs>
+
+   The REST API and web UI listen on port **8080**, the telnet listener on
+   port **4242**.
+
+2. **Set the admin password.** On first start KairoX writes a one-time
+   setup token to its log. Open `http://localhost:8080`, paste the token and
+   choose an admin password. The admin password is always required for admin
+   pages, even in passwordless mode.
+
+3. **Write a data point.**
+
+   ```sh
+   curl -X POST localhost:8080/api/v1/datapoints -d '[
+     {"name": "boiler.temp", "tags": {"site": "north", "unit": "b1"},
+      "datapoints": [[1700000000000, 482.6], [1700000060000, 483.1]]}
+   ]'
+   ```
+
+   A `204 No Content` reply means the points are safely in the write-ahead log.
+
+4. **Query it back.**
+
+   ```sh
+   curl -X POST localhost:8080/api/v1/datapoints/query -d '{
+     "start_absolute": 1699999000000,
+     "metrics": [{
+       "name": "boiler.temp",
+       "tags": {"site": ["north"]},
+       "aggregators": [{"name": "avg", "sampling": {"value": 5, "unit": "minutes"}}]
+     }]
+   }'
+   ```
+
+5. **Explore in the UI.** Open the query explorer at
+   `http://localhost:8080`, pick `boiler.temp`, add filters and aggregators,
+   and share the URL with a colleague.
+
+</Steps>
+
+<Aside type="tip">
+You can also write over telnet: `echo "put boiler.temp 1700000120 484.0 site=north unit=b1" | nc localhost 4242`.
+</Aside>
+
+## Next steps
+
+- [Install KairoX on a Linux server](../../install/)
+- [Learn the query JSON](../../api/query/)
+- [Turn on authentication and TLS](../../security/overview/)
