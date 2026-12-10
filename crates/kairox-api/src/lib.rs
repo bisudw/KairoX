@@ -75,13 +75,26 @@ pub fn router(store: AppState) -> Router {
 pub fn router_with(store: AppState, opts: ApiOptions) -> Router {
     let auth_state = auth::AuthState { security: opts.security.clone(), secure_cookie: opts.secure_cookie };
     let mut app = data_routes(store).merge(auth::routes(auth_state.clone()));
+    // Unknown API paths answer 404 JSON, never the UI's index.html.
+    app = app.route("/api/{*rest}", axum::routing::any(api_not_found));
     if let Some(dir) = opts.ui_dir {
         let index = dir.join("index.html");
         // Client-side routes (`/explorer`, ...) fall back to index.html.
         let ui = tower_http::services::ServeDir::new(dir).fallback(tower_http::services::ServeFile::new(index));
         app = app.fallback_service(ui);
     }
-    app.layer(axum::middleware::from_fn_with_state(auth_state, auth::middleware))
+    use axum::http::{HeaderName, HeaderValue, header};
+    use tower_http::set_header::SetResponseHeaderLayer;
+    let hdr = |name: HeaderName, value: &'static str| {
+        SetResponseHeaderLayer::if_not_present(name, HeaderValue::from_static(value))
+    };
+    if opts.secure_cookie {
+        app = app.layer(hdr(header::STRICT_TRANSPORT_SECURITY, "max-age=31536000"));
+    }
+    app.layer(hdr(header::X_FRAME_OPTIONS, "DENY"))
+        .layer(hdr(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
+        .layer(hdr(header::REFERRER_POLICY, "no-referrer"))
+        .layer(axum::middleware::from_fn_with_state(auth_state, auth::middleware))
         .layer(RequestDecompressionLayer::new())
         .layer(axum::extract::DefaultBodyLimit::max(BODY_LIMIT))
 }
@@ -100,6 +113,10 @@ fn data_routes(store: AppState) -> Router {
         .route("/api/v1/health/check", get(health))
         .route("/api/v1/health/status", get(status))
         .with_state(store)
+}
+
+async fn api_not_found(uri: axum::http::Uri) -> Response {
+    errors(StatusCode::NOT_FOUND, vec![format!("no such endpoint: {}", uri.path())])
 }
 
 fn errors(code: StatusCode, errs: Vec<String>) -> Response {

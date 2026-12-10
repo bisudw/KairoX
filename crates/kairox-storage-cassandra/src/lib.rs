@@ -230,9 +230,12 @@ struct Stmts {
     del_series_shard: PreparedStatement,
     del_string: PreparedStatement,
     release_version: PreparedStatement,
-    kv_all: PreparedStatement,
-    kv_put: PreparedStatement,
-    kv_del: PreparedStatement,
+}
+
+struct KvStmts {
+    all: PreparedStatement,
+    put: PreparedStatement,
+    del: PreparedStatement,
 }
 
 #[derive(Default)]
@@ -255,18 +258,22 @@ impl Caches {
 struct Connected {
     session: Session,
     st: Stmts,
+    write: ExecutionProfileHandle,
 }
 
 pub struct CassandraStore {
     cfg: CassandraConfig,
     conn: OnceCell<Connected>,
+    /// Security statements, prepared on first use (and retried after a
+    /// failure) so a missing security table never blocks data access.
+    kv: OnceCell<KvStmts>,
     caches: Mutex<Caches>,
 }
 
 impl CassandraStore {
     /// Create the store; connects on first use.
     pub fn new(cfg: CassandraConfig) -> Self {
-        CassandraStore { cfg, conn: OnceCell::new(), caches: Mutex::new(Caches::default()) }
+        CassandraStore { cfg, conn: OnceCell::new(), kv: OnceCell::new(), caches: Mutex::new(Caches::default()) }
     }
 
     /// Create the store and connect now (fails if Cassandra is unreachable).
@@ -280,12 +287,33 @@ impl CassandraStore {
         &self.cfg
     }
 
+    async fn kv(&self, c: &Connected) -> Result<&KvStmts> {
+        self.kv
+            .get_or_try_init(|| async {
+                let sks = &self.cfg.security_keyspace;
+                let prep = |q: String| async {
+                    let mut p = c.session.prepare(q).await.map_err(|e| {
+                        Error::Storage(format!("security table {sks}.kv: {e} (create it or set create_schema = true)"))
+                    })?;
+                    p.set_execution_profile_handle(Some(c.write.clone()));
+                    Ok::<_, Error>(p)
+                };
+                Ok(KvStmts {
+                    all: prep(format!("SELECT k, v FROM {sks}.kv")).await?,
+                    put: prep(format!("INSERT INTO {sks}.kv (k, v) VALUES (?, ?)")).await?,
+                    del: prep(format!("DELETE FROM {sks}.kv WHERE k = ?")).await?,
+                })
+            })
+            .await
+    }
+
     /// Every security record (`kairos_security.kv`).
     pub async fn kv_list(&self) -> Result<Vec<(String, String)>> {
         let c = self.conn().await?;
+        let kv = self.kv(c).await?;
         let mut rows = c
             .session
-            .execute_iter(c.st.kv_all.clone(), ())
+            .execute_iter(kv.all.clone(), ())
             .await
             .map_err(unavailable)?
             .rows_stream::<(String, String)>()
@@ -299,13 +327,13 @@ impl CassandraStore {
 
     pub async fn kv_put(&self, key: &str, value: &str) -> Result<()> {
         let c = self.conn().await?;
-        c.session.execute_unpaged(&c.st.kv_put, (key, value)).await.map_err(unavailable)?;
+        c.session.execute_unpaged(&self.kv(c).await?.put, (key, value)).await.map_err(unavailable)?;
         Ok(())
     }
 
     pub async fn kv_delete(&self, key: &str) -> Result<()> {
         let c = self.conn().await?;
-        c.session.execute_unpaged(&c.st.kv_del, (key,)).await.map_err(unavailable)?;
+        c.session.execute_unpaged(&self.kv(c).await?.del, (key,)).await.map_err(unavailable)?;
         Ok(())
     }
 
@@ -563,13 +591,9 @@ async fn connect(cfg: &CassandraConfig) -> Result<Connected> {
         del_series_shard: prep(format!("DELETE FROM {ks}.series WHERE metric = ? AND shard = ?"), w).await?,
         del_string: prep(format!("DELETE FROM {ks}.string_index WHERE kind = ? AND value = ?"), w).await?,
         release_version: prep("SELECT release_version FROM system.local".into(), r).await?,
-        // Security records: always LOCAL_QUORUM in the write datacenter.
-        kv_all: prep(format!("SELECT k, v FROM {sks}.kv"), w).await?,
-        kv_put: prep(format!("INSERT INTO {sks}.kv (k, v) VALUES (?, ?)"), w).await?,
-        kv_del: prep(format!("DELETE FROM {sks}.kv WHERE k = ?"), w).await?,
     };
     tracing::info!(contact_points = ?cfg.contact_points, keyspace = %ks, "connected to cassandra");
-    Ok(Connected { session, st })
+    Ok(Connected { session, st, write })
 }
 
 async fn create_schema(session: &Session, cfg: &CassandraConfig) -> Result<()> {

@@ -27,6 +27,10 @@ pub fn parse(body: &J) -> Result<Vec<WriteBatch>, Vec<String>> {
             errors.push(format!("{ctx}.name may not be empty."));
             continue;
         }
+        if let Err(e) = crate::check_len("name", name) {
+            errors.push(format!("{ctx}.{e}"));
+            continue;
+        }
         let ctx = format!("{ctx}(name={name})");
 
         let mut tags = Tags::new();
@@ -47,6 +51,8 @@ pub fn parse(body: &J) -> Result<Vec<WriteBatch>, Vec<String>> {
                             errors.push(format!("{ctx}.tag[{k}].name may not be empty."));
                         } else if v.is_empty() {
                             errors.push(format!("{ctx}.tag[{k}].value may not be empty."));
+                        } else if let Err(e) = crate::check_len("name", k).and_then(|_| crate::check_len("value", &v)) {
+                            errors.push(format!("{ctx}.tag.{e}"));
                         } else {
                             tags.insert(k.clone(), v);
                         }
@@ -58,6 +64,10 @@ pub fn parse(body: &J) -> Result<Vec<WriteBatch>, Vec<String>> {
         // KairosDB 1.x rejects metrics without any tag.
         if tags.is_empty() {
             errors.push(format!("{ctx}.tags count must be greater than or equal to 1."));
+            continue;
+        }
+        if tags.len() > crate::MAX_TAGS {
+            errors.push(format!("{ctx}.tags count must be at most {}.", crate::MAX_TAGS));
             continue;
         }
 
@@ -99,7 +109,21 @@ pub(crate) fn num(v: &J) -> Option<Value> {
     match v {
         J::Number(n) => n.as_i64().map(Value::Long).or_else(|| n.as_f64().map(Value::Double)),
         // KairosDB clients sometimes send numbers as strings.
-        J::String(s) => s.parse::<i64>().map(Value::Long).ok().or_else(|| s.parse::<f64>().ok().map(Value::Double)),
+        J::String(s) => crate::parse_number(s),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use serde_json::json;
+
+    #[test]
+    fn rejects_nan_strings_and_oversized_names() {
+        assert!(super::parse(&json!({"name": "m", "tags": {"h": "a"}, "datapoints": [[1, "NaN"]]})).is_err());
+        let long = "x".repeat(crate::MAX_NAME_BYTES + 1);
+        assert!(super::parse(&json!({"name": long, "tags": {"h": "a"}, "datapoints": [[1, 1]]})).is_err());
+        assert!(super::parse(&json!({"name": "m", "tags": {"h": long}, "datapoints": [[1, 1]]})).is_err());
+        assert!(super::parse(&json!({"name": "m", "tags": {"h": "a"}, "datapoints": [[1, "2.5"]]})).is_ok());
     }
 }

@@ -127,7 +127,8 @@ async fn authenticated_mode() {
     assert_eq!(send_full(&app, req("GET", "/api/v1/metricnames", Some(basic), None, None)).await.0, 200);
 
     // Revoke, password change, logout.
-    let id = list["keys"][1]["id"].as_str().unwrap().to_string();
+    let keys = list["keys"].as_array().unwrap();
+    let id = keys.iter().find(|k| k["name"] == "dash").unwrap()["id"].as_str().unwrap().to_string();
     assert_eq!(
         send_full(&app, req("DELETE", &format!("/api/v1/apikeys/{id}"), None, Some(&cookie), None)).await.0,
         204
@@ -154,4 +155,22 @@ async fn passwordless_mode_keeps_data_open_but_admin_closed() {
     assert_eq!(send_full(&app, req("GET", "/api/v1/metricnames", Some("Bearer kx_bad"), None, None)).await.0, 401);
     let cookie = set_up(&app, &security).await;
     assert_eq!(send_full(&app, req("GET", "/api/v1/apikeys", None, Some(&cookie), None)).await.0, 200);
+}
+
+#[tokio::test]
+async fn ui_is_served_but_unknown_api_paths_are_404() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.html"), "<html>ui</html>").unwrap();
+    let security = Arc::new(Security::in_memory(AccessMode::Passwordless));
+    let opts = ApiOptions { security, secure_cookie: false, ui_dir: Some(dir.path().to_path_buf()) };
+    let app = router_with(Arc::new(MemoryStore::new()), opts);
+    let res =
+        tower::ServiceExt::oneshot(app.clone(), req("GET", "/explorer/deep/link", None, None, None)).await.unwrap();
+    assert_eq!(res.status(), 200, "client-side routes fall back to index.html");
+    assert_eq!(res.headers()["x-frame-options"], "DENY");
+    assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+    let (s, _, body) = send_full(&app, req("GET", "/api/v1/nope", None, None, None)).await;
+    assert_eq!(s, 404);
+    assert!(body["errors"][0].as_str().unwrap().contains("/api/v1/nope"));
+    assert_eq!(send_full(&app, req("GET", "/api/v1/version", None, None, None)).await.0, 200);
 }

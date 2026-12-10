@@ -104,7 +104,11 @@ pub struct Security {
     sessions: Mutex<HashMap<[u8; 32], Instant>>,
     basic_ok: Mutex<HashMap<[u8; 32], Instant>>,
     argon: Argon2<'static>,
+    argon_slots: tokio::sync::Semaphore,
 }
+
+/// Concurrent Argon2 computations (19 MiB each).
+const ARGON_PARALLEL: usize = 4;
 
 fn random_token(bytes: usize) -> String {
     let mut b = vec![0u8; bytes];
@@ -149,6 +153,7 @@ impl Security {
             sessions: Mutex::new(HashMap::new()),
             basic_ok: Mutex::new(HashMap::new()),
             argon: Argon2::new(Algorithm::Argon2id, Version::V0x13, params),
+            argon_slots: tokio::sync::Semaphore::new(ARGON_PARALLEL),
         }
     }
 
@@ -249,22 +254,38 @@ impl Security {
         }
     }
 
-    fn hash_password(&self, password: &str) -> Result<String> {
-        let salt = SaltString::generate(&mut OsRng);
-        self.argon
-            .hash_password(password.as_bytes(), &salt)
-            .map(|h| h.to_string())
-            .map_err(|e| Error::Storage(format!("argon2: {e}")))
+    /// Argon2 needs 19 MiB and tens of milliseconds per call: run it on the
+    /// blocking pool, at most [`ARGON_PARALLEL`] at a time, so a flood of
+    /// login attempts cannot exhaust memory or stall the async workers.
+    async fn argon<T: Send + 'static>(&self, f: impl FnOnce(&Argon2<'static>) -> T + Send + 'static) -> T {
+        let _permit = self.argon_slots.acquire().await;
+        let argon = self.argon.clone();
+        match tokio::task::spawn_blocking(move || f(&argon)).await {
+            Ok(v) => v,
+            Err(e) => std::panic::resume_unwind(e.into_panic()),
+        }
     }
 
-    fn verify_admin(&self, password: &str) -> bool {
+    async fn hash_password(&self, password: &str) -> Result<String> {
+        let password = password.to_string();
+        self.argon(move |a| {
+            let salt = SaltString::generate(&mut OsRng);
+            a.hash_password(password.as_bytes(), &salt).map(|h| h.to_string())
+        })
+        .await
+        .map_err(|e| Error::Storage(format!("argon2: {e}")))
+    }
+
+    async fn verify_admin(&self, password: &str) -> bool {
         let Some(hash) = self.cache.read().unwrap_or_else(|e| e.into_inner()).admin_hash.clone() else {
             return false;
         };
-        match PasswordHash::new(&hash) {
-            Ok(h) => self.argon.verify_password(password.as_bytes(), &h).is_ok(),
+        let password = password.to_string();
+        self.argon(move |a| match PasswordHash::new(&hash) {
+            Ok(h) => a.verify_password(password.as_bytes(), &h).is_ok(),
             Err(_) => false,
-        }
+        })
+        .await
     }
 
     fn check_new_password(password: &str) -> std::result::Result<(), String> {
@@ -275,7 +296,7 @@ impl Security {
     }
 
     async fn save_admin(&self, password: &str) -> Result<()> {
-        let rec = AdminRecord { hash: self.hash_password(password)? };
+        let rec = AdminRecord { hash: self.hash_password(password).await? };
         self.store.put(KEY_ADMIN, &serde_json::to_string(&rec).map_err(|e| Error::Storage(e.to_string()))?).await?;
         self.cache.write().unwrap_or_else(|e| e.into_inner()).admin_hash = Some(rec.hash);
         self.basic_ok.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -303,7 +324,7 @@ impl Security {
 
     /// Change the admin password (needs the current one).
     pub async fn change_password(&self, current: &str, new: &str) -> std::result::Result<(), AuthError> {
-        if !self.verify_admin(current) {
+        if !self.verify_admin(current).await {
             tokio::time::sleep(Duration::from_millis(500)).await;
             return Err(AuthError::Unauthenticated("current password is wrong".into()));
         }
@@ -317,7 +338,7 @@ impl Security {
     /// Log in as admin; returns a session token for the cookie.
     pub async fn login(&self, user: &str, password: &str) -> std::result::Result<String, AuthError> {
         self.reload_if_stale().await;
-        if user != ADMIN_USER || !self.verify_admin(password) {
+        if user != ADMIN_USER || !self.verify_admin(password).await {
             tokio::time::sleep(Duration::from_millis(500)).await;
             return Err(AuthError::Unauthenticated("invalid user name or password".into()));
         }
@@ -352,7 +373,7 @@ impl Security {
             .values()
             .map(|k| ApiKey { sha256: String::new(), ..k.clone() })
             .collect();
-        v.sort_by_key(|k| k.created);
+        v.sort_by(|a, b| (a.created, &a.name, &a.id).cmp(&(b.created, &b.name, &b.id)));
         v
     }
 
@@ -411,7 +432,7 @@ impl Security {
                 if cached {
                     return Ok(Principal::Admin);
                 }
-                if user == ADMIN_USER && self.verify_admin(pass) {
+                if user == ADMIN_USER && self.verify_admin(pass).await {
                     self.basic_ok.lock().unwrap_or_else(|e| e.into_inner()).insert(fp, Instant::now());
                     return Ok(Principal::Admin);
                 }

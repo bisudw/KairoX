@@ -9,6 +9,12 @@
 //! backend returns, the backlog is replayed oldest first, optionally capped
 //! to `replay_points_per_sec`.
 //!
+//! A batch the backend keeps rejecting while its health check passes (bad
+//! data, not an outage) is moved to `<wal dir>/dead-letter/` after
+//! [`POISON_ATTEMPTS`] tries, so one bad record cannot stall ingestion.
+//! Each file holds the raw log records (`u32` length + payload, the WAL
+//! codec), for inspection or replay.
+//!
 //! Reads go straight to the backend, so points still in the log are not
 //! visible yet (normally a few milliseconds; longer while the backend is
 //! down). Deletes first wait until the log is flushed so a buffered write
@@ -23,6 +29,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+
+/// Failed writes, with the backend otherwise healthy, before a batch is
+/// moved to the dead-letter directory.
+pub const POISON_ATTEMPTS: u32 = 5;
 
 #[derive(Debug, Clone)]
 pub struct BufferConfig {
@@ -45,6 +55,7 @@ struct State {
     backend_ok: AtomicBool,
     last_error: Mutex<Option<String>>,
     flushed_points: AtomicU64,
+    dead_letter_records: AtomicU64,
     /// LSN written to the backend; mirrors `Wal::acked`, published for waiters.
     flushed: watch::Sender<u64>,
 }
@@ -57,6 +68,8 @@ pub struct BufferStats {
     pub wal_bytes: u64,
     pub backend_ok: bool,
     pub flushed_points: u64,
+    /// Records moved to the dead-letter directory since start.
+    pub dead_letter_records: u64,
     pub last_error: Option<String>,
 }
 
@@ -82,6 +95,7 @@ impl<S: Storage + 'static> BufferedStore<S> {
             backend_ok: AtomicBool::new(true),
             last_error: Mutex::new(None),
             flushed_points: AtomicU64::new(0),
+            dead_letter_records: AtomicU64::new(0),
             flushed,
         });
         let task = tokio::spawn(flusher(inner.clone(), wal.clone(), state.clone(), cfg.clone()));
@@ -95,6 +109,7 @@ impl<S: Storage + 'static> BufferedStore<S> {
             wal_bytes: self.wal.bytes(),
             backend_ok: self.state.backend_ok.load(Ordering::Relaxed),
             flushed_points: self.state.flushed_points.load(Ordering::Relaxed),
+            dead_letter_records: self.state.dead_letter_records.load(Ordering::Relaxed),
             last_error: self.state.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         }
     }
@@ -163,7 +178,7 @@ async fn flusher<S: Storage + 'static>(inner: Arc<S>, wal: Arc<Wal>, state: Arc<
             continue;
         }
         let last = recs.last().map(|r| r.0).expect("non-empty");
-        let points: u64 = write_with_retry(inner.as_ref(), &recs, &state).await;
+        let points: u64 = write_with_retry(inner.as_ref(), &recs, &state, &cfg.wal.dir).await;
 
         if cfg.replay_points_per_sec > 0 {
             budget_points += points;
@@ -181,10 +196,16 @@ async fn flusher<S: Storage + 'static>(inner: Arc<S>, wal: Arc<Wal>, state: Arc<
     }
 }
 
-/// Decode records and write them, retrying with backoff until it works.
-/// Returns the number of points written.
-async fn write_with_retry<S: Storage>(inner: &S, recs: &[(u64, Vec<u8>)], state: &State) -> u64 {
+/// Decode records and write them, retrying with backoff until it works or
+/// the batch is found to be poison. Returns the number of points written.
+async fn write_with_retry<S: Storage>(
+    inner: &S,
+    recs: &[(u64, Vec<u8>)],
+    state: &State,
+    wal_dir: &std::path::Path,
+) -> u64 {
     let mut delay = Duration::from_millis(100);
+    let mut failures_while_healthy = 0u32;
     loop {
         let mut batches = Vec::new();
         for (lsn, rec) in recs {
@@ -206,11 +227,48 @@ async fn write_with_retry<S: Storage>(inner: &S, recs: &[(u64, Vec<u8>)], state:
                     tracing::warn!(error = %e, "backend write failed; buffering in the wal (circuit open)");
                 }
                 *state.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.to_string());
+                if inner.health().await.is_ok() {
+                    failures_while_healthy += 1;
+                    if failures_while_healthy >= POISON_ATTEMPTS {
+                        match dead_letter(wal_dir, recs) {
+                            Ok(path) => {
+                                tracing::error!(
+                                    error = %e,
+                                    records = recs.len(),
+                                    file = %path.display(),
+                                    "backend keeps rejecting a batch while healthy; moved it to the dead-letter directory"
+                                );
+                                state.dead_letter_records.fetch_add(recs.len() as u64, Ordering::Relaxed);
+                                state.backend_ok.store(true, Ordering::Relaxed);
+                                return 0;
+                            }
+                            Err(io) => tracing::error!(error = %io, "dead-letter write failed; retrying the batch"),
+                        }
+                    }
+                } else {
+                    failures_while_healthy = 0;
+                }
                 tokio::time::sleep(delay).await;
                 delay = (delay * 2).min(Duration::from_secs(10));
             }
         }
     }
+}
+
+fn dead_letter(wal_dir: &std::path::Path, recs: &[(u64, Vec<u8>)]) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    let dir = wal_dir.join("dead-letter");
+    std::fs::create_dir_all(&dir)?;
+    let first = recs.first().map_or(0, |r| r.0);
+    let last = recs.last().map_or(0, |r| r.0);
+    let path = dir.join(format!("{first:020}-{last:020}.rec"));
+    let mut f = std::fs::File::create(&path)?;
+    for (_, rec) in recs {
+        f.write_all(&(rec.len() as u32).to_le_bytes())?;
+        f.write_all(rec)?;
+    }
+    f.sync_all()?;
+    Ok(path)
 }
 
 fn wal_error(e: std::io::Error) -> Error {
@@ -279,10 +337,11 @@ impl<S: Storage + 'static> MetaStore for BufferedStore<S> {
         let mut v = self.inner.status().await;
         let s = self.stats();
         v.push(format!(
-            "WAL: {} (backlog {} records, {} bytes on disk{})",
+            "WAL: {} (backlog {} records, {} bytes on disk, {} dead-letter records{})",
             if s.backend_ok { "OK" } else { "BUFFERING" },
             s.head_lsn.saturating_sub(s.flushed_lsn),
             s.wal_bytes,
+            s.dead_letter_records,
             s.last_error.filter(|_| !s.backend_ok).map(|e| format!(", last error: {e}")).unwrap_or_default()
         ));
         v
@@ -299,6 +358,8 @@ mod tests {
     struct Flaky {
         inner: MemoryStore,
         up: AtomicBool,
+        /// Reject batches containing this timestamp while healthy.
+        poison_ts: Option<i64>,
     }
 
     #[async_trait]
@@ -323,6 +384,9 @@ mod tests {
             if !self.up.load(Ordering::SeqCst) {
                 return Err(Error::Unavailable("down".into()));
             }
+            if b.iter().any(|w| w.points.iter().any(|p| Some(p.0) == self.poison_ts)) {
+                return Err(Error::Storage("rejected".into()));
+            }
             self.inner.write(b).await
         }
         async fn scan(&self, m: &str, s: Timestamp, e: Timestamp, f: &TagFilter) -> Result<Vec<SeriesData>> {
@@ -339,8 +403,28 @@ mod tests {
     #[async_trait]
     impl MetaStore for Flaky {
         async fn health(&self) -> Result<()> {
-            Ok(())
+            if self.up.load(Ordering::SeqCst) { Ok(()) } else { Err(Error::Unavailable("down".into())) }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn poison_batch_goes_to_dead_letter() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = Arc::new(Flaky { inner: MemoryStore::new(), up: AtomicBool::new(true), poison_ts: Some(2) });
+        let store = BufferedStore::open(backend.clone(), BufferConfig::new(WalConfig::new(dir.path()))).unwrap();
+        store.write(vec![wb(1)]).await.unwrap();
+        store.flush(Duration::from_secs(5)).await.unwrap();
+        store.write(vec![wb(2)]).await.unwrap();
+        store.write(vec![wb(3)]).await.unwrap();
+        store.flush(Duration::from_secs(30)).await.unwrap();
+        let st = store.stats();
+        assert!(st.dead_letter_records >= 1, "{st:?}");
+        assert_eq!(st.flushed_lsn, st.head_lsn, "ingestion continued");
+        let files: Vec<_> = std::fs::read_dir(dir.path().join("dead-letter")).unwrap().collect();
+        assert_eq!(files.len(), 1);
+        // Point 3 got through unless it shared the poison batch.
+        let n = count(&store).await;
+        assert!(n == 2 || n == 1, "{n}");
     }
 
     fn wb(ts: i64) -> WriteBatch {
@@ -358,7 +442,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn buffers_while_backend_is_down_then_replays() {
         let dir = tempfile::tempdir().unwrap();
-        let backend = Arc::new(Flaky { inner: MemoryStore::new(), up: AtomicBool::new(true) });
+        let backend = Arc::new(Flaky { inner: MemoryStore::new(), up: AtomicBool::new(true), poison_ts: None });
         let store = BufferedStore::open(backend.clone(), BufferConfig::new(WalConfig::new(dir.path()))).unwrap();
         store.write(vec![wb(1)]).await.unwrap();
         store.flush(Duration::from_secs(5)).await.unwrap();
@@ -383,7 +467,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn replays_after_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let backend = Arc::new(Flaky { inner: MemoryStore::new(), up: AtomicBool::new(false) });
+        let backend = Arc::new(Flaky { inner: MemoryStore::new(), up: AtomicBool::new(false), poison_ts: None });
         {
             let store = BufferedStore::open(backend.clone(), BufferConfig::new(WalConfig::new(dir.path()))).unwrap();
             for ts in 1..=10 {
@@ -399,7 +483,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn full_wal_returns_unavailable() {
         let dir = tempfile::tempdir().unwrap();
-        let backend = Arc::new(Flaky { inner: MemoryStore::new(), up: AtomicBool::new(false) });
+        let backend = Arc::new(Flaky { inner: MemoryStore::new(), up: AtomicBool::new(false), poison_ts: None });
         let cfg = BufferConfig::new(WalConfig { max_bytes: 2_000, ..WalConfig::new(dir.path()) });
         let store = BufferedStore::open(backend, cfg).unwrap();
         let mut err = None;
@@ -415,7 +499,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn delete_waits_for_buffered_writes() {
         let dir = tempfile::tempdir().unwrap();
-        let backend = Arc::new(Flaky { inner: MemoryStore::new(), up: AtomicBool::new(true) });
+        let backend = Arc::new(Flaky { inner: MemoryStore::new(), up: AtomicBool::new(true), poison_ts: None });
         let store = BufferedStore::open(backend, BufferConfig::new(WalConfig::new(dir.path()))).unwrap();
         for ts in 1..=50 {
             store.write(vec![wb(ts)]).await.unwrap();

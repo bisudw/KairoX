@@ -109,6 +109,9 @@ where
     W: tokio::io::AsyncWrite + Unpin,
 {
     let mut authed = security.mode() != AccessMode::Authenticated;
+    // The key this connection logged in with; re-checked at every flush so
+    // a revoked key stops working on open connections too.
+    let mut key_in_use: Option<String> = None;
     let mut lines = FramedRead::new(r, LinesCodec::new_with_max_length(MAX_LINE));
     let mut batch: Vec<WriteBatch> = Vec::new();
     let mut points = 0usize;
@@ -132,6 +135,7 @@ where
                     let key = trimmed.split_ascii_whitespace().nth(1).unwrap_or("");
                     if security.telnet_key_ok(key) {
                         authed = true;
+                        key_in_use = Some(key.to_string());
                         if lines.read_buffer().is_empty() {
                             flush(&store, &mut batch, stats).await;
                             points = 0;
@@ -170,6 +174,14 @@ where
             }
         }
         if !batch.is_empty() && (points >= BATCH_POINTS || lines.read_buffer().is_empty()) {
+            if let Some(k) = &key_in_use {
+                security.reload_if_stale().await;
+                if !security.telnet_key_ok(k) {
+                    stats.auth_failures.fetch_add(1, Ordering::Relaxed);
+                    let _ = w.write_all(b"auth revoked\n").await;
+                    return Ok(());
+                }
+            }
             flush(&store, &mut batch, stats).await;
             points = 0;
         }

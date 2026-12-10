@@ -44,6 +44,13 @@ All notable changes to KairoX are recorded here. The format follows
   `[http] ui_dir` (default `/usr/share/kairox/ui`).
 - `KAIROX_ACCESS_MODE` and `KAIROX_UI_DIR` env vars; systemd `ExecReload`.
 
+- Dead-letter directory (`<wal dir>/dead-letter/`): a batch the backend
+  keeps rejecting while healthy is set aside instead of stalling ingestion.
+- Ingest limits: metric names, tag names and tag values up to 4,096 bytes,
+  at most 256 tags per series.
+- Security headers on every response (`X-Frame-Options`, `nosniff`,
+  `Referrer-Policy`, HSTS on HTTPS).
+
 ### Changed
 
 - Range aggregators without `sampling` now use 1 millisecond buckets
@@ -51,6 +58,11 @@ All notable changes to KairoX are recorded here. The format follows
 - `PointStore::scan` takes a structured `TagFilter` and leaves out series
   with no points in range. `read_datacenter` defaults to the write datacenter.
 - The in-memory backend persists through the binary WAL (was JSON lines).
+- NaN and infinite values are rejected on ingest, like KairosDB 1.3.
+- Unknown `/api/...` paths answer 404 JSON instead of the UI page.
+- Argon2 runs on the blocking pool, at most 4 at a time.
+- A revoked API key also ends telnet connections that logged in with it.
+- A missing `kairos_security.kv` table no longer stops data reads and writes.
 - Bucketing matches KairosDB 1.3.0 (found by the golden tests): buckets
   count from the start of the query start's day, week, month or year in the
   query time zone; output timestamps follow `align_start_time` /
