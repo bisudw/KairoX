@@ -1,0 +1,19 @@
+# KairosDB 1.3.0, the reference the golden tests are recorded against.
+# Data stays in its built-in H2 store, as when the golden cases were
+# recorded; roll-ups are on so the roll-up API can be probed.
+FROM eclipse-temurin:8-jre
+ARG VERSION=1.3.0-1
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/* \
+ && curl -fsSL "https://github.com/kairosdb/kairosdb/releases/download/v1.3.0/kairosdb-${VERSION}.tar.gz" | tar xz -C /opt
+WORKDIR /opt/kairosdb
+RUN sed -i \
+      -e 's|^\tservice.telnet: .*|\t# telnet off|' \
+      -e 's|^\t#service.rollups=org.kairosdb.rollup.RollUpModule|\tservice.rollups=org.kairosdb.rollup.RollUpModule|' \
+      -e 's|^\t#rollups: {|\trollups: {|' \
+      -e 's|^\t#\tserver_assignment {|\t\tserver_assignment {|' \
+      -e 's|^\t#\t\t\tcheck_update_delay_millseconds = 10000|\t\t\t\tcheck_update_delay_millseconds = 10000|' \
+      -e 's|^\t#\t\t}|\t\t\t}|' \
+      -e 's|^\t#\t}|\t\t}|' \
+      conf/kairosdb.conf
+EXPOSE 8080
+CMD ["bin/kairosdb.sh", "run"]

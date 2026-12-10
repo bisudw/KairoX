@@ -1,0 +1,43 @@
+# Test server: Cassandra 5 for KairoX's tests and KairosDB 1.3 to record
+# golden answers against. Not a production setup: Cassandra has no
+# authentication, so keep the server on a private network.
+#
+#   echo HOST_IP=<the server's address> > .env
+#   docker compose up -d --build
+#
+# Cassandra uses the host network and announces HOST_IP, because the
+# driver connects to the address Cassandra announces, not the container's.
+# Tests: KAIROX_TEST_CASSANDRA=<host>:9042
+# Golden recorder: python3 tests/golden/record.py http://<host>:18080
+services:
+  cassandra:
+    image: cassandra:5.0.7
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      CASSANDRA_LISTEN_ADDRESS: ${HOST_IP:?set HOST_IP in .env}
+      CASSANDRA_BROADCAST_RPC_ADDRESS: ${HOST_IP}
+      CASSANDRA_RPC_ADDRESS: 0.0.0.0
+      CASSANDRA_CLUSTER_NAME: kairox-test
+      CASSANDRA_DC: dc_write
+      CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
+      MAX_HEAP_SIZE: 2G
+      HEAP_NEWSIZE: 400M
+    volumes:
+      - cassandra-data:/var/lib/cassandra
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh $$CASSANDRA_LISTEN_ADDRESS -e 'describe keyspaces' || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+
+  kairosdb:
+    build:
+      context: .
+      dockerfile: Dockerfile.kairosdb
+    restart: unless-stopped
+    ports:
+      - "18080:8080"
+
+volumes:
+  cassandra-data:
