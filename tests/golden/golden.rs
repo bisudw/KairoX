@@ -47,11 +47,22 @@ fn diff(path: &str, want: &Value, got: &Value, out: &mut Vec<String>) {
 /// KairosDB merges series through a heap, so points of different series
 /// with the same timestamp come back in no defined order. Sort them by value
 /// inside every `values` array before comparing.
+///
+/// Tag values come back as a set: KairosDB lists them sorted for tag groups
+/// but in Java hash order for time, value and bin groups. Sort them too.
 fn normalize_ties(v: &mut Value) {
     match v {
         Value::Object(m) => {
             for (k, x) in m.iter_mut() {
-                if k == "values"
+                if k == "tags"
+                    && let Value::Object(tags) = x
+                {
+                    for vals in tags.values_mut() {
+                        if let Value::Array(a) = vals {
+                            a.sort_by_key(|p| p.to_string());
+                        }
+                    }
+                } else if k == "values"
                     && let Value::Array(points) = x
                 {
                     points.sort_by(|a, b| {
@@ -94,6 +105,10 @@ async fn golden_cases_match_kairosdb() {
         let mut d = Vec::new();
         if status as u64 != case["status"].as_u64().unwrap() {
             d.push(format!("status: want {}, got {status}", case["status"]));
+        }
+        // KAIROX_GOLDEN_DUMP=<dir> writes KairoX's answers there, to compare by hand.
+        if let Ok(d) = std::env::var("KAIROX_GOLDEN_DUMP") {
+            let _ = std::fs::write(Path::new(&d).join(file), serde_json::to_string_pretty(&got).unwrap());
         }
         let mut want = case["response"].clone();
         normalize_ties(&mut want);

@@ -1,0 +1,45 @@
+{
+ "data": "meters_data",
+ "path": "/api/v1/datapoints/query",
+ "query": {
+  "end_absolute": 1708128000000,
+  "metrics": [
+   {
+    "aggregators": [
+     {
+      "align_sampling": true,
+      "name": "avg",
+      "sampling": {
+       "unit": "days",
+       "value": 1
+      }
+     }
+    ],
+    "group_by": [
+     {
+      "group_count": 7,
+      "name": "time",
+      "range_size": {
+       "unit": "days",
+       "value": 1
+      }
+     }
+    ],
+    "name": "golden.meter.power",
+    "tags": {
+     "meter": "EM-99"
+    }
+   }
+  ],
+  "start_absolute": 1703808000000
+ },
+ "response": {
+  "queries": [
+   {
+    "results": [],
+    "sample_size": 0
+   }
+  ]
+ },
+ "status": 200
+}

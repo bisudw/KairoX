@@ -1,0 +1,587 @@
+{
+ "data": "meters_data",
+ "path": "/api/v1/datapoints/query",
+ "query": {
+  "end_absolute": 1708128000000,
+  "metrics": [
+   {
+    "aggregators": [
+     {
+      "name": "count",
+      "sampling": {
+       "unit": "days",
+       "value": 1
+      }
+     }
+    ],
+    "group_by": [
+     {
+      "name": "tag",
+      "tags": [
+       "site"
+      ]
+     },
+     {
+      "group_count": 7,
+      "name": "time",
+      "range_size": {
+       "unit": "days",
+       "value": 1
+      }
+     }
+    ],
+    "name": "golden.meter.power",
+    "tags": {
+     "site": "plant1"
+    }
+   }
+  ],
+  "start_absolute": 1703808000000
+ },
+ "response": {
+  "queries": [
+   {
+    "results": [
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 0
+        },
+        "group_count": 7,
+        "name": "time",
+        "range_size": {
+         "unit": "DAYS",
+         "value": 1
+        }
+       },
+       {
+        "group": {
+         "site": "plant1"
+        },
+        "name": "tag",
+        "tags": [
+         "site"
+        ]
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.meter.power",
+      "tags": {
+       "feeder": [
+        "line-a",
+        "incomer",
+        "line-b"
+       ],
+       "meter": [
+        "EM-03",
+        "EM-04",
+        "EM-05",
+        "EM-01",
+        "EM-02"
+       ],
+       "site": [
+        "plant1"
+       ]
+      },
+      "values": [
+       [
+        1703808061000,
+        60
+       ],
+       [
+        1704412861000,
+        60
+       ],
+       [
+        1705017661000,
+        60
+       ],
+       [
+        1705622461000,
+        60
+       ],
+       [
+        1706227261000,
+        60
+       ],
+       [
+        1706832061000,
+        60
+       ],
+       [
+        1707436861000,
+        60
+       ],
+       [
+        1708041661000,
+        60
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 1
+        },
+        "group_count": 7,
+        "name": "time",
+        "range_size": {
+         "unit": "DAYS",
+         "value": 1
+        }
+       },
+       {
+        "group": {
+         "site": "plant1"
+        },
+        "name": "tag",
+        "tags": [
+         "site"
+        ]
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.meter.power",
+      "tags": {
+       "feeder": [
+        "line-a",
+        "incomer",
+        "line-b"
+       ],
+       "meter": [
+        "EM-03",
+        "EM-04",
+        "EM-05",
+        "EM-01",
+        "EM-02"
+       ],
+       "site": [
+        "plant1"
+       ]
+      },
+      "values": [
+       [
+        1703894461000,
+        60
+       ],
+       [
+        1704499261000,
+        60
+       ],
+       [
+        1705104061000,
+        60
+       ],
+       [
+        1705708861000,
+        60
+       ],
+       [
+        1706313661000,
+        60
+       ],
+       [
+        1706918461000,
+        60
+       ],
+       [
+        1707523261000,
+        60
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 2
+        },
+        "group_count": 7,
+        "name": "time",
+        "range_size": {
+         "unit": "DAYS",
+         "value": 1
+        }
+       },
+       {
+        "group": {
+         "site": "plant1"
+        },
+        "name": "tag",
+        "tags": [
+         "site"
+        ]
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.meter.power",
+      "tags": {
+       "feeder": [
+        "line-a",
+        "incomer",
+        "line-b"
+       ],
+       "meter": [
+        "EM-03",
+        "EM-04",
+        "EM-05",
+        "EM-01",
+        "EM-02"
+       ],
+       "site": [
+        "plant1"
+       ]
+      },
+      "values": [
+       [
+        1703980861000,
+        60
+       ],
+       [
+        1704585661000,
+        60
+       ],
+       [
+        1705190461000,
+        60
+       ],
+       [
+        1705795261000,
+        60
+       ],
+       [
+        1706400061000,
+        60
+       ],
+       [
+        1707004861000,
+        60
+       ],
+       [
+        1707609661000,
+        60
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 3
+        },
+        "group_count": 7,
+        "name": "time",
+        "range_size": {
+         "unit": "DAYS",
+         "value": 1
+        }
+       },
+       {
+        "group": {
+         "site": "plant1"
+        },
+        "name": "tag",
+        "tags": [
+         "site"
+        ]
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.meter.power",
+      "tags": {
+       "feeder": [
+        "line-a",
+        "incomer",
+        "line-b"
+       ],
+       "meter": [
+        "EM-03",
+        "EM-04",
+        "EM-05",
+        "EM-01",
+        "EM-02"
+       ],
+       "site": [
+        "plant1"
+       ]
+      },
+      "values": [
+       [
+        1704067261000,
+        60
+       ],
+       [
+        1704672061000,
+        60
+       ],
+       [
+        1705276861000,
+        60
+       ],
+       [
+        1705881661000,
+        60
+       ],
+       [
+        1706486461000,
+        60
+       ],
+       [
+        1707091261000,
+        60
+       ],
+       [
+        1707696061000,
+        60
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 4
+        },
+        "group_count": 7,
+        "name": "time",
+        "range_size": {
+         "unit": "DAYS",
+         "value": 1
+        }
+       },
+       {
+        "group": {
+         "site": "plant1"
+        },
+        "name": "tag",
+        "tags": [
+         "site"
+        ]
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.meter.power",
+      "tags": {
+       "feeder": [
+        "line-a",
+        "incomer",
+        "line-b"
+       ],
+       "meter": [
+        "EM-03",
+        "EM-04",
+        "EM-05",
+        "EM-01",
+        "EM-02"
+       ],
+       "site": [
+        "plant1"
+       ]
+      },
+      "values": [
+       [
+        1704153661000,
+        60
+       ],
+       [
+        1704758461000,
+        60
+       ],
+       [
+        1705363261000,
+        60
+       ],
+       [
+        1705968061000,
+        60
+       ],
+       [
+        1706572861000,
+        60
+       ],
+       [
+        1707177661000,
+        60
+       ],
+       [
+        1707782461000,
+        60
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 5
+        },
+        "group_count": 7,
+        "name": "time",
+        "range_size": {
+         "unit": "DAYS",
+         "value": 1
+        }
+       },
+       {
+        "group": {
+         "site": "plant1"
+        },
+        "name": "tag",
+        "tags": [
+         "site"
+        ]
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.meter.power",
+      "tags": {
+       "feeder": [
+        "line-a",
+        "incomer",
+        "line-b"
+       ],
+       "meter": [
+        "EM-03",
+        "EM-04",
+        "EM-05",
+        "EM-01",
+        "EM-02"
+       ],
+       "site": [
+        "plant1"
+       ]
+      },
+      "values": [
+       [
+        1704240061000,
+        60
+       ],
+       [
+        1704844861000,
+        60
+       ],
+       [
+        1705449661000,
+        60
+       ],
+       [
+        1706054461000,
+        60
+       ],
+       [
+        1706659261000,
+        60
+       ],
+       [
+        1707264061000,
+        60
+       ],
+       [
+        1707868861000,
+        60
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 6
+        },
+        "group_count": 7,
+        "name": "time",
+        "range_size": {
+         "unit": "DAYS",
+         "value": 1
+        }
+       },
+       {
+        "group": {
+         "site": "plant1"
+        },
+        "name": "tag",
+        "tags": [
+         "site"
+        ]
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.meter.power",
+      "tags": {
+       "feeder": [
+        "line-a",
+        "incomer",
+        "line-b"
+       ],
+       "meter": [
+        "EM-03",
+        "EM-04",
+        "EM-05",
+        "EM-01",
+        "EM-02"
+       ],
+       "site": [
+        "plant1"
+       ]
+      },
+      "values": [
+       [
+        1704326461000,
+        60
+       ],
+       [
+        1704931261000,
+        60
+       ],
+       [
+        1705536061000,
+        60
+       ],
+       [
+        1706140861000,
+        60
+       ],
+       [
+        1706745661000,
+        60
+       ],
+       [
+        1707350461000,
+        60
+       ],
+       [
+        1707955261000,
+        60
+       ]
+      ]
+     }
+    ],
+    "sample_size": 3000
+   }
+  ]
+ },
+ "status": 200
+}

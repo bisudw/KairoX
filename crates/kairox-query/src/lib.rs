@@ -271,8 +271,9 @@ async fn run_metric<S: Storage + ?Sized>(
 
     let desc = m.order.as_deref() == Some("desc");
     let mut results = Vec::new();
-    if groups.is_empty() {
-        // KairosDB returns one empty result for an unknown or empty metric.
+    if groups.is_empty() && groupers.is_empty() {
+        // KairosDB returns one empty result for an unknown or empty metric,
+        // and none at all when a time, value or bin grouper has nothing to split.
         results.push(json!({
             "name": m.name,
             "tags": {},

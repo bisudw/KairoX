@@ -39,6 +39,35 @@ def monthly_data(metric):
              "datapoints": [[BASE + i * 6 * HOUR + 1_800_000, i] for i in range(4 * 150)]}]
 
 
+METERS = [f"EM-{i:02d}" for i in range(1, 11)]
+METER_METRICS = ["golden.meter.power", "golden.meter.voltage", "golden.meter.current"]
+METER_START = BASE - 3 * DAY  # 50 days: crosses KairoX's 3-week storage rows
+
+
+def meters_data(_metric=None):
+    """Ten meters on two sites and three feeders, three metrics, a point every
+    2 hours for 50 days with per-meter offsets. EM-03 stores longs, EM-10
+    has a 3-day gap, EM-07's power goes negative (export)."""
+    out = []
+    for i, meter in enumerate(METERS, 1):
+        tags = {"meter": meter, "site": "plant1" if i <= 5 else "plant2",
+                "feeder": ["incomer", "line-a", "line-b"][(i - 1) % 3]}
+        for k, metric in enumerate(METER_METRICS):
+            pts = []
+            for n in range(600):
+                if i == 10 and 200 <= n < 236:
+                    continue
+                t = METER_START + n * 2 * HOUR + i * 61_000
+                base = [40 + 9 * i, 228 + i * 0.4, 60 + 5 * i][k]
+                wave = [(n * 7 + i * 3) % 23 - 11, (n * 5 + i) % 9 * 0.37, (n * 3 + i * 2) % 17 - 8][k]
+                v = base + wave
+                if i == 7 and k == 0 and n % 50 < 10:
+                    v = -v
+                pts.append([t, int(v) if i == 3 else round(v, 3)])
+            out.append({"name": metric, "tags": tags, "datapoints": pts})
+    return out
+
+
 def q(metric, aggs=None, start=BASE, end=BASE + 3 * HOUR, **extra):
     m = {"name": metric}
     if aggs is not None:
@@ -153,6 +182,8 @@ def cases():
                                                          {"name": "value", "range_size": 3}],
                                              end=BASE + 5 * MIN, tags={"host": ["a", "b"]}))
 
+    meter_cases(out)
+
     mm = "golden.monthly"
     end = BASE + 150 * DAY
     out["count_months_utc"] = (monthly_data, q(mm, [{"name": "count", "sampling": samp(1, "months"),
@@ -178,6 +209,75 @@ def cases():
     return out
 
 
+def meter_cases(out):
+    """Tag filters x group by x aggregators on ten meters. Three slices of the
+    cross product keep the count down: every filter with every grouping
+    (daily average), every grouping with every aggregator (plant1), every
+    filter with every aggregator (no grouping)."""
+    pw = "golden.meter.power"
+    start, end = METER_START, METER_START + 50 * DAY
+    filters = {
+        "all": {},
+        "plant1": {"site": "plant1"},
+        "three_meters": {"meter": ["EM-02", "EM-05", "EM-07"]},
+        "plant2_line_a": {"site": "plant2", "feeder": "line-a"},
+        "no_match": {"meter": "EM-99"},
+    }
+    groupings = {
+        "none": [],
+        "meter": [{"name": "tag", "tags": ["meter"]}],
+        "site": [{"name": "tag", "tags": ["site"]}],
+        "site_feeder": [{"name": "tag", "tags": ["site", "feeder"]}],
+        "time": [{"name": "time", "range_size": samp(1, "days"), "group_count": 7}],
+        "value": [{"name": "value", "range_size": 25}],
+        "bin": [{"name": "bin", "bins": [50, 90]}],
+        "site_time": [{"name": "tag", "tags": ["site"]},
+                      {"name": "time", "range_size": samp(1, "days"), "group_count": 7}],
+    }
+    aggs = {
+        "avg_1d": [{"name": "avg", "sampling": samp(1, "days"), "align_sampling": True}],
+        "sum_6h": [{"name": "sum", "sampling": samp(6, "hours")}],
+        "max_1w": [{"name": "max", "sampling": samp(1, "weeks"), "align_sampling": True,
+                    "align_start_time": True}],
+        "min_12h": [{"name": "min", "sampling": samp(12, "hours"), "align_sampling": True}],
+        "count_1d": [{"name": "count", "sampling": samp(1, "days")}],
+        "p90_1d": [{"name": "percentile", "percentile": 0.9, "sampling": samp(1, "days"), "align_sampling": True}],
+        "dev_1d": [{"name": "dev", "sampling": samp(1, "days"), "align_sampling": True}],
+        "avg_then_max": [{"name": "avg", "sampling": samp(4, "hours"), "align_sampling": True},
+                         {"name": "max", "sampling": samp(1, "days"), "align_sampling": True}],
+    }
+
+    def add(name, f, g, a, **extra):
+        out[f"meters_{name}"] = (meters_data, q(pw, aggs[a], start=start, end=end, tags=filters[f],
+                                                group_by=groupings[g], **extra))
+
+    for f in filters:
+        for g in groupings:
+            add(f"{f}__{g}__avg_1d", f, g, "avg_1d")
+    for g in groupings:
+        for a in aggs:
+            if a != "avg_1d":
+                add(f"plant1__{g}__{a}", "plant1", g, a)
+    for f in filters:
+        for a in aggs:
+            if a != "avg_1d" and f != "plant1":
+                add(f"{f}__none__{a}", f, "none", a)
+    # Raw points, a partial range, a time zone and a query over three metrics.
+    out["meters_raw_two_meters"] = (meters_data, q(pw, start=start + 10 * DAY, end=start + 12 * DAY,
+                                                   tags={"meter": ["EM-03", "EM-10"]}))
+    out["meters_raw_gap_group_meter"] = (meters_data, q(pw, start=start + 15 * DAY, end=start + 21 * DAY,
+                                                        tags={"meter": ["EM-09", "EM-10"]},
+                                                        group_by=groupings["meter"]))
+    out["meters_mid_row_avg_kolkata"] = (meters_data, dict(q(pw, aggs["avg_1d"], start=start + 17 * DAY + 5 * HOUR,
+                                                             end=start + 29 * DAY + 7 * HOUR,
+                                                             group_by=groupings["site"]),
+                                                           time_zone="Asia/Kolkata"))
+    multi = {"start_absolute": start, "end_absolute": end, "metrics": [
+        {"name": m, "tags": {"site": "plant2"}, "group_by": groupings["site_feeder"],
+         "aggregators": aggs["avg_1d"]} for m in METER_METRICS]}
+    out["meters_three_metrics"] = (meters_data, multi)
+
+
 def post(base, path, body):
     req = urllib.request.Request(base + path, data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"}, method="POST")
@@ -199,13 +299,13 @@ def main():
         if only and name not in only:
             continue
         metric = data_fn.__name__
-        data = data_fn("golden.main" if data_fn is series_data else "golden.monthly")
+        data = data_fn({series_data: "golden.main", monthly_data: "golden.monthly"}.get(data_fn))
         if metric not in written:
             s, r = post(base, "/api/v1/datapoints", data)
             assert s == 204, (s, r)
             written.add(metric)
             (out_dir / f"_data_{metric}.json").write_text(json.dumps(data) + "\n")
-            time.sleep(3)  # KairosDB writes asynchronously
+            time.sleep(3 if len(data) < 10 else 15)  # KairosDB writes asynchronously
         path = query.pop("_path", "/api/v1/datapoints/query")
         s, resp = post(base, path, query)
         case = {"data": metric, "path": path, "query": query, "status": s, "response": resp}

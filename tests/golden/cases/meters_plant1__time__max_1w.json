@@ -1,0 +1,520 @@
+{
+ "data": "meters_data",
+ "path": "/api/v1/datapoints/query",
+ "query": {
+  "end_absolute": 1708128000000,
+  "metrics": [
+   {
+    "aggregators": [
+     {
+      "align_sampling": true,
+      "align_start_time": true,
+      "name": "max",
+      "sampling": {
+       "unit": "weeks",
+       "value": 1
+      }
+     }
+    ],
+    "group_by": [
+     {
+      "group_count": 7,
+      "name": "time",
+      "range_size": {
+       "unit": "days",
+       "value": 1
+      }
+     }
+    ],
+    "name": "golden.meter.power",
+    "tags": {
+     "site": "plant1"
+    }
+   }
+  ],
+  "start_absolute": 1703808000000
+ },
+ "response": {
+  "queries": [
+   {
+    "results": [
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 0
+        },
+        "group_count": 7,
+        "name": "time",
+        "range_size": {
+         "unit": "DAYS",
+         "value": 1
+        }
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.meter.power",
+      "tags": {
+       "feeder": [
+        "line-a",
+        "incomer",
+        "line-b"
+       ],
+       "meter": [
+        "EM-03",
+        "EM-04",
+        "EM-05",
+        "EM-01",
+        "EM-02"
+       ],
+       "site": [
+        "plant1"
+       ]
+      },
+      "values": [
+       [
+        1703462400000,
+        96
+       ],
+       [
+        1704067200000,
+        96
+       ],
+       [
+        1704672000000,
+        95
+       ],
+       [
+        1705276800000,
+        96
+       ],
+       [
+        1705881600000,
+        96
+       ],
+       [
+        1706486400000,
+        95
+       ],
+       [
+        1707091200000,
+        96
+       ],
+       [
+        1707696000000,
+        96
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 1
+        },
+        "group_count": 7,
+        "name": "time",
+        "range_size": {
+         "unit": "DAYS",
+         "value": 1
+        }
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.meter.power",
+      "tags": {
+       "feeder": [
+        "line-a",
+        "incomer",
+        "line-b"
+       ],
+       "meter": [
+        "EM-03",
+        "EM-04",
+        "EM-05",
+        "EM-01",
+        "EM-02"
+       ],
+       "site": [
+        "plant1"
+       ]
+      },
+      "values": [
+       [
+        1703462400000,
+        95
+       ],
+       [
+        1704067200000,
+        95
+       ],
+       [
+        1704672000000,
+        96
+       ],
+       [
+        1705276800000,
+        95
+       ],
+       [
+        1705881600000,
+        95
+       ],
+       [
+        1706486400000,
+        96
+       ],
+       [
+        1707091200000,
+        95
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 2
+        },
+        "group_count": 7,
+        "name": "time",
+        "range_size": {
+         "unit": "DAYS",
+         "value": 1
+        }
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.meter.power",
+      "tags": {
+       "feeder": [
+        "line-a",
+        "incomer",
+        "line-b"
+       ],
+       "meter": [
+        "EM-03",
+        "EM-04",
+        "EM-05",
+        "EM-01",
+        "EM-02"
+       ],
+       "site": [
+        "plant1"
+       ]
+      },
+      "values": [
+       [
+        1703462400000,
+        96
+       ],
+       [
+        1704067200000,
+        96
+       ],
+       [
+        1704672000000,
+        95
+       ],
+       [
+        1705276800000,
+        96
+       ],
+       [
+        1705881600000,
+        96
+       ],
+       [
+        1706486400000,
+        95
+       ],
+       [
+        1707091200000,
+        96
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 3
+        },
+        "group_count": 7,
+        "name": "time",
+        "range_size": {
+         "unit": "DAYS",
+         "value": 1
+        }
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.meter.power",
+      "tags": {
+       "feeder": [
+        "line-a",
+        "incomer",
+        "line-b"
+       ],
+       "meter": [
+        "EM-03",
+        "EM-04",
+        "EM-05",
+        "EM-01",
+        "EM-02"
+       ],
+       "site": [
+        "plant1"
+       ]
+      },
+      "values": [
+       [
+        1704067200000,
+        96
+       ],
+       [
+        1704672000000,
+        95
+       ],
+       [
+        1705276800000,
+        96
+       ],
+       [
+        1705881600000,
+        95
+       ],
+       [
+        1706486400000,
+        95
+       ],
+       [
+        1707091200000,
+        96
+       ],
+       [
+        1707696000000,
+        95
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 4
+        },
+        "group_count": 7,
+        "name": "time",
+        "range_size": {
+         "unit": "DAYS",
+         "value": 1
+        }
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.meter.power",
+      "tags": {
+       "feeder": [
+        "line-a",
+        "incomer",
+        "line-b"
+       ],
+       "meter": [
+        "EM-03",
+        "EM-04",
+        "EM-05",
+        "EM-01",
+        "EM-02"
+       ],
+       "site": [
+        "plant1"
+       ]
+      },
+      "values": [
+       [
+        1704067200000,
+        94
+       ],
+       [
+        1704672000000,
+        96
+       ],
+       [
+        1705276800000,
+        95
+       ],
+       [
+        1705881600000,
+        96
+       ],
+       [
+        1706486400000,
+        96
+       ],
+       [
+        1707091200000,
+        95
+       ],
+       [
+        1707696000000,
+        96
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 5
+        },
+        "group_count": 7,
+        "name": "time",
+        "range_size": {
+         "unit": "DAYS",
+         "value": 1
+        }
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.meter.power",
+      "tags": {
+       "feeder": [
+        "line-a",
+        "incomer",
+        "line-b"
+       ],
+       "meter": [
+        "EM-03",
+        "EM-04",
+        "EM-05",
+        "EM-01",
+        "EM-02"
+       ],
+       "site": [
+        "plant1"
+       ]
+      },
+      "values": [
+       [
+        1704067200000,
+        96
+       ],
+       [
+        1704672000000,
+        95
+       ],
+       [
+        1705276800000,
+        96
+       ],
+       [
+        1705881600000,
+        96
+       ],
+       [
+        1706486400000,
+        95
+       ],
+       [
+        1707091200000,
+        96
+       ],
+       [
+        1707696000000,
+        95
+       ]
+      ]
+     },
+     {
+      "group_by": [
+       {
+        "group": {
+         "group_number": 6
+        },
+        "group_count": 7,
+        "name": "time",
+        "range_size": {
+         "unit": "DAYS",
+         "value": 1
+        }
+       },
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.meter.power",
+      "tags": {
+       "feeder": [
+        "line-a",
+        "incomer",
+        "line-b"
+       ],
+       "meter": [
+        "EM-03",
+        "EM-04",
+        "EM-05",
+        "EM-01",
+        "EM-02"
+       ],
+       "site": [
+        "plant1"
+       ]
+      },
+      "values": [
+       [
+        1704067200000,
+        95
+       ],
+       [
+        1704672000000,
+        96
+       ],
+       [
+        1705276800000,
+        95
+       ],
+       [
+        1705881600000,
+        94
+       ],
+       [
+        1706486400000,
+        96
+       ],
+       [
+        1707091200000,
+        95
+       ],
+       [
+        1707696000000,
+        96
+       ]
+      ]
+     }
+    ],
+    "sample_size": 3000
+   }
+  ]
+ },
+ "status": 200
+}

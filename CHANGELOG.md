@@ -6,8 +6,18 @@ All notable changes to KairoX are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A query with a time, value or bin grouper that matches no data returns no
+  results, as KairosDB does (it returned one empty result).
+
 ### Added
 
+- 128 more golden cases recorded from KairosDB 1.3: ten meters on two sites
+  and three feeders, with tag filters, group by (tag, several tags, time,
+  value, bin, tag + time) and aggregators in combination, partial ranges, a
+  time zone and a three-metric query. `energy_meter.py --meters 10` makes a
+  ten-meter month for benchmarks.
 - Query replies are built without copying every value array twice (the same
   bytes as before, measured on 17 queries); less CPU and memory on big replies.
 - Queries read the metrics of one query, and the 3-week rows of one series,
