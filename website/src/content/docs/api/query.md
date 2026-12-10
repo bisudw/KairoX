@@ -41,6 +41,7 @@ Give a start, and optionally an end. Each may be absolute or relative to now.
 | `end_relative` | `{ "value": n, "unit": u }` | |
 | `time_zone` | string | IANA name, e.g. `Asia/Kolkata`. Used for calendar bucketing. Default UTC. |
 | `cache_time` | integer | Accepted for compatibility; the query cache arrives in phase 2 |
+| `split_reads` | boolean | KairoX extension: split reads on or off for this query, overriding the Cassandra `split_reads` setting. The results are the same either way. |
 
 Units: `milliseconds`, `seconds`, `minutes`, `hours`, `days`, `weeks`,
 `months`, `years`. Days, weeks, months and years follow the calendar in

@@ -45,6 +45,8 @@ backend = "memory"
 # username = "kairox"
 # password = "..."
 # concurrency = 256
+# split_reads = false                # read long ranges as parallel time slices
+# split_slices = 4
 # request_timeout_ms = 12000
 # security_keyspace = "kairos_security"   # admin password and API key hashes
 # [storage.cassandra.tls]

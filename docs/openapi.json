@@ -2960,6 +2960,13 @@
             "format": "int64",
             "description": "Accepted for compatibility."
           },
+          "split_reads": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "KairoX extension: split reads on (`true`) or off (`false`) for this\nquery, overriding the `split_reads` setting. Results are the same."
+          },
           "metrics": {
             "type": "array",
             "items": {

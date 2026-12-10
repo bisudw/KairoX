@@ -38,7 +38,7 @@
 use async_trait::async_trait;
 use futures::{StreamExt, TryStreamExt, stream};
 use kairox_core::{Error, Point, Quality, Result, Tags, Timestamp, Value, WriteBatch};
-use kairox_storage::{MetaStore, PointStore, SeriesData, SeriesIndex, TagFilter};
+use kairox_storage::{MetaStore, PointStore, ScanOptions, SeriesData, SeriesIndex, TagFilter};
 use roaring::RoaringTreemap;
 use scylla::client::execution_profile::{ExecutionProfile, ExecutionProfileHandle};
 use scylla::client::session::Session;
@@ -103,6 +103,14 @@ pub struct CassandraConfig {
     /// Requests in flight per write or query call. Default 256.
     #[serde(default = "default_concurrency")]
     pub concurrency: usize,
+    /// Split reads: read each series as `split_slices` time slices side by
+    /// side, then join them in time order. Off by default; a query can turn
+    /// it on or off with `"split_reads": true|false`.
+    #[serde(default)]
+    pub split_reads: bool,
+    /// Slices per series when split reads are on. Default 4, at most 64.
+    #[serde(default = "default_split_slices")]
+    pub split_slices: usize,
     /// Per-request timeout in milliseconds. Default 12,000.
     #[serde(default = "default_timeout")]
     pub request_timeout_ms: u64,
@@ -133,6 +141,9 @@ fn default_concurrency() -> usize {
 fn default_timeout() -> u64 {
     12_000
 }
+fn default_split_slices() -> usize {
+    4
+}
 
 impl CassandraConfig {
     pub fn new(contact_points: Vec<String>) -> Self {
@@ -146,6 +157,8 @@ impl CassandraConfig {
             username: None,
             password: None,
             concurrency: default_concurrency(),
+            split_reads: false,
+            split_slices: default_split_slices(),
             request_timeout_ms: default_timeout(),
             security_keyspace: default_security_keyspace(),
             tls: None,
@@ -155,6 +168,40 @@ impl CassandraConfig {
     fn read_dc(&self) -> &str {
         self.read_datacenter.as_deref().unwrap_or(&self.write_datacenter)
     }
+}
+
+/// Slices narrower than this are not worth a request of their own.
+const MIN_SLICE_MS: i128 = 60_000;
+
+/// The reads for one series: `(row, from, to)` with inclusive bounds, in
+/// time order. Every timestamp of `[start, end]` that lies in one of `rows`
+/// is in exactly one piece. Without splitting there is one piece per row;
+/// with `slices` > 1 the range is cut into equal slices and each row into
+/// the parts of those slices it holds.
+pub fn read_pieces(rows: &[i64], start: Timestamp, end: Timestamp, slices: usize) -> Vec<(i64, i64, i64)> {
+    let mut out = Vec::new();
+    if start > end {
+        return out;
+    }
+    let span = end as i128 - start as i128 + 1;
+    let n = (slices.clamp(1, 64) as i128).min((span / MIN_SLICE_MS).max(1));
+    let width = (span + n - 1) / n;
+    for &row in rows {
+        let row_end = row.saturating_add(ROW_WIDTH - 1);
+        let (lo, hi) = (start.max(row), end.min(row_end));
+        if lo > hi {
+            continue;
+        }
+        // Slices k with any overlap with [lo, hi].
+        let first = (lo as i128 - start as i128) / width;
+        let last = (hi as i128 - start as i128) / width;
+        for k in first..=last {
+            let s_from = (start as i128 + k * width).max(lo as i128);
+            let s_to = (start as i128 + (k + 1) * width - 1).min(hi as i128);
+            out.push((row, s_from as i64, s_to as i64));
+        }
+    }
+    out
 }
 
 /// Row start of a timestamp (works for negative timestamps too).
@@ -551,15 +598,25 @@ impl CassandraStore {
         Ok(out)
     }
 
-    async fn read_series(&self, c: &Connected, id: i64, start: Timestamp, end: Timestamp) -> Result<Vec<Point>> {
-        // A long range spans several 3-week rows: read them side by side, keep their order.
+    async fn read_series(
+        &self,
+        c: &Connected,
+        id: i64,
+        start: Timestamp,
+        end: Timestamp,
+        split: bool,
+    ) -> Result<Vec<Point>> {
+        // A long range spans several 3-week rows; with split reads each row is
+        // also read as slices. The pieces run side by side and are joined in
+        // time order, so the points are the same either way.
         let rows = self.rows_in_range(c, id, start, end).await?;
-        let parts: Vec<Vec<Point>> = stream::iter(rows)
-            .map(|row| async move {
+        let pieces = read_pieces(&rows, start, end, if split { self.cfg.split_slices } else { 1 });
+        let parts: Vec<Vec<Point>> = stream::iter(pieces)
+            .map(|(row, from, to)| async move {
                 let mut points = Vec::new();
                 let mut rows = c
                     .session
-                    .execute_iter(c.st.sel_points.clone(), (id, row, start, end))
+                    .execute_iter(c.st.sel_points.clone(), (id, row, from, to))
                     .await
                     .map_err(err)?
                     .rows_stream::<(i64, Vec<u8>)>()
@@ -892,15 +949,27 @@ impl PointStore for CassandraStore {
         end: Timestamp,
         filter: &TagFilter,
     ) -> Result<Vec<SeriesData>> {
+        self.scan_with(metric, start, end, filter, ScanOptions::default()).await
+    }
+
+    async fn scan_with(
+        &self,
+        metric: &str,
+        start: Timestamp,
+        end: Timestamp,
+        filter: &TagFilter,
+        opts: ScanOptions,
+    ) -> Result<Vec<SeriesData>> {
         if start > end {
             return Ok(Vec::new());
         }
+        let split = opts.split_reads.unwrap_or(self.cfg.split_reads);
         let c = self.conn().await?;
         let series = self.resolve(c, metric, filter).await?;
         let futs: Vec<_> = series
             .into_iter()
             .map(|(id, tags)| async move {
-                let points = self.read_series(c, id, start, end).await?;
+                let points = self.read_series(c, id, start, end, split).await?;
                 Ok::<_, Error>((!points.is_empty()).then_some(SeriesData { tags, points }))
             })
             .collect();
@@ -1043,6 +1112,48 @@ impl MetaStore for CassandraStore {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn read_pieces_cover_the_range_once_in_order() {
+        use super::{ROW_WIDTH, read_pieces, row_time};
+        let w = ROW_WIDTH;
+        let cases: &[(i64, i64)] = &[
+            (0, 0),
+            (5, 5),
+            (0, w - 1),
+            (0, w),
+            (w - 1, w),
+            (123_456_789, 5 * w + 17),
+            (-3 * w - 5, 2 * w + 9),
+            (1_793_471_400_000, 1_796_063_399_999),
+            (1000, 1000 + 59_999),
+            (0, 7 * 60_000 - 1),
+        ];
+        for &(start, end) in cases {
+            let rows: Vec<i64> = (row_time(start)..=row_time(end)).step_by(w as usize).collect();
+            for slices in [1, 2, 3, 4, 7, 8, 64, 1000] {
+                let p = read_pieces(&rows, start, end, slices);
+                // Contiguous from start to end: no gap, no overlap, in order.
+                assert_eq!(p.first().unwrap().1, start, "{start}..{end} x{slices}");
+                assert_eq!(p.last().unwrap().2, end, "{start}..{end} x{slices}");
+                for pair in p.windows(2) {
+                    assert_eq!(pair[0].2 + 1, pair[1].1, "{start}..{end} x{slices}: {pair:?}");
+                }
+                for &(row, from, to) in &p {
+                    assert!(from <= to && row <= from && to < row + w, "piece {row} {from} {to} outside its row");
+                }
+                if slices == 1 {
+                    assert_eq!(p.len(), rows.len(), "one piece per row without splitting");
+                }
+            }
+        }
+        // Rows the series has no data in are skipped; pieces stay in their rows.
+        let p = read_pieces(&[0, 2 * w], 10, 3 * w - 1, 4);
+        assert!(p.iter().all(|&(row, from, to)| row == 0 || row == 2 * w && from >= 2 * w && to < 3 * w));
+        assert!(read_pieces(&[0], 10, 5, 4).is_empty());
+        // Short ranges are not cut into slices under a minute.
+        assert_eq!(read_pieces(&[0], 0, 90_000, 8).len(), 1);
+    }
+
     use super::*;
 
     #[test]

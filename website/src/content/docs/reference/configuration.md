@@ -56,6 +56,8 @@ kairox`) after renewing the files. See [TLS](../../security/tls/).
 | `create_schema` | `true` | Create keyspaces and tables at start |
 | `username`, `password` | | Cassandra credentials |
 | `concurrency` | `256` | Concurrent requests per node |
+| `split_reads` | `false` | Read each series as `split_slices` time slices side by side, then join them in time order. Cassandra reads one partition on one thread, so this helps long ranges over few series. A query can override it with `"split_reads"`. |
+| `split_slices` | `4` | Slices per series when split reads are on (at most 64; never under a minute each) |
 | `request_timeout_ms` | `12000` | Per-request timeout |
 | `security_keyspace` | `"kairos_security"` | Admin password hash and API key records |
 

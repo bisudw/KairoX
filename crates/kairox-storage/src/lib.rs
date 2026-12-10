@@ -30,6 +30,14 @@ pub struct TagFilter {
     pub tags: BTreeMap<String, Vec<String>>,
 }
 
+/// How to read points; backends ignore what they do not support.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScanOptions {
+    /// Split reads: read each series as several time slices side by side.
+    /// `None` uses the backend's setting.
+    pub split_reads: Option<bool>,
+}
+
 impl TagFilter {
     pub fn all() -> Self {
         TagFilter::default()
@@ -79,6 +87,18 @@ pub trait PointStore: Send + Sync {
     /// least one point in `[start, end]` (inclusive), with those points.
     async fn scan(&self, metric: &str, start: Timestamp, end: Timestamp, filter: &TagFilter)
     -> Result<Vec<SeriesData>>;
+
+    /// `scan` with read options. The points returned must be the same.
+    async fn scan_with(
+        &self,
+        metric: &str,
+        start: Timestamp,
+        end: Timestamp,
+        filter: &TagFilter,
+        _opts: ScanOptions,
+    ) -> Result<Vec<SeriesData>> {
+        self.scan(metric, start, end, filter).await
+    }
 
     /// Delete the points of matching series in `[start, end]`.
     async fn delete_range(&self, metric: &str, start: Timestamp, end: Timestamp, filter: &TagFilter) -> Result<()>;

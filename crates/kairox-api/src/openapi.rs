@@ -220,6 +220,9 @@ pub struct QueryRequest {
     pub time_zone: Option<String>,
     /// Accepted for compatibility.
     pub cache_time: Option<i64>,
+    /// KairoX extension: split reads on (`true`) or off (`false`) for this
+    /// query, overriding the `split_reads` setting. Results are the same.
+    pub split_reads: Option<bool>,
     pub metrics: Vec<MetricQuery>,
 }
 

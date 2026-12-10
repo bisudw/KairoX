@@ -20,7 +20,7 @@
 //! down). Deletes first wait until the log is flushed so a buffered write
 //! cannot bring deleted data back.
 
-use crate::{MetaStore, PointStore, SeriesData, SeriesIndex, Storage, TagFilter};
+use crate::{MetaStore, PointStore, ScanOptions, SeriesData, SeriesIndex, Storage, TagFilter};
 use async_trait::async_trait;
 use kairox_core::{Error, Result, Tags, Timestamp, WriteBatch};
 use kairox_wal::{Wal, WalConfig, WalReader, codec};
@@ -314,6 +314,17 @@ impl<S: Storage + 'static> PointStore for BufferedStore<S> {
         filter: &TagFilter,
     ) -> Result<Vec<SeriesData>> {
         self.inner.scan(metric, start, end, filter).await
+    }
+
+    async fn scan_with(
+        &self,
+        metric: &str,
+        start: Timestamp,
+        end: Timestamp,
+        filter: &TagFilter,
+        opts: ScanOptions,
+    ) -> Result<Vec<SeriesData>> {
+        self.inner.scan_with(metric, start, end, filter, opts).await
     }
 
     async fn delete_range(&self, metric: &str, start: Timestamp, end: Timestamp, filter: &TagFilter) -> Result<()> {

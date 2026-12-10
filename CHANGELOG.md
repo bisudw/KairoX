@@ -13,6 +13,10 @@ All notable changes to KairoX are recorded here. The format follows
 
 ### Added
 
+- Split reads (opt-in): `split_reads = true` under `[storage.cassandra]`, or
+  `"split_reads": true` in a query, reads each series as `split_slices` time
+  slices side by side and joins them in order before aggregating. All golden
+  cases give the same answers on Cassandra with it off and on.
 - 128 more golden cases recorded from KairosDB 1.3: ten meters on two sites
   and three feeders, with tag filters, group by (tag, several tags, time,
   value, bin, tag + time) and aggregators in combination, partial ranges, a

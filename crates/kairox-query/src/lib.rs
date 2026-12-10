@@ -15,7 +15,7 @@ pub mod time;
 use agg::{Aggregator, AggregatorSpec, is_gap};
 use group::Grouper;
 use kairox_core::{Point, Quality, RelTime, Tags, Value, WriteBatch};
-use kairox_storage::{Storage, TagFilter};
+use kairox_storage::{ScanOptions, Storage, TagFilter};
 use serde::Deserialize;
 use serde_json::{Map, Value as J, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +47,10 @@ pub struct QueryRequest {
     #[allow(dead_code)]
     pub cache_time: Option<i64>,
     pub time_zone: Option<String>,
+    /// KairoX extension: split reads on or off for this query (see the
+    /// `[cassandra] split_reads` setting). Results are the same either way.
+    #[serde(default)]
+    pub split_reads: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -191,11 +195,12 @@ fn plan(req: &QueryRequest, now: i64, check_aggregators: bool) -> Result<Plan<'_
 /// Run a query. `now` is the current time in ms (passed in for testability).
 pub async fn execute<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: i64) -> Result<J, QueryError> {
     let p = plan(&req, now, true)?;
+    let opts = ScanOptions { split_reads: req.split_reads };
     // The metrics of one query are independent: read them side by side, as KairosDB does.
     let queries = futures::future::try_join_all(
         p.metrics
             .iter()
-            .map(|(m, filter, aggs, groupers)| run_metric(store, m, filter, aggs, groupers, p.start, p.end)),
+            .map(|(m, filter, aggs, groupers)| run_metric(store, m, filter, aggs, groupers, p.start, p.end, opts)),
     )
     .await?;
     Ok(object([("queries", J::Array(queries))]))
@@ -238,6 +243,7 @@ struct Group {
     series: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_metric<S: Storage + ?Sized>(
     store: &S,
     m: &MetricQuery,
@@ -246,13 +252,14 @@ async fn run_metric<S: Storage + ?Sized>(
     groupers: &[Grouper],
     start: i64,
     end: i64,
+    opts: ScanOptions,
 ) -> Result<J, QueryError> {
     let group_tags: Vec<String> =
         m.group_by.iter().filter(|g| g.name == "tag").flat_map(|g| g.tags.iter().cloned()).collect();
 
     let mut groups: BTreeMap<Vec<Option<String>>, Group> = BTreeMap::new();
     let mut sample_size = 0usize;
-    for sd in store.scan(&m.name, start, end, filter).await? {
+    for sd in store.scan_with(&m.name, start, end, filter, opts).await? {
         let tags = &sd.tags;
         let key: Vec<Option<String>> = group_tags.iter().map(|g| tags.get(g).cloned()).collect();
         let g = groups.entry(key).or_insert_with(|| Group {
