@@ -18,8 +18,7 @@
 //! GUESS markers below are behaviours to confirm with the golden tests
 //! against KairosDB 1.3.
 
-use crate::time::{Buckets, CalUnit, Step, anchor_unit, floor_to, parse_tz};
-use chrono_tz::Tz;
+use crate::time::{Buckets, CalUnit, Step, Tz, anchor_unit, floor_to, parse_tz};
 use kairox_core::{RelTime, TimeUnit, Value};
 use serde::Deserialize;
 
@@ -89,10 +88,10 @@ pub const NAMES: [&str; 15] = [
 
 impl Aggregator {
     /// Validate a spec. `query_tz` applies when the aggregator has no `time_zone`.
-    pub fn parse(spec: &AggregatorSpec, query_tz: Tz) -> Result<Aggregator, String> {
+    pub fn parse(spec: &AggregatorSpec, query_tz: &Tz) -> Result<Aggregator, String> {
         let tz = match &spec.time_zone {
             Some(z) => parse_tz(Some(z))?,
-            None => query_tz,
+            None => query_tz.clone(),
         };
         let kind = match spec.name.as_str() {
             "avg" => RangeKind::Avg,
@@ -135,7 +134,7 @@ impl Aggregator {
         let sampling = spec.sampling.unwrap_or(RelTime { value: 1, unit: TimeUnit::Milliseconds });
         Ok(Aggregator::Range {
             kind,
-            step: Step::new(sampling, tz)?,
+            step: Step::new(sampling, &tz)?,
             anchor: anchor_unit(sampling.unit),
             tz,
             align_start: spec.align_start_time,
@@ -145,29 +144,29 @@ impl Aggregator {
 
     /// Apply to points sorted by timestamp; output is sorted too.
     pub fn apply(&self, points: &[(i64, Value)], query_start: i64) -> Vec<(i64, Value)> {
-        match *self {
+        match self {
             Aggregator::Range { kind, step, anchor, tz, align_start, align_end } => {
-                let origin = floor_to(anchor, tz, query_start);
-                range(points, kind, &Buckets::new(step, origin), align_start, align_end)
+                let origin = floor_to(*anchor, tz, query_start);
+                range(points, *kind, &Buckets::new(step.clone(), origin), *align_start, *align_end)
             }
             Aggregator::Diff => {
                 points.windows(2).map(|w| (w[1].0, Value::Double(w[1].1.as_f64() - w[0].1.as_f64()))).collect()
             }
-            Aggregator::Div(d) => points.iter().map(|&(t, v)| (t, Value::Double(v.as_f64() / d))).collect(),
-            Aggregator::Scale(f) => points.iter().map(|&(t, v)| (t, Value::Double(v.as_f64() * f))).collect(),
+            Aggregator::Div(d) => points.iter().map(|&(t, v)| (t, Value::Double(v.as_f64() / *d))).collect(),
+            Aggregator::Scale(f) => points.iter().map(|&(t, v)| (t, Value::Double(v.as_f64() * *f))).collect(),
             // GUESS: pairs with equal timestamps are skipped (no infinite rates).
             Aggregator::Rate(per) => points
                 .windows(2)
                 .filter(|w| w[1].0 != w[0].0)
                 .map(|w| {
                     let dv = w[1].1.as_f64() - w[0].1.as_f64();
-                    (w[1].0, Value::Double(dv / (w[1].0 - w[0].0) as f64 * per))
+                    (w[1].0, Value::Double(dv / (w[1].0 - w[0].0) as f64 * *per))
                 })
                 .collect(),
             Aggregator::Sampler(per) => points
                 .windows(2)
                 .filter(|w| w[1].0 != w[0].0)
-                .map(|w| (w[1].0, Value::Double(w[1].1.as_f64() * per / (w[1].0 - w[0].0) as f64)))
+                .map(|w| (w[1].0, Value::Double(w[1].1.as_f64() * *per / (w[1].0 - w[0].0) as f64)))
                 .collect(),
         }
     }
@@ -322,7 +321,7 @@ mod tests {
 
     fn agg(spec: serde_json::Value) -> Aggregator {
         let s: AggregatorSpec = serde_json::from_value(spec).unwrap();
-        Aggregator::parse(&s, Tz::UTC).unwrap()
+        Aggregator::parse(&s, &Tz::utc()).unwrap()
     }
 
     fn l(t: i64, v: i64) -> (i64, Value) {
@@ -404,7 +403,7 @@ mod tests {
     fn validation() {
         let bad = |v: serde_json::Value| {
             let s: AggregatorSpec = serde_json::from_value(v).unwrap();
-            Aggregator::parse(&s, Tz::UTC).unwrap_err()
+            Aggregator::parse(&s, &Tz::utc()).unwrap_err()
         };
         assert!(bad(json!({"name": "nope"})).contains("invalid aggregator"));
         assert!(bad(json!({"name": "percentile", "percentile": 1.5})).contains("percentile"));

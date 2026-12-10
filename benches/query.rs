@@ -22,7 +22,7 @@ fn aggregators(c: &mut Criterion) {
         ("rate", json!({"name": "rate", "unit": "seconds"})),
     ] {
         let s: AggregatorSpec = serde_json::from_value(spec).unwrap();
-        let a = Aggregator::parse(&s, chrono_tz::Tz::UTC).unwrap();
+        let a = Aggregator::parse(&s, &kairox_query::time::Tz::utc()).unwrap();
         g.bench_function(name, |b| b.iter(|| a.apply(black_box(&pts), 1_700_000_000_000)));
     }
     g.finish();
