@@ -1,4 +1,4 @@
-import { IconChartLine, IconLogin, IconLogout, IconMoon, IconRefreshDot, IconServer2, IconSettings, IconShieldLock, IconSun } from '@tabler/icons-react'
+import { IconBriefcase, IconChartLine, IconLogin, IconLogout, IconMoon, IconRefreshDot, IconServer2, IconSettings, IconShieldLock, IconSun } from '@tabler/icons-react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { Container, Nav, Navbar } from 'react-bootstrap'
@@ -10,6 +10,7 @@ import { LoginCard, SetupCard } from './AuthForms.tsx'
 const NAV = [
   { to: '/', label: 'Query', icon: IconChartLine, end: true },
   { to: '/rollups', label: 'Rollups', icon: IconRefreshDot },
+  { to: '/jobs', label: 'Jobs', icon: IconBriefcase },
   { to: '/cluster', label: 'Cluster', icon: IconServer2 },
   { to: '/security', label: 'Security', icon: IconShieldLock },
   { to: '/settings', label: 'Settings', icon: IconSettings },

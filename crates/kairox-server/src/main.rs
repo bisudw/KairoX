@@ -40,6 +40,22 @@ impl SecretStore for CassandraSecrets {
     }
 }
 
+/// Job records in `<keyspace>.jobs`.
+struct CassandraJobs(Arc<CassandraStore>);
+
+#[async_trait::async_trait]
+impl SecretStore for CassandraJobs {
+    async fn list(&self) -> kairox_core::Result<Vec<(String, String)>> {
+        self.0.jobs_list().await
+    }
+    async fn put(&self, key: &str, value: &str) -> kairox_core::Result<()> {
+        self.0.jobs_put(key, value).await
+    }
+    async fn delete(&self, key: &str) -> kairox_core::Result<()> {
+        self.0.jobs_delete(key).await
+    }
+}
+
 fn tls_config(files: &TlsFiles, alpn: &[&[u8]]) -> Result<Arc<kairox_api::tls::ServerConfig>, String> {
     kairox_api::tls::server_config(&files.cert_file, &files.key_file, alpn)
 }
@@ -83,6 +99,7 @@ async fn main() -> ExitCode {
     kairox_api::tls::install_default_provider();
 
     let mut secrets: Arc<dyn SecretStore> = Arc::new(FileStore::new(cfg.node.data_dir.join("security.json")));
+    let mut job_records: Arc<dyn SecretStore> = Arc::new(FileStore::new(cfg.node.data_dir.join("jobs.json")));
     let store: kairox_api::AppState = match cfg.storage.backend {
         Backend::Memory => match MemoryStore::open(&cfg.node.data_dir) {
             Ok(s) => Arc::new(s),
@@ -104,6 +121,7 @@ async fn main() -> ExitCode {
             }
             let cassandra = Arc::new(CassandraStore::new(ccfg));
             secrets = Arc::new(CassandraSecrets(cassandra.clone()));
+            job_records = Arc::new(CassandraJobs(cassandra.clone()));
             // Connect now to report problems early; if Cassandra is down the
             // node still starts and buffers writes in the WAL.
             if let Err(e) = kairox_storage::MetaStore::health(cassandra.as_ref()).await {
@@ -128,7 +146,20 @@ async fn main() -> ExitCode {
         }
     };
 
-    let security = Arc::new(Security::open(cfg.security.access_mode, secrets).await);
+    let security = Arc::new(Security::open(cfg.security.access_mode, secrets.clone()).await);
+
+    let mut jcfg = kairox_jobs::JobsConfig::new(cfg.jobs.dir.clone().unwrap_or_else(|| cfg.node.data_dir.join("jobs")));
+    jcfg.max_concurrent = cfg.jobs.max_concurrent;
+    jcfg.points_per_sec = cfg.jobs.points_per_sec;
+    jcfg.retention = Duration::from_secs(cfg.jobs.retention_days * 24 * 3600);
+    let config_text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+    let jobs = match kairox_jobs::Jobs::open(store.clone(), job_records, secrets, config_text, jcfg).await {
+        Ok(j) => j,
+        Err(e) => {
+            tracing::error!("open jobs directory: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     let http_tls = match cfg.http.tls.as_ref().map(|f| tls_config(f, HTTP_ALPN)).transpose() {
         Ok(t) => t,
@@ -155,6 +186,7 @@ async fn main() -> ExitCode {
         secure_cookie: http_tls.is_some(),
         ui_dir,
         admin,
+        jobs: admin.then(|| jobs.clone()),
     };
     // One listener serves everything, or the data API and the admin side
     // (UI, login, API keys) get their own.

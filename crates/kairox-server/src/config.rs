@@ -22,6 +22,29 @@ pub struct Config {
     pub storage: StorageConfig,
     pub wal: WalSettings,
     pub security: SecurityConfig,
+    pub jobs: JobsSettings,
+}
+
+/// Background jobs: export, import, configuration backup.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JobsSettings {
+    /// Job files (exports, uploads, backups). Default `<data_dir>/jobs`.
+    /// Use a shared volume when several nodes serve the UI.
+    pub dir: Option<PathBuf>,
+    /// Jobs running at once. Default 1.
+    pub max_concurrent: usize,
+    /// Points per second each job may read or write (0 = no limit).
+    /// Default 500000.
+    pub points_per_sec: u64,
+    /// Days finished jobs and their files are kept. Default 7.
+    pub retention_days: u64,
+}
+
+impl Default for JobsSettings {
+    fn default() -> Self {
+        JobsSettings { dir: None, max_concurrent: 1, points_per_sec: 500_000, retention_days: 7 }
+    }
 }
 
 #[derive(Debug, Deserialize)]

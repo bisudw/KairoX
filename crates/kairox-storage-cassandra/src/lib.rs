@@ -272,13 +272,21 @@ pub struct CassandraStore {
     /// Security statements, prepared on first use (and retried after a
     /// failure) so a missing security table never blocks data access.
     kv: OnceCell<KvStmts>,
+    /// Background job records, prepared on first use like `kv`.
+    jobs: OnceCell<KvStmts>,
     caches: Mutex<Caches>,
 }
 
 impl CassandraStore {
     /// Create the store; connects on first use.
     pub fn new(cfg: CassandraConfig) -> Self {
-        CassandraStore { cfg, conn: OnceCell::new(), kv: OnceCell::new(), caches: Mutex::new(Caches::default()) }
+        CassandraStore {
+            cfg,
+            conn: OnceCell::new(),
+            kv: OnceCell::new(),
+            jobs: OnceCell::new(),
+            caches: Mutex::new(Caches::default()),
+        }
     }
 
     /// Create the store and connect now (fails if Cassandra is unreachable).
@@ -292,30 +300,32 @@ impl CassandraStore {
         &self.cfg
     }
 
-    async fn kv(&self, c: &Connected) -> Result<&KvStmts> {
-        self.kv
-            .get_or_try_init(|| async {
-                let sks = &self.cfg.security_keyspace;
-                let prep = |q: String| async {
-                    let mut p = c.session.prepare(q).await.map_err(|e| {
-                        Error::Storage(format!("security table {sks}.kv: {e} (create it or set create_schema = true)"))
-                    })?;
-                    p.set_execution_profile_handle(Some(c.write.clone()));
-                    Ok::<_, Error>(p)
-                };
-                Ok(KvStmts {
-                    all: prep(format!("SELECT k, v FROM {sks}.kv")).await?,
-                    put: prep(format!("INSERT INTO {sks}.kv (k, v) VALUES (?, ?)")).await?,
-                    del: prep(format!("DELETE FROM {sks}.kv WHERE k = ?")).await?,
-                })
+    async fn kv_table<'a>(&'a self, c: &Connected, jobs: bool) -> Result<&'a KvStmts> {
+        let (cell, table) = if jobs {
+            (&self.jobs, format!("{}.jobs", self.cfg.keyspace))
+        } else {
+            (&self.kv, format!("{}.kv", self.cfg.security_keyspace))
+        };
+        cell.get_or_try_init(|| async {
+            let prep = |q: String| async {
+                let mut p = c.session.prepare(q).await.map_err(|e| {
+                    Error::Storage(format!("table {table}: {e} (create it or set create_schema = true)"))
+                })?;
+                p.set_execution_profile_handle(Some(c.write.clone()));
+                Ok::<_, Error>(p)
+            };
+            Ok(KvStmts {
+                all: prep(format!("SELECT k, v FROM {table}")).await?,
+                put: prep(format!("INSERT INTO {table} (k, v) VALUES (?, ?)")).await?,
+                del: prep(format!("DELETE FROM {table} WHERE k = ?")).await?,
             })
-            .await
+        })
+        .await
     }
 
-    /// Every security record (`kairos_security.kv`).
-    pub async fn kv_list(&self) -> Result<Vec<(String, String)>> {
+    async fn table_list(&self, jobs: bool) -> Result<Vec<(String, String)>> {
         let c = self.conn().await?;
-        let kv = self.kv(c).await?;
+        let kv = self.kv_table(c, jobs).await?;
         let mut rows = c
             .session
             .execute_iter(kv.all.clone(), ())
@@ -330,16 +340,42 @@ impl CassandraStore {
         Ok(out)
     }
 
-    pub async fn kv_put(&self, key: &str, value: &str) -> Result<()> {
+    async fn table_put(&self, jobs: bool, key: &str, value: &str) -> Result<()> {
         let c = self.conn().await?;
-        c.session.execute_unpaged(&self.kv(c).await?.put, (key, value)).await.map_err(unavailable)?;
+        c.session.execute_unpaged(&self.kv_table(c, jobs).await?.put, (key, value)).await.map_err(unavailable)?;
         Ok(())
     }
 
-    pub async fn kv_delete(&self, key: &str) -> Result<()> {
+    async fn table_delete(&self, jobs: bool, key: &str) -> Result<()> {
         let c = self.conn().await?;
-        c.session.execute_unpaged(&self.kv(c).await?.del, (key,)).await.map_err(unavailable)?;
+        c.session.execute_unpaged(&self.kv_table(c, jobs).await?.del, (key,)).await.map_err(unavailable)?;
         Ok(())
+    }
+
+    /// Every security record (`kairos_security.kv`).
+    pub async fn kv_list(&self) -> Result<Vec<(String, String)>> {
+        self.table_list(false).await
+    }
+
+    pub async fn kv_put(&self, key: &str, value: &str) -> Result<()> {
+        self.table_put(false, key, value).await
+    }
+
+    pub async fn kv_delete(&self, key: &str) -> Result<()> {
+        self.table_delete(false, key).await
+    }
+
+    /// Every background job record (`<keyspace>.jobs`).
+    pub async fn jobs_list(&self) -> Result<Vec<(String, String)>> {
+        self.table_list(true).await
+    }
+
+    pub async fn jobs_put(&self, key: &str, value: &str) -> Result<()> {
+        self.table_put(true, key, value).await
+    }
+
+    pub async fn jobs_delete(&self, key: &str) -> Result<()> {
+        self.table_delete(true, key).await
     }
 
     async fn conn(&self) -> Result<&Connected> {
@@ -634,6 +670,7 @@ async fn create_schema(session: &Session, cfg: &CassandraConfig) -> Result<()> {
              PRIMARY KEY ((series_id, row_time), ts)) WITH CLUSTERING ORDER BY (ts ASC)"
         ),
         format!("CREATE TABLE IF NOT EXISTS {ks}.string_index (kind text, value text, PRIMARY KEY ((kind), value))"),
+        format!("CREATE TABLE IF NOT EXISTS {ks}.jobs (k text PRIMARY KEY, v text)"),
         format!(
             "CREATE KEYSPACE IF NOT EXISTS {sks} WITH replication = {{'class': 'NetworkTopologyStrategy', {}}}",
             repl.join(", ")

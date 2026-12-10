@@ -17,7 +17,7 @@ use tower::ServiceExt;
 
 fn app_with(store: Arc<dyn Storage>, limits: Limits, admin: bool) -> Router {
     let security = Arc::new(Security::in_memory(AccessMode::Passwordless));
-    router_with(Api::new(store, limits), ApiOptions { security, secure_cookie: false, ui_dir: None, admin })
+    router_with(Api::new(store, limits), ApiOptions { security, secure_cookie: false, ui_dir: None, admin, jobs: None })
 }
 
 async fn metrics_text(app: &Router) -> String {

@@ -72,6 +72,10 @@ export type Permission = Schemas['Permission']
 export type Principal = Schemas['Principal']
 export type AuthStatus = Schemas['AuthStatus']
 export type ApiKey = Schemas['ApiKey']
+export type Job = Schemas['Job']
+export type NewJob = Schemas['NewJob']
+export type ImportFormat = Schemas['ImportFormat']
+export type RestoreReport = Schemas['RestoreReport']
 
 export class ApiError extends Error {
   readonly status: number
@@ -131,4 +135,19 @@ export const api = {
   createApiKey: (name: string, permission: Permission) =>
     request<{ key: ApiKey; secret: string }>('/api/v1/apikeys', post({ name, permission })),
   revokeApiKey: (id: string) => request<void>(`/api/v1/apikeys/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  jobs: () => request<{ jobs: Job[] }>('/api/v1/jobs').then((r) => r.jobs),
+  startJob: (job: NewJob) => request<Job>('/api/v1/jobs', post(job)),
+  importFile: (file: File, format: ImportFormat, dryRun: boolean) =>
+    request<Job>(
+      `/api/v1/jobs/import?${new URLSearchParams({ format, dry_run: String(dryRun), file_name: file.name })}`,
+      { method: 'POST', body: file, headers: { 'Content-Type': 'application/octet-stream' } },
+    ),
+  cancelJob: (id: string) => request<void>(`/api/v1/jobs/${encodeURIComponent(id)}/cancel`, post({})),
+  deleteJob: (id: string) => request<void>(`/api/v1/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  jobFileUrl: (id: string, name: string) =>
+    `/api/v1/jobs/${encodeURIComponent(id)}/files/${encodeURIComponent(name)}`,
+  /** Preview a configuration backup, or apply it with confirm = 'RESTORE'. */
+  restoreConfig: (file: string, passphrase: string, confirm?: string) =>
+    request<RestoreReport>('/api/v1/config/restore', post({ file, passphrase, confirm })),
 }

@@ -272,6 +272,59 @@
         }
       }
     },
+    "/api/v1/config/restore": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Preview or apply a configuration backup (admin).",
+        "operationId": "config_restore",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
     "/api/v1/datapoints": {
       "post": {
         "tags": [
@@ -515,6 +568,381 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/jobs": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Your jobs, newest first (an admin sees every job).",
+        "operationId": "list_jobs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobList"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Start an export or a configuration backup.",
+        "operationId": "submit_job",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewJob"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/jobs/import": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Upload a file and import it (needs write access). The body is the file.",
+        "operationId": "import_job",
+        "parameters": [
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Default auto",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ImportFormat"
+            }
+          },
+          {
+            "name": "dry_run",
+            "in": "query",
+            "description": "Check only, write nothing",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "file_name",
+            "in": "query",
+            "description": "Shown on the job",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/jobs/{id}": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "One job.",
+        "operationId": "get_job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Cancel if needed and delete the job with its files.",
+        "operationId": "delete_job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/jobs/{id}/cancel": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Stop a queued or running job.",
+        "operationId": "cancel_job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Cancelling"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/jobs/{id}/files/{name}": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Download a file of a finished job.",
+        "operationId": "job_file",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
       }
     },
     "/api/v1/metric/{name}": {
@@ -879,6 +1307,22 @@
           }
         }
       },
+      "ExportCompression": {
+        "type": "string",
+        "enum": [
+          "zstd",
+          "gzip",
+          "none"
+        ]
+      },
+      "ExportFormat": {
+        "type": "string",
+        "enum": [
+          "jsonl",
+          "csv",
+          "parquet"
+        ]
+      },
       "GroupBy": {
         "type": "object",
         "required": [
@@ -897,6 +1341,161 @@
             }
           }
         }
+      },
+      "ImportFormat": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "jsonl",
+          "json",
+          "csv",
+          "parquet"
+        ]
+      },
+      "Job": {
+        "type": "object",
+        "required": [
+          "id",
+          "spec",
+          "status",
+          "owner",
+          "created",
+          "progress",
+          "files",
+          "summary"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "spec": {
+            "type": "object",
+            "description": "What the job does: the request that started it, with a `type`\n(`export`, `import` or `config_backup`)."
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "owner": {
+            "type": "string",
+            "description": "`admin`, `api_key:<id>` or `anonymous`."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "started": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "finished": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "expires": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the job and its files are deleted."
+          },
+          "progress": {
+            "$ref": "#/components/schemas/JobProgress"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobFile"
+            }
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "summary": {
+            "type": "object",
+            "description": "Export: metrics, points, missing names. Import: points, metrics,\nrejected, errors. Backup: records, config_included."
+          }
+        }
+      },
+      "JobFile": {
+        "type": "object",
+        "required": [
+          "name",
+          "bytes",
+          "sha256"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string"
+          }
+        }
+      },
+      "JobList": {
+        "type": "object",
+        "required": [
+          "jobs"
+        ],
+        "properties": {
+          "jobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Job"
+            }
+          }
+        }
+      },
+      "JobProgress": {
+        "type": "object",
+        "required": [
+          "done",
+          "total",
+          "points"
+        ],
+        "properties": {
+          "done": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "0 until known.",
+            "minimum": 0
+          },
+          "points": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "JobStatus": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "succeeded",
+          "failed",
+          "cancelled"
+        ]
       },
       "KeyList": {
         "type": "object",
@@ -1085,6 +1684,110 @@
             }
           }
         }
+      },
+      "NewJob": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "metrics",
+              "start",
+              "type"
+            ],
+            "properties": {
+              "metrics": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Metric names or `*` patterns."
+              },
+              "tags": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "Tag filter: each tag maps to accepted values.",
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "start": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Milliseconds since the epoch, inclusive."
+              },
+              "end": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "Inclusive; defaults to now."
+              },
+              "format": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ExportFormat"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "compression": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ExportCompression",
+                    "description": "For jsonl and csv (default zstd); Parquet compresses inside."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "export"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "passphrase",
+              "type"
+            ],
+            "properties": {
+              "passphrase": {
+                "type": "string",
+                "description": "At least 12 characters. Never stored or returned."
+              },
+              "include_config": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Include the node's config file. Default true."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "config_backup"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "A job to start. `export` needs read access; `config_backup` needs admin."
       },
       "NewKey": {
         "type": "object",
@@ -1301,6 +2004,84 @@
           }
         }
       },
+      "RestoreReport": {
+        "type": "object",
+        "required": [
+          "created",
+          "kairox",
+          "added",
+          "changed",
+          "removed",
+          "unchanged",
+          "applied"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kairox": {
+            "type": "string"
+          },
+          "added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Record keys only; values stay secret."
+          },
+          "changed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "unchanged": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "config": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The config file in the backup, to copy into place by hand."
+          },
+          "applied": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RestoreRequest": {
+        "type": "object",
+        "required": [
+          "file",
+          "passphrase"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The `.kxbackup` file, base64."
+          },
+          "passphrase": {
+            "type": "string"
+          },
+          "confirm": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`RESTORE` applies the backup; anything else only previews it."
+          }
+        }
+      },
       "Results": {
         "type": "object",
         "required": [
@@ -1419,6 +2200,10 @@
     {
       "name": "security",
       "description": "Login, admin password and API keys"
+    },
+    {
+      "name": "jobs",
+      "description": "Background export, import and configuration backup"
     }
   ]
 }

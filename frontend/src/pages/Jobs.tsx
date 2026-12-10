@@ -1,0 +1,490 @@
+import {
+  IconDatabaseExport,
+  IconDatabaseImport,
+  IconDownload,
+  IconPlayerStop,
+  IconShieldCheck,
+  IconTrash,
+} from '@tabler/icons-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import { Alert, Badge, Button, Card, Col, Form, ProgressBar, Row, Table } from 'react-bootstrap'
+import { api, type ImportFormat, type Job, type RestoreReport } from '../api/client.ts'
+import { useAuth } from '../auth.tsx'
+import { bytes, describeJob, fileBase64, parseMetrics, parseTags, percent } from '../jobs/util.ts'
+
+const STATUS_BG: Record<Job['status'], string> = {
+  queued: 'secondary-lt',
+  running: 'blue-lt',
+  succeeded: 'green-lt',
+  failed: 'red-lt',
+  cancelled: 'yellow-lt',
+}
+
+const when = (ms?: number | null) => (ms ? new Date(ms).toLocaleString() : '')
+
+function useInvalidate() {
+  const client = useQueryClient()
+  return () => client.invalidateQueries({ queryKey: ['jobs'] })
+}
+
+function Summary({ job }: { job: Job }) {
+  const s = (job.summary ?? {}) as Record<string, unknown>
+  if (job.error) return <div className="text-danger small">{job.error}</div>
+  if (job.status !== 'succeeded') return null
+  const errors = (s.errors as string[] | undefined) ?? []
+  return (
+    <div className="small text-secondary">
+      {s.dry_run === true && <span>Dry run: nothing was written. </span>}
+      {Number(s.rejected) > 0 && <span className="text-warning">{Number(s.rejected)} invalid records skipped. </span>}
+      {((s.missing as string[] | undefined) ?? []).length > 0 && (
+        <span>Not found: {(s.missing as string[]).join(', ')}. </span>
+      )}
+      {errors.length > 0 && (
+        <details>
+          <summary>First errors</summary>
+          <ul className="mb-0">
+            {errors.map((e) => (
+              <li key={e}>{e}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  )
+}
+
+function JobList() {
+  const jobs = useQuery({
+    queryKey: ['jobs'],
+    queryFn: api.jobs,
+    refetchInterval: (q) => (q.state.data?.some((j) => !['succeeded', 'failed', 'cancelled'].includes(j.status)) ? 1500 : 10000),
+  })
+  const invalidate = useInvalidate()
+  const cancel = useMutation({ mutationFn: api.cancelJob, onSettled: invalidate })
+  const remove = useMutation({ mutationFn: api.deleteJob, onSettled: invalidate })
+  const list = jobs.data ?? []
+
+  return (
+    <Card className="mb-3">
+      <Card.Header>
+        <Card.Title>Jobs</Card.Title>
+      </Card.Header>
+      {jobs.isError && <Alert variant="danger" className="m-3">{jobs.error.message}</Alert>}
+      {list.length === 0 ? (
+        <Card.Body className="text-secondary">No jobs yet. Start an export, an import or a backup below.</Card.Body>
+      ) : (
+        <Table responsive className="card-table table-vcenter mb-0">
+          <thead>
+            <tr>
+              <th>Job</th>
+              <th>Status</th>
+              <th style={{ minWidth: 160 }}>Progress</th>
+              <th>Files</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((j) => {
+              const pct = percent(j)
+              const active = j.status === 'queued' || j.status === 'running'
+              return (
+                <tr key={j.id}>
+                  <td>
+                    <div>{describeJob(j)}</div>
+                    <div className="small text-secondary">
+                      {j.owner} · started {when(j.started ?? j.created)}
+                      {j.expires && <> · kept until {when(j.expires)}</>}
+                    </div>
+                    <Summary job={j} />
+                  </td>
+                  <td>
+                    <Badge bg={STATUS_BG[j.status]}>{j.status}</Badge>
+                  </td>
+                  <td>
+                    {active && (
+                      <ProgressBar now={pct ?? 100} animated={pct === null} striped={pct === null} className="mb-1" />
+                    )}
+                    {(j.spec as unknown as { type: string }).type !== 'config_backup' && (
+                      <div className="small text-secondary">
+                        {pct !== null && active && `${pct}% · `}
+                        {j.progress.points.toLocaleString()} points
+                      </div>
+                    )}
+                  </td>
+                  <td>
+                    {j.files.map((f) => (
+                      <div key={f.name}>
+                        <a href={api.jobFileUrl(j.id, f.name)} download>
+                          <IconDownload size={16} className="me-1" />
+                          {f.name}
+                        </a>{' '}
+                        <span className="small text-secondary">{bytes(f.bytes)}</span>
+                      </div>
+                    ))}
+                  </td>
+                  <td className="text-end text-nowrap">
+                    {active ? (
+                      <Button size="sm" variant="outline-warning" onClick={() => cancel.mutate(j.id)}>
+                        <IconPlayerStop size={16} className="me-1" />
+                        Cancel
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="ghost-danger"
+                        title="Delete the job and its files"
+                        onClick={() => remove.mutate(j.id)}
+                      >
+                        <IconTrash size={16} />
+                      </Button>
+                    )}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </Table>
+      )}
+    </Card>
+  )
+}
+
+const DAY = 24 * 3600 * 1000
+const localInput = (ms: number) => new Date(ms - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+
+function ExportForm() {
+  const invalidate = useInvalidate()
+  const [metrics, setMetrics] = useState('')
+  const [tags, setTags] = useState('')
+  const [start, setStart] = useState(() => localInput(Date.now() - DAY))
+  const [end, setEnd] = useState('')
+  const [format, setFormat] = useState<'jsonl' | 'csv' | 'parquet'>('jsonl')
+  const [compression, setCompression] = useState<'zstd' | 'gzip' | 'none'>('zstd')
+  const start_ = useMutation({
+    mutationFn: () =>
+      api.startJob({
+        type: 'export',
+        metrics: parseMetrics(metrics),
+        tags: parseTags(tags),
+        start: new Date(start).getTime(),
+        end: end ? new Date(end).getTime() : undefined,
+        format,
+        compression: format === 'parquet' ? 'none' : compression,
+      }),
+    onSuccess: invalidate,
+  })
+  return (
+    <Card className="mb-3">
+      <Card.Header>
+        <Card.Title>
+          <IconDatabaseExport size={18} className="me-1" />
+          Export data
+        </Card.Title>
+      </Card.Header>
+      <Card.Body>
+        <Form
+          onSubmit={(e) => {
+            e.preventDefault()
+            start_.mutate()
+          }}
+        >
+          <Form.Group className="mb-2">
+            <Form.Label>Metrics</Form.Label>
+            <Form.Control
+              value={metrics}
+              onChange={(e) => setMetrics(e.target.value)}
+              placeholder="boiler.temp, line1.*"
+              required
+            />
+            <Form.Text>Names or patterns with *, separated by commas.</Form.Text>
+          </Form.Group>
+          <Form.Group className="mb-2">
+            <Form.Label>Tag filter (optional)</Form.Label>
+            <Form.Control as="textarea" rows={2} value={tags} onChange={(e) => setTags(e.target.value)} placeholder="site=plant1,plant2" />
+          </Form.Group>
+          <Row className="g-2 mb-2">
+            <Col sm={6}>
+              <Form.Label>From</Form.Label>
+              <Form.Control type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} required />
+            </Col>
+            <Col sm={6}>
+              <Form.Label>To (empty: now)</Form.Label>
+              <Form.Control type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} />
+            </Col>
+          </Row>
+          <Row className="g-2 mb-3">
+            <Col sm={6}>
+              <Form.Label>Format</Form.Label>
+              <Form.Select value={format} onChange={(e) => setFormat(e.target.value as typeof format)}>
+                <option value="jsonl">JSON lines (KairosDB compatible)</option>
+                <option value="csv">CSV</option>
+                <option value="parquet">Parquet</option>
+              </Form.Select>
+            </Col>
+            <Col sm={6}>
+              <Form.Label>Compression</Form.Label>
+              <Form.Select
+                value={format === 'parquet' ? 'zstd' : compression}
+                disabled={format === 'parquet'}
+                onChange={(e) => setCompression(e.target.value as typeof compression)}
+              >
+                <option value="zstd">zstd</option>
+                <option value="gzip">gzip</option>
+                <option value="none">none</option>
+              </Form.Select>
+            </Col>
+          </Row>
+          {start_.isError && <Alert variant="danger">{start_.error.message}</Alert>}
+          <Button type="submit" disabled={start_.isPending}>
+            Start export
+          </Button>
+        </Form>
+      </Card.Body>
+    </Card>
+  )
+}
+
+function ImportForm() {
+  const invalidate = useInvalidate()
+  const [file, setFile] = useState<File | null>(null)
+  const [format, setFormat] = useState<ImportFormat>('auto')
+  const [dryRun, setDryRun] = useState(true)
+  const upload = useMutation({ mutationFn: () => api.importFile(file!, format, dryRun), onSuccess: invalidate })
+  return (
+    <Card className="mb-3">
+      <Card.Header>
+        <Card.Title>
+          <IconDatabaseImport size={18} className="me-1" />
+          Import data
+        </Card.Title>
+      </Card.Header>
+      <Card.Body>
+        <p className="text-secondary small">
+          KairoX exports, KairosDB export files and write bodies, CSV and Parquet, plain or compressed. A point with the
+          same series and timestamp replaces the stored one.
+        </p>
+        <Form
+          onSubmit={(e) => {
+            e.preventDefault()
+            upload.mutate()
+          }}
+        >
+          <Form.Group className="mb-2">
+            <Form.Control type="file" onChange={(e) => setFile((e.target as HTMLInputElement).files?.[0] ?? null)} required />
+          </Form.Group>
+          <Row className="g-2 mb-2 align-items-center">
+            <Col sm={6}>
+              <Form.Select value={format} onChange={(e) => setFormat(e.target.value as ImportFormat)}>
+                <option value="auto">Detect the format</option>
+                <option value="jsonl">JSON lines</option>
+                <option value="json">KairosDB write body (JSON)</option>
+                <option value="csv">CSV</option>
+                <option value="parquet">Parquet</option>
+              </Form.Select>
+            </Col>
+            <Col sm={6}>
+              <Form.Check
+                id="import-dry-run"
+                label="Dry run: check only, write nothing"
+                checked={dryRun}
+                onChange={(e) => setDryRun(e.target.checked)}
+              />
+            </Col>
+          </Row>
+          {upload.isError && <Alert variant="danger">{upload.error.message}</Alert>}
+          <Button type="submit" disabled={!file || upload.isPending}>
+            {upload.isPending ? 'Uploading…' : dryRun ? 'Upload and check' : 'Upload and import'}
+          </Button>
+        </Form>
+      </Card.Body>
+    </Card>
+  )
+}
+
+function Backup() {
+  const invalidate = useInvalidate()
+  const [pass, setPass] = useState('')
+  const [pass2, setPass2] = useState('')
+  const [includeConfig, setIncludeConfig] = useState(true)
+  const backup = useMutation({
+    mutationFn: () => api.startJob({ type: 'config_backup', passphrase: pass, include_config: includeConfig }),
+    onSuccess: () => {
+      setPass('')
+      setPass2('')
+      return invalidate()
+    },
+  })
+
+  const [file, setFile] = useState<File | null>(null)
+  const [rpass, setRpass] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [report, setReport] = useState<RestoreReport | null>(null)
+  const restore = useMutation({
+    mutationFn: async (apply: boolean) =>
+      api.restoreConfig(await fileBase64(file!), rpass, apply ? confirm : undefined),
+    onSuccess: (r) => {
+      setReport(r)
+      if (r.applied) setConfirm('')
+    },
+  })
+
+  return (
+    <Card className="mb-3">
+      <Card.Header>
+        <Card.Title>
+          <IconShieldCheck size={18} className="me-1" />
+          Configuration and security backup
+        </Card.Title>
+      </Card.Header>
+      <Card.Body>
+        <p className="text-secondary small">
+          One encrypted file with the admin password hash, API key hashes and the config file. Keep the passphrase
+          safe: without it the file cannot be restored.
+        </p>
+        <Form
+          className="mb-4"
+          onSubmit={(e) => {
+            e.preventDefault()
+            backup.mutate()
+          }}
+        >
+          <Row className="g-2 mb-2">
+            <Col sm={6}>
+              <Form.Control
+                type="password"
+                placeholder="Passphrase (12+ characters)"
+                value={pass}
+                minLength={12}
+                onChange={(e) => setPass(e.target.value)}
+                autoComplete="new-password"
+                required
+              />
+            </Col>
+            <Col sm={6}>
+              <Form.Control
+                type="password"
+                placeholder="Repeat the passphrase"
+                value={pass2}
+                onChange={(e) => setPass2(e.target.value)}
+                isInvalid={pass2.length > 0 && pass2 !== pass}
+                autoComplete="new-password"
+                required
+              />
+            </Col>
+          </Row>
+          <Form.Check
+            id="backup-config"
+            className="mb-2"
+            label="Include the config file (it may contain the Cassandra password)"
+            checked={includeConfig}
+            onChange={(e) => setIncludeConfig(e.target.checked)}
+          />
+          {backup.isError && <Alert variant="danger">{backup.error.message}</Alert>}
+          <Button type="submit" disabled={pass.length < 12 || pass !== pass2 || backup.isPending}>
+            Start backup
+          </Button>
+        </Form>
+
+        <h4>Restore</h4>
+        <Form
+          onSubmit={(e) => {
+            e.preventDefault()
+            restore.mutate(false)
+          }}
+        >
+          <Row className="g-2 mb-2">
+            <Col sm={6}>
+              <Form.Control
+                type="file"
+                accept=".kxbackup"
+                onChange={(e) => {
+                  setFile((e.target as HTMLInputElement).files?.[0] ?? null)
+                  setReport(null)
+                }}
+                required
+              />
+            </Col>
+            <Col sm={6}>
+              <Form.Control
+                type="password"
+                placeholder="Passphrase"
+                value={rpass}
+                onChange={(e) => setRpass(e.target.value)}
+                autoComplete="off"
+                required
+              />
+            </Col>
+          </Row>
+          {restore.isError && <Alert variant="danger">{restore.error.message}</Alert>}
+          <Button type="submit" variant="outline-primary" disabled={!file || !rpass || restore.isPending}>
+            Preview
+          </Button>
+        </Form>
+        {report && (
+          <div className="mt-3">
+            <p className="mb-1">
+              Backup from {when(report.created)} (KairoX {report.kairox}): {report.added.length} records added,{' '}
+              {report.changed.length} changed, {report.removed.length} removed, {report.unchanged} unchanged.
+            </p>
+            {[...report.added.map((k) => `+ ${k}`), ...report.changed.map((k) => `~ ${k}`), ...report.removed.map((k) => `- ${k}`)]
+              .length > 0 && (
+              <pre className="small">
+                {[...report.added.map((k) => `+ ${k}`), ...report.changed.map((k) => `~ ${k}`), ...report.removed.map((k) => `- ${k}`)].join('\n')}
+              </pre>
+            )}
+            {report.config && (
+              <details className="mb-2">
+                <summary>Config file in the backup (copy it into place by hand)</summary>
+                <pre className="small">{report.config}</pre>
+              </details>
+            )}
+            {report.applied ? (
+              <Alert variant="success">Restored. API keys and the admin password now match the backup.</Alert>
+            ) : (
+              <Row className="g-2 align-items-center">
+                <Col sm={6}>
+                  <Form.Control
+                    placeholder="Type RESTORE to apply"
+                    value={confirm}
+                    onChange={(e) => setConfirm(e.target.value)}
+                  />
+                </Col>
+                <Col sm={6}>
+                  <Button variant="danger" disabled={confirm !== 'RESTORE' || restore.isPending} onClick={() => restore.mutate(true)}>
+                    Restore now
+                  </Button>
+                </Col>
+              </Row>
+            )}
+          </div>
+        )}
+      </Card.Body>
+    </Card>
+  )
+}
+
+export default function Jobs() {
+  const auth = useAuth()
+  return (
+    <>
+      <div className="page-header mb-3">
+        <h2 className="page-title">Jobs</h2>
+        <div className="text-secondary">
+          Exports, imports and backups run in the background at low priority. Leave this page and come back later;
+          finished files can be downloaded for 7 days.
+        </div>
+      </div>
+      <JobList />
+      <Row>
+        <Col lg={6}>
+          <ExportForm />
+        </Col>
+        <Col lg={6}>
+          <ImportForm />
+        </Col>
+      </Row>
+      {auth.isAdmin && <Backup />}
+    </>
+  )
+}

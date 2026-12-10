@@ -1,0 +1,262 @@
+//! Background job endpoints (served with the UI and admin endpoints).
+//!
+//! | Endpoint                                  | Needs | Notes                                      |
+//! |-------------------------------------------|-------|--------------------------------------------|
+//! | `GET    /api/v1/jobs`                     | read  | your jobs (an admin sees every job)        |
+//! | `POST   /api/v1/jobs`                     | read  | `{type: "export", ...}`; `config_backup` needs admin |
+//! | `POST   /api/v1/jobs/import`              | write | body: the file; `?format=&dry_run=&file_name=` |
+//! | `GET    /api/v1/jobs/{id}`                | read  | one job                                    |
+//! | `POST   /api/v1/jobs/{id}/cancel`         | read  | stop a queued or running job               |
+//! | `DELETE /api/v1/jobs/{id}`                | read  | cancel and delete with its files           |
+//! | `GET    /api/v1/jobs/{id}/files/{name}`   | read  | download a finished job's file             |
+//! | `POST   /api/v1/config/restore`           | admin | `{file, passphrase, confirm}`; preview unless `confirm` is `RESTORE` |
+//!
+//! "Read" is checked by the middleware; the handlers add the rest: a job
+//! belongs to whoever started it, and only an admin sees other people's.
+
+use axum::{
+    Json, Router,
+    body::{Body, Bytes},
+    extract::{Path, Query, Request, State},
+    http::{HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use base64::Engine;
+use futures::StreamExt;
+use kairox_auth::{Need, Principal, Security};
+use kairox_jobs::import::{ImportFormat, ImportSpec, UPLOAD};
+use kairox_jobs::{Job, JobSpec, Jobs, SubmitError};
+use serde::Deserialize;
+use serde_json::json;
+use std::sync::Arc;
+use tokio::io::AsyncWriteExt;
+
+/// Largest import upload. GUESS: 16 GiB; the file is streamed to disk.
+const UPLOAD_LIMIT: usize = 16 << 30;
+
+#[derive(Clone)]
+pub struct JobsState {
+    pub jobs: Jobs,
+    pub security: Arc<Security>,
+}
+
+pub fn routes(st: JobsState) -> Router {
+    Router::new()
+        .route("/api/v1/jobs", get(list).post(submit))
+        .route("/api/v1/jobs/import", post(import).layer(axum::extract::DefaultBodyLimit::max(UPLOAD_LIMIT)))
+        .route("/api/v1/jobs/{id}", get(one).delete(remove))
+        .route("/api/v1/jobs/{id}/cancel", post(cancel))
+        .route("/api/v1/jobs/{id}/files/{name}", get(download))
+        .route("/api/v1/config/restore", post(restore))
+        .with_state(st)
+}
+
+fn err(code: StatusCode, m: impl ToString) -> Response {
+    (code, Json(json!({ "errors": [m.to_string()] }))).into_response()
+}
+
+fn submit_error(e: SubmitError) -> Response {
+    match e {
+        SubmitError::Invalid(m) => err(StatusCode::BAD_REQUEST, m),
+        SubmitError::Storage(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+fn principal(req: &Request) -> Principal {
+    req.extensions().get::<Principal>().cloned().unwrap_or(Principal::Anonymous)
+}
+
+/// The owner label stored on a job.
+pub fn owner(p: &Principal) -> String {
+    match p {
+        Principal::Admin => "admin".into(),
+        Principal::ApiKey { id, .. } => format!("api_key:{id}"),
+        Principal::Anonymous => "anonymous".into(),
+    }
+}
+
+fn allowed(st: &JobsState, p: &Principal, need: Need) -> Result<(), Response> {
+    st.security.authorize(p, need).map_err(|e| match e {
+        kairox_auth::AuthError::Unauthenticated(m) => err(StatusCode::UNAUTHORIZED, m),
+        kairox_auth::AuthError::Forbidden(m) => err(StatusCode::FORBIDDEN, m),
+    })
+}
+
+/// The job, if `p` may see it (404 otherwise, so ids do not leak).
+fn visible(st: &JobsState, p: &Principal, id: &str) -> Result<Job, Response> {
+    st.jobs
+        .get(id)
+        .filter(|j| *p == Principal::Admin || j.owner == owner(p))
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no such job: {id}")))
+}
+
+async fn list(State(st): State<JobsState>, req: Request) -> Response {
+    let p = principal(&req);
+    let me = owner(&p);
+    let jobs: Vec<Job> = st.jobs.list().into_iter().filter(|j| p == Principal::Admin || j.owner == me).collect();
+    Json(json!({ "jobs": jobs })).into_response()
+}
+
+async fn submit(State(st): State<JobsState>, req: Request) -> Response {
+    let p = principal(&req);
+    let body = match axum::body::to_bytes(req.into_body(), 1 << 20).await {
+        Ok(b) => b,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
+    let spec: JobSpec = match serde_json::from_slice(&body) {
+        Ok(s) => s,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("Invalid job: {e}")),
+    };
+    let need = match spec {
+        JobSpec::Export(_) => Need::Read,
+        JobSpec::Import(_) => return err(StatusCode::BAD_REQUEST, "upload imports to /api/v1/jobs/import"),
+        JobSpec::ConfigBackup(_) => Need::Admin,
+    };
+    if let Err(r) = allowed(&st, &p, need) {
+        return r;
+    }
+    match st.jobs.submit(spec, &owner(&p)).await {
+        Ok(j) => (StatusCode::ACCEPTED, Json(j)).into_response(),
+        Err(e) => submit_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ImportParams {
+    #[serde(default)]
+    format: ImportFormat,
+    #[serde(default)]
+    dry_run: bool,
+    file_name: Option<String>,
+}
+
+async fn import(State(st): State<JobsState>, Query(q): Query<ImportParams>, req: Request) -> Response {
+    let p = principal(&req);
+    if let Err(r) = allowed(&st, &p, Need::Write) {
+        return r;
+    }
+    let (id, dir) = match st.jobs.new_id() {
+        Ok(x) => x,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let path = dir.join(UPLOAD);
+    let saved = async {
+        let mut f = tokio::fs::File::create(&path).await?;
+        let mut stream = req.into_body().into_data_stream();
+        let mut n = 0u64;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(std::io::Error::other)?;
+            n += chunk.len() as u64;
+            f.write_all(&chunk).await?;
+        }
+        f.sync_all().await?;
+        Ok::<u64, std::io::Error>(n)
+    }
+    .await;
+    match saved {
+        Ok(0) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return err(StatusCode::BAD_REQUEST, "the uploaded file is empty");
+        }
+        Ok(_) => {}
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return err(StatusCode::BAD_REQUEST, format!("upload failed: {e}"));
+        }
+    }
+    let spec = ImportSpec { format: q.format, dry_run: q.dry_run, file_name: q.file_name };
+    match st.jobs.submit_with_id(id, JobSpec::Import(spec), &owner(&p)).await {
+        Ok(j) => (StatusCode::ACCEPTED, Json(j)).into_response(),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            submit_error(e)
+        }
+    }
+}
+
+async fn one(State(st): State<JobsState>, Path(id): Path<String>, req: Request) -> Response {
+    match visible(&st, &principal(&req), &id) {
+        Ok(j) => Json(j).into_response(),
+        Err(r) => r,
+    }
+}
+
+async fn cancel(State(st): State<JobsState>, Path(id): Path<String>, req: Request) -> Response {
+    if let Err(r) = visible(&st, &principal(&req), &id) {
+        return r;
+    }
+    if st.jobs.cancel(&id) {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        err(StatusCode::CONFLICT, "the job has already finished")
+    }
+}
+
+async fn remove(State(st): State<JobsState>, Path(id): Path<String>, req: Request) -> Response {
+    if let Err(r) = visible(&st, &principal(&req), &id) {
+        return r;
+    }
+    match st.jobs.delete(&id).await {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn download(State(st): State<JobsState>, Path((id, name)): Path<(String, String)>, req: Request) -> Response {
+    if let Err(r) = visible(&st, &principal(&req), &id) {
+        return r;
+    }
+    let Some(path) = st.jobs.file(&id, &name) else {
+        return err(StatusCode::NOT_FOUND, format!("no such file: {name}"));
+    };
+    let (parts, _) = req.into_parts();
+    let req = Request::from_parts(parts, Body::empty());
+    let Ok(r) = tower::ServiceExt::oneshot(tower_http::services::ServeFile::new(path), req).await;
+    let mut res = r.into_response();
+    if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
+        res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+    }
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+#[derive(Deserialize)]
+struct RestoreRequest {
+    /// The backup file, base64.
+    file: String,
+    passphrase: String,
+    /// `RESTORE` applies; anything else only previews.
+    confirm: Option<String>,
+}
+
+async fn restore(State(st): State<JobsState>, req: Request) -> Response {
+    let p = principal(&req);
+    if let Err(r) = allowed(&st, &p, Need::Admin) {
+        return r;
+    }
+    let body: Bytes = match axum::body::to_bytes(req.into_body(), 16 << 20).await {
+        Ok(b) => b,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
+    let r: RestoreRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("Invalid json: {e}")),
+    };
+    let Ok(file) = base64::engine::general_purpose::STANDARD.decode(r.file.trim()) else {
+        return err(StatusCode::BAD_REQUEST, "file must be base64");
+    };
+    let apply = r.confirm.as_deref() == Some("RESTORE");
+    match kairox_jobs::backup::restore(st.jobs.security_records().as_ref(), &file, &r.passphrase, apply).await {
+        Ok(report) => {
+            if apply {
+                tracing::warn!("security records restored from a backup");
+                if let Err(e) = st.security.reload().await {
+                    return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+                }
+            }
+            Json(report).into_response()
+        }
+        Err(e) => submit_error(e),
+    }
+}

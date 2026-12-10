@@ -124,6 +124,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/config/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview or apply a configuration backup (admin). */
+        post: operations["config_restore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/datapoints": {
         parameters: {
             query?: never;
@@ -218,6 +235,93 @@ export interface paths {
         };
         /** Status lines, including the WAL backlog. No credentials needed. */
         get: operations["health_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Your jobs, newest first (an admin sees every job). */
+        get: operations["list_jobs"];
+        put?: never;
+        /** Start an export or a configuration backup. */
+        post: operations["submit_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload a file and import it (needs write access). The body is the file. */
+        post: operations["import_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One job. */
+        get: operations["get_job"];
+        put?: never;
+        post?: never;
+        /** Cancel if needed and delete the job with its files. */
+        delete: operations["delete_job"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop a queued or running job. */
+        post: operations["cancel_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{id}/files/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download a file of a finished job. */
+        get: operations["job_file"];
         put?: never;
         post?: never;
         delete?: never;
@@ -397,11 +501,69 @@ export interface components {
         Errors: {
             errors: string[];
         };
+        /** @enum {string} */
+        ExportCompression: "zstd" | "gzip" | "none";
+        /** @enum {string} */
+        ExportFormat: "jsonl" | "csv" | "parquet";
         GroupBy: {
             /** @description `tag` (time, value and bin groupers come in phase 2). */
             name: string;
             tags: string[];
         };
+        /** @enum {string} */
+        ImportFormat: "auto" | "jsonl" | "json" | "csv" | "parquet";
+        Job: {
+            id: string;
+            /**
+             * @description What the job does: the request that started it, with a `type`
+             *     (`export`, `import` or `config_backup`).
+             */
+            spec: Record<string, never>;
+            status: components["schemas"]["JobStatus"];
+            /** @description `admin`, `api_key:<id>` or `anonymous`. */
+            owner: string;
+            /** Format: int64 */
+            created: number;
+            /** Format: int64 */
+            started?: number | null;
+            /** Format: int64 */
+            finished?: number | null;
+            /**
+             * Format: int64
+             * @description When the job and its files are deleted.
+             */
+            expires?: number | null;
+            progress: components["schemas"]["JobProgress"];
+            files: components["schemas"]["JobFile"][];
+            error?: string | null;
+            /**
+             * @description Export: metrics, points, missing names. Import: points, metrics,
+             *     rejected, errors. Backup: records, config_included.
+             */
+            summary: Record<string, never>;
+        };
+        JobFile: {
+            name: string;
+            /** Format: int64 */
+            bytes: number;
+            sha256: string;
+        };
+        JobList: {
+            jobs: components["schemas"]["Job"][];
+        };
+        JobProgress: {
+            /** Format: int64 */
+            done: number;
+            /**
+             * Format: int64
+             * @description 0 until known.
+             */
+            total: number;
+            /** Format: int64 */
+            points: number;
+        };
+        /** @enum {string} */
+        JobStatus: "queued" | "running" | "succeeded" | "failed" | "cancelled";
         KeyList: {
             keys: components["schemas"]["ApiKey"][];
         };
@@ -468,6 +630,36 @@ export interface components {
              */
             sample_size: number;
             results: components["schemas"]["SeriesResult"][];
+        };
+        /** @description A job to start. `export` needs read access; `config_backup` needs admin. */
+        NewJob: {
+            /** @description Metric names or `*` patterns. */
+            metrics: string[];
+            /** @description Tag filter: each tag maps to accepted values. */
+            tags?: {
+                [key: string]: string[];
+            } | null;
+            /**
+             * Format: int64
+             * @description Milliseconds since the epoch, inclusive.
+             */
+            start: number;
+            /**
+             * Format: int64
+             * @description Inclusive; defaults to now.
+             */
+            end?: number | null;
+            format?: components["schemas"]["ExportFormat"] | null;
+            compression?: components["schemas"]["ExportCompression"] | null;
+            /** @enum {string} */
+            type: "export";
+        } | {
+            /** @description At least 12 characters. Never stored or returned. */
+            passphrase: string;
+            /** @description Include the node's config file. Default true. */
+            include_config?: boolean | null;
+            /** @enum {string} */
+            type: "config_backup";
         };
         NewKey: {
             name: string;
@@ -542,6 +734,27 @@ export interface components {
             /** Format: int64 */
             value: number;
             unit: components["schemas"]["TimeUnit"];
+        };
+        RestoreReport: {
+            /** Format: int64 */
+            created: number;
+            kairox: string;
+            /** @description Record keys only; values stay secret. */
+            added: string[];
+            changed: string[];
+            removed: string[];
+            /** Format: int64 */
+            unchanged: number;
+            /** @description The config file in the backup, to copy into place by hand. */
+            config?: string | null;
+            applied: boolean;
+        };
+        RestoreRequest: {
+            /** @description The `.kxbackup` file, base64. */
+            file: string;
+            passphrase: string;
+            /** @description `RESTORE` applies the backup; anything else only previews it. */
+            confirm?: string | null;
         };
         Results: {
             results: string[];
@@ -795,6 +1008,45 @@ export interface operations {
             };
         };
     };
+    config_restore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreReport"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
     write: {
         parameters: {
             query?: never;
@@ -977,6 +1229,233 @@ export interface operations {
                 };
                 content: {
                     "application/json": string[];
+                };
+            };
+        };
+    };
+    list_jobs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobList"];
+                };
+            };
+        };
+    };
+    submit_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewJob"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    import_job: {
+        parameters: {
+            query?: {
+                /** @description Default auto */
+                format?: components["schemas"]["ImportFormat"];
+                /** @description Check only, write nothing */
+                dry_run?: boolean;
+                /** @description Shown on the job */
+                file_name?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    get_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    delete_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    cancel_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cancelling */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    job_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
                 };
             };
         };

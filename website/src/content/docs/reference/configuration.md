@@ -79,6 +79,17 @@ kairox`) after renewing the files. See [TLS](../../security/tls/).
 
 See [Write-ahead log](../../architecture/wal/).
 
+## `[jobs]`
+
+Background jobs: [export, import and backup](../../api/jobs/).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `dir` | `<data_dir>/jobs` | Job files (exports, uploads, backups). Use a shared volume when several nodes serve the UI. |
+| `max_concurrent` | `1` | Jobs running at once; the rest wait |
+| `points_per_sec` | `500000` | Points per second each job may read or write (0 = no limit) |
+| `retention_days` | `7` | Days finished jobs and their files are kept |
+
 ## `[security]`
 
 | Key | Default | Meaning |

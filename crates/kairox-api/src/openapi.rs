@@ -23,18 +23,21 @@ use utoipa::{OpenApi, ToSchema};
     paths(
         write, query, query_tags, delete_points, delete_metric, metric_names, tag_names, tag_values, version,
         health_check, health_status, metrics, auth_status, auth_setup, auth_login, auth_logout, auth_password,
-        list_keys, create_key, revoke_key
+        list_keys, create_key, revoke_key, list_jobs, submit_job, import_job, get_job, cancel_job, delete_job,
+        job_file, config_restore
     ),
     components(schemas(
         Metric, DataPoint, Quality, QueryRequest, MetricQuery, RelativeTime, TimeUnit, GroupBy, Aggregator,
         QueryResponse, MetricResult, SeriesResult, Errors, Results, Version, AuthStatus, AccessMode, Principal,
-        Permission, ApiKey, NewKey, CreatedKey, KeyList, Setup, Login, PasswordChange
+        Permission, ApiKey, NewKey, CreatedKey, KeyList, Setup, Login, PasswordChange, NewJob, ExportFormat,
+        ExportCompression, ImportFormat, JobStatus, JobProgress, JobFile, Job, JobList, RestoreRequest, RestoreReport
     )),
     modifiers(&Security),
     tags(
         (name = "data", description = "Writing, querying and deleting data points"),
         (name = "metadata", description = "Metric and tag names, version, health"),
-        (name = "security", description = "Login, admin password and API keys")
+        (name = "security", description = "Login, admin password and API keys"),
+        (name = "jobs", description = "Background export, import and configuration backup")
     )
 )]
 pub struct ApiDoc;
@@ -295,6 +298,134 @@ pub struct PasswordChange {
     pub new: String,
 }
 
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportFormat {
+    Jsonl,
+    Csv,
+    Parquet,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportCompression {
+    Zstd,
+    Gzip,
+    None,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ImportFormat {
+    Auto,
+    Jsonl,
+    Json,
+    Csv,
+    Parquet,
+}
+
+/// A job to start. `export` needs read access; `config_backup` needs admin.
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum NewJob {
+    Export {
+        /// Metric names or `*` patterns.
+        metrics: Vec<String>,
+        /// Tag filter: each tag maps to accepted values.
+        tags: Option<std::collections::BTreeMap<String, Vec<String>>>,
+        /// Milliseconds since the epoch, inclusive.
+        start: i64,
+        /// Inclusive; defaults to now.
+        end: Option<i64>,
+        format: Option<ExportFormat>,
+        /// For jsonl and csv (default zstd); Parquet compresses inside.
+        compression: Option<ExportCompression>,
+    },
+    ConfigBackup {
+        /// At least 12 characters. Never stored or returned.
+        passphrase: String,
+        /// Include the node's config file. Default true.
+        include_config: Option<bool>,
+    },
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct JobProgress {
+    pub done: u64,
+    /// 0 until known.
+    pub total: u64,
+    pub points: u64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct JobFile {
+    pub name: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Job {
+    pub id: String,
+    /// What the job does: the request that started it, with a `type`
+    /// (`export`, `import` or `config_backup`).
+    #[schema(value_type = Object)]
+    pub spec: J,
+    pub status: JobStatus,
+    /// `admin`, `api_key:<id>` or `anonymous`.
+    pub owner: String,
+    pub created: i64,
+    pub started: Option<i64>,
+    pub finished: Option<i64>,
+    /// When the job and its files are deleted.
+    pub expires: Option<i64>,
+    pub progress: JobProgress,
+    pub files: Vec<JobFile>,
+    pub error: Option<String>,
+    /// Export: metrics, points, missing names. Import: points, metrics,
+    /// rejected, errors. Backup: records, config_included.
+    #[schema(value_type = Object)]
+    pub summary: Option<J>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct JobList {
+    pub jobs: Vec<Job>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct RestoreRequest {
+    /// The `.kxbackup` file, base64.
+    pub file: String,
+    pub passphrase: String,
+    /// `RESTORE` applies the backup; anything else only previews it.
+    pub confirm: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct RestoreReport {
+    pub created: i64,
+    pub kairox: String,
+    /// Record keys only; values stay secret.
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+    pub unchanged: u64,
+    /// The config file in the backup, to copy into place by hand.
+    pub config: Option<String>,
+    pub applied: bool,
+}
+
 // ---- paths ---------------------------------------------------------------
 
 /// Write data points (JSON, optionally gzip). One metric object or an array.
@@ -412,3 +543,57 @@ fn create_key() {}
     params(("id" = String, Path, description = "Key id")),
     responses((status = 204, description = "Revoked"), (status = 404, body = Errors)), security(("basic" = [])))]
 fn revoke_key() {}
+
+/// Your jobs, newest first (an admin sees every job).
+#[utoipa::path(get, path = "/api/v1/jobs", tag = "jobs", responses((status = 200, body = JobList)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn list_jobs() {}
+
+/// Start an export or a configuration backup.
+#[utoipa::path(post, path = "/api/v1/jobs", tag = "jobs", request_body = NewJob,
+    responses((status = 202, body = Job), (status = 400, body = Errors), (status = 403, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn submit_job() {}
+
+/// Upload a file and import it (needs write access). The body is the file.
+#[utoipa::path(post, path = "/api/v1/jobs/import", tag = "jobs",
+    params(
+        ("format" = Option<ImportFormat>, Query, description = "Default auto"),
+        ("dry_run" = Option<bool>, Query, description = "Check only, write nothing"),
+        ("file_name" = Option<String>, Query, description = "Shown on the job")
+    ),
+    request_body(content = Vec<u8>, content_type = "application/octet-stream"),
+    responses((status = 202, body = Job), (status = 400, body = Errors), (status = 403, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn import_job() {}
+
+/// One job.
+#[utoipa::path(get, path = "/api/v1/jobs/{id}", tag = "jobs", params(("id" = String, Path)),
+    responses((status = 200, body = Job), (status = 404, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn get_job() {}
+
+/// Stop a queued or running job.
+#[utoipa::path(post, path = "/api/v1/jobs/{id}/cancel", tag = "jobs", params(("id" = String, Path)),
+    responses((status = 204, description = "Cancelling"), (status = 409, body = Errors), (status = 404, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn cancel_job() {}
+
+/// Cancel if needed and delete the job with its files.
+#[utoipa::path(delete, path = "/api/v1/jobs/{id}", tag = "jobs", params(("id" = String, Path)),
+    responses((status = 204, description = "Deleted"), (status = 404, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn delete_job() {}
+
+/// Download a file of a finished job.
+#[utoipa::path(get, path = "/api/v1/jobs/{id}/files/{name}", tag = "jobs",
+    params(("id" = String, Path), ("name" = String, Path)),
+    responses((status = 200, content_type = "application/octet-stream", body = Vec<u8>), (status = 404, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn job_file() {}
+
+/// Preview or apply a configuration backup (admin).
+#[utoipa::path(post, path = "/api/v1/config/restore", tag = "jobs", request_body = RestoreRequest,
+    responses((status = 200, body = RestoreReport), (status = 400, body = Errors), (status = 403, body = Errors)),
+    security(("basic" = [])))]
+fn config_restore() {}

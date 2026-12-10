@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 fn app(mode: AccessMode) -> (Router, Arc<Security>) {
     let security = Arc::new(Security::in_memory(mode));
-    let opts = ApiOptions { security: security.clone(), secure_cookie: true, ui_dir: None, admin: true };
+    let opts = ApiOptions { security: security.clone(), secure_cookie: true, ui_dir: None, admin: true, jobs: None };
     (router_with(Api::new(Arc::new(MemoryStore::new()), Limits::default()), opts), security)
 }
 
@@ -162,7 +162,8 @@ async fn ui_is_served_but_unknown_api_paths_are_404() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("index.html"), "<html>ui</html>").unwrap();
     let security = Arc::new(Security::in_memory(AccessMode::Passwordless));
-    let opts = ApiOptions { security, secure_cookie: false, ui_dir: Some(dir.path().to_path_buf()), admin: true };
+    let opts =
+        ApiOptions { security, secure_cookie: false, ui_dir: Some(dir.path().to_path_buf()), admin: true, jobs: None };
     let app = router_with(Api::new(Arc::new(MemoryStore::new()), Limits::default()), opts);
     let res =
         tower::ServiceExt::oneshot(app.clone(), req("GET", "/explorer/deep/link", None, None, None)).await.unwrap();

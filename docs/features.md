@@ -24,6 +24,8 @@ level), 🚧 in progress, ⏳ planned.
 | Query cache, kill query | 2 | ⏳ |
 | Golden tests against a real KairosDB 1.3 | 0 | ⏳ |
 | Import from an existing KairosDB keyspace | 2 | ⏳ |
+| Export to JSON lines (KairosDB export format), CSV or Parquet as a background job | 2 | ✅ |
+| Import KairoX and KairosDB export files, write bodies, CSV and Parquet, with dry run | 2 | ✅ |
 | Graphite ingest | — | Dropped ([ADR 0003](adr/0003-drop-graphite.md)) |
 
 ## Storage
@@ -46,6 +48,7 @@ level), 🚧 in progress, ⏳ planned.
 | Query explorer replacing KairosDB `index.html` | 1 | ✅ (tag filters, group by, aggregator chain, uPlot charts, shareable URL) |
 | Rollups pages | 2 | ⏳ |
 | Security page: API keys, admin password | 1 | ✅ |
+| Jobs page: export, import, backup, progress, downloads | 2 | ✅ |
 | Settings and connectors pages | 2 | ⏳ |
 | Cluster page (nodes, shards, buffers) | 3 | ⏳ |
 
@@ -102,4 +105,7 @@ Historical Access server, Modbus TCP.
 | Graceful shutdown on SIGTERM | 0 | ✅ |
 | Prometheus metrics endpoint (`GET /metrics`) | 1 | ✅ |
 | Query slots so heavy queries never hold up writes; optional separate UI/admin port | 1 | ✅ |
+| Encrypted configuration and security backup, with preview and restore | 2 | ✅ |
+| Scheduled jobs, job files in S3, Azure or GCS | 2 | ⏳ |
+| Cassandra snapshot backup and restore from the UI | 3 | ⏳ |
 | Helm chart | 3 | ⏳ |

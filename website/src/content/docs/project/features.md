@@ -27,6 +27,8 @@ description: Every planned KairoX feature with its phase and current status.
 | Metadata, features and admin APIs | 2 | <span class="kx-plan">Planned</span> |
 | Query cache, kill query | 2 | <span class="kx-plan">Planned</span> |
 | Import from an existing KairosDB keyspace | 2 | <span class="kx-plan">Planned</span> |
+| Export to JSON lines (KairosDB export format), CSV or Parquet as a background job | 2 | <span class="kx-ok">Done</span> |
+| Import KairoX and KairosDB export files, write bodies, CSV and Parquet, with dry run | 2 | <span class="kx-ok">Done</span> |
 | Graphite ingest | — | Dropped |
 
 ## Storage
@@ -48,6 +50,7 @@ description: Every planned KairoX feature with its phase and current status.
 | App shell (React, Vite, Tabler, light and dark) | 0 | <span class="kx-wip">In progress</span> |
 | Query explorer | 1 | <span class="kx-ok">Done</span> |
 | Setup, login, API key and password pages | 1 | <span class="kx-ok">Done</span> |
+| Jobs page: export, import, backup, progress, downloads | 2 | <span class="kx-ok">Done</span> |
 | Rollups pages | 2 | <span class="kx-plan">Planned</span> |
 | Settings and connectors pages | 2 | <span class="kx-plan">Planned</span> |
 | Cluster page (nodes, shards, buffers) | 3 | <span class="kx-plan">Planned</span> |
@@ -100,4 +103,7 @@ description: Every planned KairoX feature with its phase and current status.
 | Graceful shutdown on SIGTERM, TLS reload on SIGHUP | 0–1 | <span class="kx-ok">Done</span> |
 | Prometheus metrics endpoint (`GET /metrics`) | 1 | <span class="kx-ok">Done</span> |
 | Query slots so heavy queries never hold up writes; optional separate UI/admin port | 1 | <span class="kx-ok">Done</span> |
+| Encrypted configuration and security backup, with preview and restore | 2 | <span class="kx-ok">Done</span> |
+| Scheduled jobs, job files in S3, Azure or GCS | 2 | <span class="kx-plan">Planned</span> |
+| Cassandra snapshot backup and restore from the UI | 3 | <span class="kx-plan">Planned</span> |
 | Helm chart | 3 | <span class="kx-plan">Planned</span> |

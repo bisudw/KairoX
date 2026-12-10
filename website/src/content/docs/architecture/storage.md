@@ -27,6 +27,7 @@ follow in phase 4.
 | `series_rows` | Which time rows exist for a series |
 | `points` | One row per point, partitioned in rows of three weeks per series |
 | `string_index` | Metric names, tag names and tag values for listings |
+| `jobs` | Background job records (export, import, backup), one JSON document per job |
 
 A series ID is the XXH3-64 hash of the metric name and tags. Compressed point
 blocks (Gorilla encoding) are the next storage optimisation and will also let

@@ -25,6 +25,7 @@
 //! `GET /api/v1/openapi.json`.
 
 pub mod auth;
+pub mod jobs;
 pub mod metrics;
 pub mod openapi;
 pub mod tls;
@@ -119,6 +120,9 @@ pub struct ApiOptions {
     /// Serve the login, password and API key endpoints. Off on the data
     /// listener when a separate admin listener is configured.
     pub admin: bool,
+    /// Background jobs (export, import, backup), served with the admin
+    /// endpoints. `None` serves no job endpoints.
+    pub jobs: Option<kairox_jobs::Jobs>,
 }
 
 /// The API in passwordless mode with in-memory security records and no UI
@@ -131,6 +135,7 @@ pub fn router(store: AppState) -> Router {
             secure_cookie: false,
             ui_dir: None,
             admin: true,
+            jobs: None,
         },
     )
 }
@@ -140,6 +145,9 @@ pub fn router_with(api: Arc<Api>, opts: ApiOptions) -> Router {
     let mut app = data_routes(api);
     if opts.admin {
         app = app.merge(auth::routes(auth_state.clone()));
+        if let Some(j) = opts.jobs {
+            app = app.merge(jobs::routes(jobs::JobsState { jobs: j, security: opts.security.clone() }));
+        }
     }
     // Unknown API paths answer 404 JSON, never the UI's index.html.
     app = app.route("/api/{*rest}", axum::routing::any(api_not_found));

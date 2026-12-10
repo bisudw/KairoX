@@ -8,6 +8,14 @@ All notable changes to KairoX are recorded here. The format follows
 
 ### Added
 
+- Background jobs (`kairox-jobs`, ADR 0011) with a Jobs page in the UI:
+  exports to JSON lines (KairosDB's export format), CSV or Parquet with
+  zstd or gzip and a checksum manifest; imports of those files, KairosDB
+  export files and write bodies, with a dry run and an error report; an
+  encrypted configuration and security backup (AES-256-GCM, Argon2id) with
+  a preview before restore. Jobs run at low priority, can be cancelled,
+  survive restarts and are deleted after 7 days. New `[jobs]` settings and
+  `<keyspace>.jobs` table.
 - Cassandra 5.0.7+ backend (`kairox-storage-cassandra`): schema creation,
   series and tag index (roaring bitmaps), 3-week point rows, deletes, lazy
   connect so a node starts while Cassandra is down. Passes the conformance suite.

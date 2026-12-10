@@ -62,6 +62,13 @@ segment_bytes = 67108864              # 64 MiB
 sync = "fsync"                        # fsync | os
 replay_points_per_sec = 0             # cap on catch-up rate into Cassandra (0 = none)
 
+# Background jobs: export, import, configuration backup.
+[jobs]
+# dir = "/var/lib/kairox/jobs"        # default: <data_dir>/jobs; shared volume with several UI nodes
+max_concurrent = 1                    # jobs at once; the rest wait
+points_per_sec = 500000               # per job, so jobs never crowd out ingest (0 = no limit)
+retention_days = 7                    # finished jobs and their files are deleted after this
+
 [security]
 # passwordless: anyone who can reach the port reads and writes (KairosDB behaviour)
 # mixed:        same as passwordless until per-metric ACLs arrive (phase 2)

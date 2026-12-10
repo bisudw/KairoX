@@ -33,7 +33,7 @@ fn auth(c: &mut Criterion) {
         });
         let app = router_with(
             Api::new(Arc::new(MemoryStore::new()), Limits::default()),
-            ApiOptions { security, secure_cookie: false, ui_dir: None, admin: true },
+            ApiOptions { security, secure_cookie: false, ui_dir: None, admin: true, jobs: None },
         );
         let variants: Vec<(&str, Option<String>)> = if mode == AccessMode::Passwordless {
             vec![("none", None)]
