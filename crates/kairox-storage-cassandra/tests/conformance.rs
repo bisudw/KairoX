@@ -86,3 +86,32 @@ async fn security_records() {
     assert_eq!(store.kv_list().await.unwrap().len(), 1);
     drop_keyspace(&store).await;
 }
+
+/// TLS to Cassandra. Set `KAIROX_TEST_CASSANDRA_CA` to the CA that signed
+/// the node certificate. The test certificate names a host, not the IP the
+/// driver connects to, so hostname checks must fail and `verify_hostname =
+/// false` must succeed.
+#[tokio::test]
+async fn tls_connection() {
+    let (Some(cp), Ok(ca)) = (contact(), std::env::var("KAIROX_TEST_CASSANDRA_CA")) else {
+        eprintln!("KAIROX_TEST_CASSANDRA or KAIROX_TEST_CASSANDRA_CA not set; skipping");
+        return;
+    };
+    let tls = |verify_hostname| kairox_storage_cassandra::tls::CassandraTls {
+        ca_file: ca.clone().into(),
+        cert_file: None,
+        key_file: None,
+        verify_hostname,
+    };
+    let mut cfg = config(cp.clone(), "tls");
+    cfg.tls = Some(tls(true));
+    assert!(CassandraStore::connect(cfg).await.is_err(), "name check must reject a certificate without the IP");
+
+    let mut cfg = config(cp, "tls");
+    cfg.tls = Some(tls(false));
+    let store = CassandraStore::connect(cfg).await.expect("connect over tls");
+    kairox_storage::MetaStore::health(&store).await.unwrap();
+    store.kv_put("k", "v").await.unwrap();
+    assert_eq!(store.kv_list().await.unwrap(), vec![("k".to_string(), "v".to_string())]);
+    drop_keyspace(&store).await;
+}

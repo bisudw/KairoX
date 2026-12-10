@@ -81,9 +81,31 @@ in `crates/kairox-storage-cassandra/src/lib.rs`.
 ## Security
 
 Access mode (passwordless, mixed, authenticated) plus a mandatory admin
-password. Credentials, API keys, ACL rules, sessions and the audit log live in
-the Cassandra keyspace `kairos_security`, cached on every node. See
-[ADR 0006](adr/0006-security-model.md).
+password. See [ADR 0006](adr/0006-security-model.md).
+
+Phase 1 as built:
+
+- The admin password hash (Argon2id, m=19 MiB, t=2, p=1) and API key
+  records (SHA-256 of the key, name, permission) are JSON values in
+  `kairos_security.kv` (k text PRIMARY KEY, v text), read and written at
+  LOCAL_QUORUM in the write datacenter. The memory backend keeps them in
+  `<data_dir>/security.json` (mode 0600). Every node caches them and reloads
+  every 30 seconds, so a key revoked on one node stops working everywhere
+  within 30 seconds.
+- On first start (no admin password in the store) the node logs a one-time
+  setup token. `POST /api/v1/auth/setup` re-reads the store first, so a
+  password set on another node is never overwritten. If the store cannot
+  be read at start (Cassandra down) no token is issued until it can.
+- The axum middleware maps each route to what it needs: nothing (version,
+  health, auth), read, write, or admin (API keys, password). Credentials:
+  `Bearer <key>`, Basic (admin password, or any user with a key as the
+  password; a successful Argon2 check is cached for 5 minutes), or the
+  `kairox_session` cookie (HttpOnly, SameSite=Strict, Secure on HTTPS).
+- Telnet: `auth <key>` with write permission, required as the first command
+  in authenticated mode; a wrong key closes the connection in any mode.
+- TLS uses rustls with the aws-lc-rs provider (TLS 1.2 and 1.3) for HTTPS,
+  telnet and Cassandra. Users, groups, per-metric ACLs and the audit log
+  follow in phase 2.
 
 ## Cluster
 

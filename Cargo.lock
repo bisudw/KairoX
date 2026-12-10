@@ -480,6 +480,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tinytemplate",
+ "tokio",
  "walkdir",
 ]
 
@@ -1130,8 +1131,11 @@ dependencies = [
 name = "kairox-benches"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "chrono-tz",
  "criterion",
+ "kairox-api",
+ "kairox-auth",
  "kairox-core",
  "kairox-ingest",
  "kairox-query",
@@ -1142,6 +1146,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tower",
 ]
 
 [[package]]

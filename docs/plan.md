@@ -60,16 +60,16 @@ REST + telnet ingest, binary WAL, Cassandra backend, tag index, 15 aggregators, 
 - [x] Binary WAL: segments, CRC, group commit, replay
 - [x] Cassandra 5.0.7+ backend (one row per point; Gorilla blocks to follow)
 - [x] Tag index with roaring bitmaps
-- [ ] Exact KairosDB bucketing rules, calendar months/years, time_zone
+- [x] Exact KairosDB bucketing rules, calendar months/years, time_zone
 - [x] Phase-1 aggregators (15 total)
 - [x] POST /api/v1/datapoints/query/tags
 - [x] Delete datapoints and metrics
-- [ ] Query explorer UI: tag filters, group_by, aggregator chain, uPlot charts
+- [x] Query explorer UI: tag filters, group_by, aggregator chain, uPlot charts
 - [ ] OpenAPI spec (utoipa) and generated TypeScript types
-- [ ] HTTPS and TLS to Cassandra
-- [ ] Mandatory admin password with first-start setup token
-- [ ] API keys (Bearer on REST, auth line on telnet)
-- [ ] Access modes: passwordless, mixed, authenticated
+- [x] HTTPS and TLS to Cassandra
+- [x] Mandatory admin password with first-start setup token
+- [x] API keys (Bearer on REST, auth line on telnet)
+- [x] Access modes: passwordless, mixed, authenticated
 - [ ] Prometheus metrics endpoint
 - [ ] Data quality code stored with every value
 - [ ] Clock drift warning
@@ -87,7 +87,7 @@ All 23 aggregators, all groupers, rollups, metadata/admin APIs, import, users/gr
 - [ ] Users, groups and per-metric ACL
 - [ ] Audit log
 - [ ] Every setting editable in the UI
-- [ ] Benchmark: auth on vs off
+- [x] Benchmark: auth on vs off
 - [ ] Connector gRPC interface and kairox-connector-sdk
 - [ ] Source and server timestamps
 - [ ] Corrections that keep originals
