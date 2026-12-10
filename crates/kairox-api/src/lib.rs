@@ -316,11 +316,16 @@ async fn run_query<T>(api: &Api, f: impl Future<Output = Result<T, QueryError>>)
     })
 }
 
-async fn query(State(api): State<Ctx>, body: Bytes) -> Response {
+async fn query(State(api): State<Ctx>, may_write: Option<axum::Extension<auth::MayWrite>>, body: Bytes) -> Response {
     let req = match parse_query(&body) {
         Ok(r) => r,
         Err(r) => return r,
     };
+    // save_as writes a new metric, so it needs write access. Without the
+    // auth layer (embedded use, tests) everything is allowed.
+    if req.writes() && matches!(may_write, Some(axum::Extension(auth::MayWrite(false)))) {
+        return errors(StatusCode::FORBIDDEN, vec!["save_as needs write access".into()]);
+    }
     match run_query(&api, kairox_query::execute(api.store.as_ref(), req, now_ms())).await {
         Ok(v) => Json(v).into_response(),
         Err(r) => r,

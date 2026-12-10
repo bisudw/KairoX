@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Record golden responses from a real KairosDB 1.3.
 
-    python3 tests/golden/record.py http://127.0.0.1:18080
+    python3 tests/golden/record.py http://127.0.0.1:18080 [case ...]
 
 Writes tests/golden/cases/<name>.json, each naming its data set
 (cases/_data_<set>.json), the request sent and the response KairoX must
@@ -106,6 +106,53 @@ def cases():
                                                 {"name": "diff"}, {"name": "scale", "factor": 2}]))
     out["unknown_metric"] = (series_data, q("golden.does_not_exist"))
 
+    # Phase 2: the other six aggregators.
+    out["filter_gt"] = (series_data, q(m, [{"name": "filter", "filter_op": "gt", "threshold": 3}], tags={"host": "a"}))
+    out["filter_lte_doubles"] = (series_data, q(m, [{"name": "filter", "filter_op": "lte", "threshold": -10.5}],
+                                                tags={"host": "b"}))
+    out["filter_ne_after_sum"] = (series_data, q(m, [{"name": "count", "sampling": samp(5, "minutes")},
+                                                     {"name": "filter", "filter_op": "ne", "threshold": 18}],
+                                                 tags={"host": "a"}))
+    out["gaps_20s"] = (series_data, q(m, [{"name": "gaps", "sampling": samp(20, "seconds")}],
+                                      start=BASE - 60_000, end=BASE + 100_000, tags={"host": "b"}))
+    out["gaps_trim"] = (series_data, q(m, [{"name": "gaps", "sampling": samp(20, "seconds"), "trim": True}],
+                                       start=BASE - 60_000, end=BASE + 100_000, tags={"host": "b"}))
+    out["gaps_1m_end"] = (series_data, q(m, [{"name": "gaps", "sampling": samp(1, "minutes")}],
+                                         start=BASE + 6700_000, end=BASE + 7200_000, tags={"host": "a"}))
+    out["sum_then_gaps"] = (series_data, q(m, [{"name": "sum", "sampling": samp(1, "minutes")},
+                                               {"name": "gaps", "sampling": samp(30, "seconds")}],
+                                           end=BASE + 20 * MIN, tags={"host": "b"}))
+    for how in ["first", "last", "both"]:
+        out[f"trim_{how}"] = (series_data, q(m, [{"name": "trim", "trim": how}], end=BASE + 10 * MIN,
+                                             tags={"host": "b"}))
+    out["sma_3"] = (series_data, q(m, [{"name": "sma", "size": 3}], tags={"host": "a"}))
+    out["sma_5_doubles"] = (series_data, q(m, [{"name": "sma", "size": 5}], tags={"host": "b"}))
+    out["score_ascending"] = (series_data, q(m, [{"name": "score", "order": "ascending", "thresholds": [
+        {"value": 4}, {"value": 1, "boundary": "inferior"}]}], tags={"host": "a"}))
+    out["score_descending"] = (series_data, q(m, [{"name": "score", "order": "descending", "thresholds": [
+        {"value": 3, "boundary": "inferior"}, {"value": 5}]}], tags={"host": "a"}))
+    out["save_as_group"] = (series_data, q(m, [{"name": "sum", "sampling": samp(10, "minutes")},
+                                               {"name": "save_as", "metric_name": "golden.saved"}],
+                                           group_by=[{"name": "tag", "tags": ["dc"]}]))
+
+    # Phase 2: group by value, time and bin.
+    out["group_value"] = (series_data, q(m, group_by=[{"name": "value", "range_size": 10}], end=BASE + 10 * MIN,
+                                         tags={"host": "b"}))
+    out["group_value_sum"] = (series_data, q(m, [{"name": "sum", "sampling": samp(1, "minutes")}],
+                                             group_by=[{"name": "value", "range_size": 3}], end=BASE + 10 * MIN,
+                                             tags={"host": "a"}))
+    out["group_time"] = (series_data, q(m, group_by=[{"name": "time", "range_size": samp(1, "minutes"),
+                                                      "group_count": 3}],
+                                        start=BASE + 30_000, end=BASE + 10 * MIN, tags={"host": "a"}))
+    out["group_bin"] = (series_data, q(m, group_by=[{"name": "bin", "bins": [2, 4.5]}], end=BASE + 10 * MIN,
+                                       tags={"host": "a"}))
+    out["group_time_bin"] = (series_data, q(m, group_by=[{"name": "time", "range_size": samp(1, "minutes"),
+                                                          "group_count": 2}, {"name": "bin", "bins": [3]}],
+                                            end=BASE + 5 * MIN, tags={"host": "a"}))
+    out["group_tag_value"] = (series_data, q(m, group_by=[{"name": "tag", "tags": ["host"]},
+                                                         {"name": "value", "range_size": 3}],
+                                             end=BASE + 5 * MIN, tags={"host": ["a", "b"]}))
+
     mm = "golden.monthly"
     end = BASE + 150 * DAY
     out["count_months_utc"] = (monthly_data, q(mm, [{"name": "count", "sampling": samp(1, "months"),
@@ -146,8 +193,11 @@ def main():
     base = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:18080"
     out_dir = Path(__file__).parent / "cases"
     out_dir.mkdir(exist_ok=True)
+    only = set(sys.argv[2:])
     written = set()
     for name, (data_fn, query) in cases().items():
+        if only and name not in only:
+            continue
         metric = data_fn.__name__
         data = data_fn("golden.main" if data_fn is series_data else "golden.monthly")
         if metric not in written:

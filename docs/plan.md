@@ -76,10 +76,10 @@ REST ingest, binary WAL, Cassandra backend, tag index, 15 aggregators, query exp
 
 ### Phase 2: Full parity
 
-All 23 aggregators, all groupers, rollups, metadata/admin APIs, import, users/groups/ACL/audit, settings UI, connector interface, historian features. Gate: all KairosDB 1.3 golden tests pass.
+All 21 aggregators, all groupers, rollups, metadata/admin APIs, import, users/groups/ACL/audit, settings UI, connector interface, historian features. Gate: all KairosDB 1.3 golden tests pass.
 
-- [ ] Remaining 8 aggregators (all 23)
-- [ ] Group by time, value and bin
+- [x] Remaining 6 aggregators (all 21 that KairosDB 1.3 has; the plan's "23" was a miscount)
+- [x] Group by time, value and bin
 - [ ] Rollups: API, scheduler and UI pages
 - [ ] Metadata, features and admin APIs
 - [ ] Query cache and kill query

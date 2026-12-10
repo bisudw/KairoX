@@ -106,7 +106,7 @@ function AggregatorRow({
           <UnitSelect value={row.unit} onChange={(unit) => set({ unit })} />
         </Col>
       )}
-      {(kind === 'percentile' || kind === 'divisor' || kind === 'factor') && (
+      {(kind === 'percentile' || kind === 'divisor' || kind === 'factor' || kind === 'size') && (
         <Col md={2}>
           <Form.Control
             type="number"

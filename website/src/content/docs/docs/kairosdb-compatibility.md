@@ -42,8 +42,6 @@ from KairosDB 1.3.0 and replayed on every test run.
 
 These KairosDB features are planned for [phase 2](../../project/roadmap/):
 
-- The remaining 8 aggregators (15 of 23 are implemented)
-- `group_by` time, value and bin (tag grouping works today)
 - Rollups, metadata API, features API and admin APIs
 - Query cache and kill query
 

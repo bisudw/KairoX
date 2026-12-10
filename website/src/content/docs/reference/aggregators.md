@@ -14,8 +14,9 @@ Aggregators turn raw points into the numbers you want: averages per
 ]
 ```
 
-KairoX implements **15 of KairosDB 1.3's 23 aggregators** today. The rest
-arrive in [phase 2](../../project/roadmap/).
+KairoX implements **all 21 aggregators of KairosDB 1.3** (the list its
+`/api/v1/features/aggregators` returns). 64 golden tests recorded from a
+real KairosDB 1.3.0 check that the answers match.
 
 ## Summary
 
@@ -36,6 +37,12 @@ arrive in [phase 2](../../project/roadmap/).
 | `scale` | point | `factor` | Each value multiplied by `factor` |
 | `rate` | point | `unit` or `sampling` | Change per unit of time between consecutive points |
 | `sampler` | point | `unit` or `sampling` | Value scaled to a per-unit amount over the gap since the previous point |
+| `filter` | point | `filter_op`, `threshold` | Drops the points for which the comparison is true |
+| `score` | point | `thresholds`, `order` | How many thresholds each value is above |
+| `sma` | point | `size` | Simple moving average of the last `size` points |
+| `trim` | point | `trim` | Drops the first, last or both points |
+| `gaps` | other | `sampling`, `trim` | Points unchanged, plus a `null` at the start of each empty bucket |
+| `save_as` | other | `metric_name`, `tags`, `add_saved_from` | Points unchanged; also writes them to another metric |
 
 ## Range aggregators
 
@@ -115,9 +122,76 @@ Pairs with the same timestamp are skipped.
 { "name": "rate", "unit": "minutes" }
 ```
 
+### filter
+
+Drops every point for which `value <op> threshold` is true, so
+`{"filter_op": "gt", "threshold": 100}` keeps values up to 100. `filter_op`
+is `lt`, `lte`, `gt`, `gte`, `equal` (default) or `ne`. Longs stay longs.
+
+```json
+{ "name": "filter", "filter_op": "lt", "threshold": 0 }
+```
+
+KairoX also accepts a numeric string as `threshold` (`"0"`) and compares it
+as a number.
+
+### score
+
+Each value becomes the number of thresholds it is above (a double). A
+threshold with `"boundary": "superior"` (default) counts when the value is
+greater than it; `"inferior"` counts when the value is greater than or
+equal. With `"order": "descending"` the score counts down instead
+(thresholds minus score).
+
+```json
+{ "name": "score", "thresholds": [{ "value": 60 }, { "value": 80, "boundary": "inferior" }] }
+```
+
+### sma
+
+Simple moving average over the last `size` points (at least 1). The first
+output point is the `size`-th input point.
+
+### trim
+
+`"trim": "first"`, `"last"` or `"both"` drops that many points from the
+series. Without `trim` nothing is dropped.
+
+## gaps
+
+`gaps` makes missing data visible on charts. Points pass through unchanged,
+and every empty `sampling` bucket from the query start to the query end gets
+a `null` value at the bucket start. Buckets follow the range aggregator
+rules above. With `"trim": true`, empty buckets before the first point and
+after the last one are left out.
+
+```json
+{ "name": "gaps", "sampling": { "value": 1, "unit": "minutes" } }
+```
+
+Put `gaps` last in the chain. A query that would answer with more than a
+million `null` points is refused; use a larger `sampling`.
+
+## save_as
+
+`save_as` returns the points unchanged and writes them to the metric
+`metric_name`, so a query can store its own result (a downsampled copy,
+for example). It needs write access. The saved series get:
+
+- the `group_by` tag values of the result,
+- the `tags` you give (`{"site": "plant1"}`),
+- `saved_from` set to the source metric, unless `"add_saved_from": false`.
+
+KairosDB stores nothing when the saved series would have no tag; KairoX
+refuses such a query with a `400` instead. `ttl` is accepted and ignored:
+data is kept according to the keyspace retention.
+
+```json
+{ "name": "save_as", "metric_name": "boiler.temp.hourly" }
+```
+
 ## Coming in phase 2
 
-- The remaining 8 KairosDB aggregators, for full parity
 - Historian aggregates: time-weighted average (`twa`), `interpolate`,
   `at_time` and `duration_in_state`, for process data where the time a value
   was held matters more than how many samples were taken

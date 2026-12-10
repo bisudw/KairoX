@@ -14,10 +14,10 @@ level), 🚧 in progress, ⏳ planned.
 | `POST /api/v1/datapoints/query/tags` | 1 | ✅ |
 | Delete datapoints (`POST /api/v1/datapoints/delete`) and metrics (`DELETE /api/v1/metric/{name}`) | 1 | ✅ |
 | Group by tag | 0 | ✅ |
-| Group by time, value, bin | 2 | ⏳ |
+| Group by time, value, bin | 2 | ✅ |
 | Aggregators `sum avg min max count` | 0 | ✅ (bucketing to verify) |
 | Remaining 10 phase-1 aggregators: `dev diff div first last least_squares percentile rate sampler scale` | 1 | ✅ (to verify with golden tests) |
-| Remaining 8 aggregators (all 23) | 2 | ⏳ |
+| Remaining 6 aggregators `filter gaps save_as score sma trim` (all 21 of KairosDB 1.3) | 2 | ✅ |
 | Exact KairosDB bucketing rules, calendar months and years, `time_zone` | 1 | 🚧 (calendar units and `time_zone` done; golden verification pending) |
 | Rollups (API and UI) | 2 | ⏳ |
 | Metadata, features and admin APIs | 2 | ⏳ |

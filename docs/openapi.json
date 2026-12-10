@@ -1299,7 +1299,8 @@
         "type": "object",
         "description": "One step of the aggregator chain; fields beyond `name` depend on the\naggregator (see the aggregator reference).",
         "required": [
-          "name"
+          "name",
+          "trim"
         ],
         "properties": {
           "name": {
@@ -1373,6 +1374,86 @@
                 "type": "null"
               }
             ]
+          },
+          "filter_op": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`filter`: `lt`, `lte`, `gt`, `gte`, `equal` (default) or `ne`; points that match are dropped."
+          },
+          "threshold": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "`filter`."
+          },
+          "trim": {
+            "type": "object",
+            "description": "`trim`: `first`, `last` or `both`. `gaps`: `true` drops empty buckets before and after the data."
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`sma`: window size in points.",
+            "minimum": 0
+          },
+          "thresholds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ScoreThreshold"
+            },
+            "description": "`score`: thresholds; a point scores how many it is above."
+          },
+          "order": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`score`: `ascending` (default) or `descending`."
+          },
+          "metric_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`save_as`: the metric to write the result to (needs write access)."
+          },
+          "tags": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "`save_as`: extra tags on the saved series.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "ttl": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`save_as`: accepted for KairosDB compatibility and ignored."
+          },
+          "add_saved_from": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`save_as`: add a `saved_from` tag naming the source metric (default true)."
           }
         }
       },
@@ -1485,18 +1566,46 @@
         "type": "object",
         "required": [
           "name",
-          "tags"
+          "range_size"
         ],
         "properties": {
           "name": {
             "type": "string",
-            "description": "`tag` (time, value and bin groupers come in phase 2)."
+            "description": "`tag`, `time`, `value` or `bin`."
           },
           "tags": {
-            "type": "array",
+            "type": [
+              "array",
+              "null"
+            ],
             "items": {
               "type": "string"
-            }
+            },
+            "description": "`tag`: the tag names to group by."
+          },
+          "range_size": {
+            "type": "object",
+            "description": "`value`: a whole number of at least 1; `time`: a relative time."
+          },
+          "group_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`time`: number of groups the ranges cycle through (24 hours a day).",
+            "minimum": 0
+          },
+          "bins": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "`bin`: bin boundaries; a point's bin is how many are at or below its value."
           }
         }
       },
@@ -2451,6 +2560,25 @@
           }
         ],
         "description": "What a schedule starts each time."
+      },
+      "ScoreThreshold": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "number",
+            "format": "double"
+          },
+          "boundary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`superior` (default): counts when the value is above; `inferior`: at or above."
+          }
+        }
       },
       "SeriesResult": {
         "type": "object",

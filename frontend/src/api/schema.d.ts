@@ -517,6 +517,37 @@ export interface components {
              */
             factor?: number | null;
             unit?: components["schemas"]["TimeUnit"] | null;
+            /** @description `filter`: `lt`, `lte`, `gt`, `gte`, `equal` (default) or `ne`; points that match are dropped. */
+            filter_op?: string | null;
+            /**
+             * Format: double
+             * @description `filter`.
+             */
+            threshold?: number | null;
+            /** @description `trim`: `first`, `last` or `both`. `gaps`: `true` drops empty buckets before and after the data. */
+            trim: Record<string, never>;
+            /**
+             * Format: int64
+             * @description `sma`: window size in points.
+             */
+            size?: number | null;
+            /** @description `score`: thresholds; a point scores how many it is above. */
+            thresholds?: components["schemas"]["ScoreThreshold"][] | null;
+            /** @description `score`: `ascending` (default) or `descending`. */
+            order?: string | null;
+            /** @description `save_as`: the metric to write the result to (needs write access). */
+            metric_name?: string | null;
+            /** @description `save_as`: extra tags on the saved series. */
+            tags?: {
+                [key: string]: string;
+            } | null;
+            /**
+             * Format: int64
+             * @description `save_as`: accepted for KairosDB compatibility and ignored.
+             */
+            ttl?: number | null;
+            /** @description `save_as`: add a `saved_from` tag naming the source metric (default true). */
+            add_saved_from?: boolean | null;
         };
         ApiKey: {
             id: string;
@@ -558,9 +589,19 @@ export interface components {
         /** @enum {string} */
         ExportFormat: "jsonl" | "csv" | "parquet";
         GroupBy: {
-            /** @description `tag` (time, value and bin groupers come in phase 2). */
+            /** @description `tag`, `time`, `value` or `bin`. */
             name: string;
-            tags: string[];
+            /** @description `tag`: the tag names to group by. */
+            tags?: string[] | null;
+            /** @description `value`: a whole number of at least 1; `time`: a relative time. */
+            range_size: Record<string, never>;
+            /**
+             * Format: int64
+             * @description `time`: number of groups the ranges cycle through (24 hours a day).
+             */
+            group_count?: number | null;
+            /** @description `bin`: bin boundaries; a point's bin is how many are at or below its value. */
+            bins?: number[] | null;
         };
         /** @enum {string} */
         ImportFormat: "auto" | "jsonl" | "json" | "csv" | "parquet";
@@ -869,6 +910,12 @@ export interface components {
             include_config?: boolean | null;
             /** @enum {string} */
             type: "config_backup";
+        };
+        ScoreThreshold: {
+            /** Format: double */
+            value: number;
+            /** @description `superior` (default): counts when the value is above; `inferior`: at or above. */
+            boundary?: string | null;
         };
         SeriesResult: {
             name: string;

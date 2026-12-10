@@ -21,8 +21,8 @@ description: Every planned KairoX feature with its phase and current status.
 | 15 aggregators | 1 | <span class="kx-ok">Done</span> |
 | Exact KairosDB bucketing, calendar units, `time_zone` | 1 | <span class="kx-ok">Done</span> |
 | Golden tests against KairosDB 1.3.0 (43 cases) | 0 | <span class="kx-ok">Done</span> |
-| Group by time, value, bin | 2 | <span class="kx-plan">Planned</span> |
-| Remaining 8 aggregators (all 23) | 2 | <span class="kx-plan">Planned</span> |
+| Group by time, value, bin | 2 | <span class="kx-ok">Done</span> |
+| `filter`, `gaps`, `save_as`, `score`, `sma`, `trim` (all 21 of KairosDB 1.3) | 2 | <span class="kx-ok">Done</span> |
 | Rollups (API and UI) | 2 | <span class="kx-plan">Planned</span> |
 | Metadata, features and admin APIs | 2 | <span class="kx-plan">Planned</span> |
 | Query cache, kill query | 2 | <span class="kx-plan">Planned</span> |

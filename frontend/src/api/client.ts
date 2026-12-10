@@ -29,6 +29,7 @@ export interface Aggregator {
   divisor?: number
   factor?: number
   unit?: RelativeTime['unit']
+  size?: number
 }
 
 export interface MetricQuery {

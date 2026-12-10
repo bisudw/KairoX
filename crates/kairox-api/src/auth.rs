@@ -91,6 +91,11 @@ fn auth_error(e: AuthError) -> Response {
     }
 }
 
+/// Whether the caller may write data; checked by routes that only
+/// sometimes write (a query with `save_as`).
+#[derive(Clone, Copy, Debug)]
+pub struct MayWrite(pub bool);
+
 /// Identify the caller, check it may do what the route needs, and store
 /// the [`Principal`] in the request extensions.
 pub async fn middleware(State(st): State<AuthState>, mut req: Request, next: Next) -> Response {
@@ -107,6 +112,8 @@ pub async fn middleware(State(st): State<AuthState>, mut req: Request, next: Nex
     if let Err(e) = st.security.authorize(&principal, need) {
         return auth_error(e);
     }
+    let may_write = st.security.authorize(&principal, Need::Write).is_ok();
+    req.extensions_mut().insert(MayWrite(may_write));
     req.extensions_mut().insert(principal);
     next.run(req).await
 }

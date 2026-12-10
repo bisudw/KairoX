@@ -29,7 +29,7 @@ use utoipa::{OpenApi, ToSchema};
     components(schemas(
         Metric, DataPoint, Quality, QueryRequest, MetricQuery, RelativeTime, TimeUnit, GroupBy, Aggregator,
         QueryResponse, MetricResult, SeriesResult, Errors, Results, Version, AuthStatus, AccessMode, Principal,
-        Permission, ApiKey, NewKey, CreatedKey, KeyList, Setup, Login, PasswordChange, NewJob, ExportFormat,
+        ScoreThreshold, Permission, ApiKey, NewKey, CreatedKey, KeyList, Setup, Login, PasswordChange, NewJob, ExportFormat,
         ExportCompression, ImportFormat, JobStatus, JobProgress, JobFile, Job, JobList, RestoreRequest, RestoreReport,
         ScheduledJob, NewSchedule, Schedule, ScheduleList
     )),
@@ -128,9 +128,17 @@ pub struct RelativeTime {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct GroupBy {
-    /// `tag` (time, value and bin groupers come in phase 2).
+    /// `tag`, `time`, `value` or `bin`.
     pub name: String,
-    pub tags: Vec<String>,
+    /// `tag`: the tag names to group by.
+    pub tags: Option<Vec<String>>,
+    /// `value`: a whole number of at least 1; `time`: a relative time.
+    #[schema(value_type = Object, example = json!({"value": 1, "unit": "hours"}))]
+    pub range_size: Option<J>,
+    /// `time`: number of groups the ranges cycle through (24 hours a day).
+    pub group_count: Option<u64>,
+    /// `bin`: bin boundaries; a point's bin is how many are at or below its value.
+    pub bins: Option<Vec<f64>>,
 }
 
 /// One step of the aggregator chain; fields beyond `name` depend on the
@@ -151,6 +159,34 @@ pub struct Aggregator {
     pub factor: Option<f64>,
     /// `rate`, `sampler`.
     pub unit: Option<TimeUnit>,
+    /// `filter`: `lt`, `lte`, `gt`, `gte`, `equal` (default) or `ne`; points that match are dropped.
+    pub filter_op: Option<String>,
+    /// `filter`.
+    pub threshold: Option<f64>,
+    /// `trim`: `first`, `last` or `both`. `gaps`: `true` drops empty buckets before and after the data.
+    #[schema(value_type = Object)]
+    pub trim: Option<J>,
+    /// `sma`: window size in points.
+    pub size: Option<u64>,
+    /// `score`: thresholds; a point scores how many it is above.
+    pub thresholds: Option<Vec<ScoreThreshold>>,
+    /// `score`: `ascending` (default) or `descending`.
+    pub order: Option<String>,
+    /// `save_as`: the metric to write the result to (needs write access).
+    pub metric_name: Option<String>,
+    /// `save_as`: extra tags on the saved series.
+    pub tags: Option<std::collections::BTreeMap<String, String>>,
+    /// `save_as`: accepted for KairosDB compatibility and ignored.
+    pub ttl: Option<i64>,
+    /// `save_as`: add a `saved_from` tag naming the source metric (default true).
+    pub add_saved_from: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct ScoreThreshold {
+    pub value: f64,
+    /// `superior` (default): counts when the value is above; `inferior`: at or above.
+    pub boundary: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

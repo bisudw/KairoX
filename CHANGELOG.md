@@ -16,6 +16,10 @@ All notable changes to KairoX are recorded here. The format follows
   a preview before restore. Jobs run at low priority, can be cancelled,
   survive restarts and are deleted after 7 days. New `[jobs]` settings and
   `<keyspace>.jobs` table.
+- The six remaining KairosDB 1.3 aggregators, `filter`, `gaps`, `save_as`,
+  `score`, `sma` and `trim` (all 21 now), and `group_by` time, value and
+  bin, checked by 21 new golden cases recorded from KairosDB 1.3.0.
+  `save_as` needs write access.
 - Schedules (ADR 0012): repeat an export or a configuration backup every N
   hours, from the Jobs page or `/api/v1/schedules`.
 - Cassandra 5.0.7+ backend (`kairox-storage-cassandra`): schema creation,
