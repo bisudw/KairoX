@@ -8,6 +8,10 @@ All notable changes to KairoX are recorded here. The format follows
 
 ### Added
 
+- Queries read the metrics of one query, and the 3-week rows of one series,
+  side by side, with 20,000-row pages. A month of 5 metrics went from about
+  1.6 s to 0.23 s on the test server. `tests/bench/compare_kairosdb.py` times
+  KairoX against KairosDB 1.3 on the same Cassandra.
 - A new web UI design (docs/design-spec.md): a glass theme in lavender, pink-red and
   orange with dark and light modes, a top menu, a full-screen sign-in page, and
   pages that fit the window. A new Overview page shows ingest and query load and

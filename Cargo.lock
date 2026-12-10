@@ -1378,6 +1378,7 @@ dependencies = [
 name = "kairox-query"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "jiff",
  "kairox-core",
  "kairox-storage",

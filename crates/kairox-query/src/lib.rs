@@ -191,10 +191,13 @@ fn plan(req: &QueryRequest, now: i64, check_aggregators: bool) -> Result<Plan<'_
 /// Run a query. `now` is the current time in ms (passed in for testability).
 pub async fn execute<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: i64) -> Result<J, QueryError> {
     let p = plan(&req, now, true)?;
-    let mut queries = Vec::new();
-    for (m, filter, aggs, groupers) in &p.metrics {
-        queries.push(run_metric(store, m, filter, aggs, groupers, p.start, p.end).await?);
-    }
+    // The metrics of one query are independent: read them side by side, as KairosDB does.
+    let queries = futures::future::try_join_all(
+        p.metrics
+            .iter()
+            .map(|(m, filter, aggs, groupers)| run_metric(store, m, filter, aggs, groupers, p.start, p.end)),
+    )
+    .await?;
     Ok(json!({ "queries": queries }))
 }
 

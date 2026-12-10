@@ -60,6 +60,9 @@ pub mod tls;
 pub const SHARDS: i32 = 64;
 /// Width of a `points` partition: 3 weeks, as in KairosDB.
 pub const ROW_WIDTH: i64 = 1_814_400_000;
+
+/// Rows per page when reading points (the driver's default is 5000).
+const POINTS_PAGE_SIZE: i32 = 20_000;
 /// Points per unlogged batch (all in one partition).
 const POINTS_PER_BATCH: usize = 100;
 /// Above this many series ids from the tag index, read whole `series` shards.
@@ -549,24 +552,31 @@ impl CassandraStore {
     }
 
     async fn read_series(&self, c: &Connected, id: i64, start: Timestamp, end: Timestamp) -> Result<Vec<Point>> {
-        let mut points = Vec::new();
-        for row in self.rows_in_range(c, id, start, end).await? {
-            let mut rows = c
-                .session
-                .execute_iter(c.st.sel_points.clone(), (id, row, start, end))
-                .await
-                .map_err(err)?
-                .rows_stream::<(i64, Vec<u8>)>()
-                .map_err(err)?;
-            while let Some(r) = rows.next().await {
-                let (ts, v) = r.map_err(err)?;
-                match decode_value(&v) {
-                    Some((value, quality)) => points.push(Point { ts, value, quality }),
-                    None => tracing::warn!(series_id = id, ts, "cassandra: skipping undecodable value"),
+        // A long range spans several 3-week rows: read them side by side, keep their order.
+        let rows = self.rows_in_range(c, id, start, end).await?;
+        let parts: Vec<Vec<Point>> = stream::iter(rows)
+            .map(|row| async move {
+                let mut points = Vec::new();
+                let mut rows = c
+                    .session
+                    .execute_iter(c.st.sel_points.clone(), (id, row, start, end))
+                    .await
+                    .map_err(err)?
+                    .rows_stream::<(i64, Vec<u8>)>()
+                    .map_err(err)?;
+                while let Some(r) = rows.next().await {
+                    let (ts, v) = r.map_err(err)?;
+                    match decode_value(&v) {
+                        Some((value, quality)) => points.push(Point { ts, value, quality }),
+                        None => tracing::warn!(series_id = id, ts, "cassandra: skipping undecodable value"),
+                    }
                 }
-            }
-        }
-        Ok(points)
+                Ok::<_, Error>(points)
+            })
+            .buffered(self.cfg.concurrency.max(1))
+            .try_collect()
+            .await?;
+        Ok(parts.concat())
     }
 
     async fn strings(&self, kind: &str) -> Result<Vec<String>> {
@@ -660,11 +670,16 @@ async fn connect(cfg: &CassandraConfig) -> Result<Connected> {
         )
         .await?,
         sel_series_rows_all: prep(format!("SELECT row_time FROM {ks}.series_rows WHERE series_id = ?"), w).await?,
-        sel_points: prep(
-            format!("SELECT ts, v FROM {ks}.points WHERE series_id = ? AND row_time = ? AND ts >= ? AND ts <= ?"),
-            r,
-        )
-        .await?,
+        sel_points: {
+            let mut st = prep(
+                format!("SELECT ts, v FROM {ks}.points WHERE series_id = ? AND row_time = ? AND ts >= ? AND ts <= ?"),
+                r,
+            )
+            .await?;
+            // Points are small; bigger pages mean fewer round trips on long ranges.
+            st.set_page_size(POINTS_PAGE_SIZE);
+            st
+        },
         sel_strings: prep(format!("SELECT value FROM {ks}.string_index WHERE kind = ?"), r).await?,
         del_points_range: prep(
             format!("DELETE FROM {ks}.points WHERE series_id = ? AND row_time = ? AND ts >= ? AND ts <= ?"),
