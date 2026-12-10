@@ -42,11 +42,21 @@ pub struct JobsSettings {
     /// Start scheduled jobs on this node. Default true; with several
     /// nodes, set it on one only.
     pub run_schedules: bool,
+    /// Run roll-up tasks on this node. Default true; with several nodes,
+    /// set it on one only.
+    pub run_rollups: bool,
 }
 
 impl Default for JobsSettings {
     fn default() -> Self {
-        JobsSettings { dir: None, max_concurrent: 1, points_per_sec: 500_000, retention_days: 7, run_schedules: true }
+        JobsSettings {
+            dir: None,
+            max_concurrent: 1,
+            points_per_sec: 500_000,
+            retention_days: 7,
+            run_schedules: true,
+            run_rollups: true,
+        }
     }
 }
 
@@ -271,7 +281,7 @@ mod tests {
         let d = Config::default();
         assert!(d.jobs.dir.is_none());
         assert_eq!((d.jobs.max_concurrent, d.jobs.points_per_sec, d.jobs.retention_days), (1, 500_000, 7));
-        assert!(d.jobs.run_schedules);
+        assert!(d.jobs.run_schedules && d.jobs.run_rollups);
         let cfg: Config = toml::from_str(
             r#"
             [jobs]
@@ -280,12 +290,13 @@ mod tests {
             points_per_sec = 0
             retention_days = 30
             run_schedules = false
+            run_rollups = false
             "#,
         )
         .unwrap();
         assert_eq!(cfg.jobs.dir, Some(PathBuf::from("/mnt/shared/jobs")));
         assert_eq!((cfg.jobs.max_concurrent, cfg.jobs.points_per_sec, cfg.jobs.retention_days), (2, 0, 30));
-        assert!(!cfg.jobs.run_schedules);
+        assert!(!cfg.jobs.run_schedules && !cfg.jobs.run_rollups);
         assert!(toml::from_str::<Config>("[jobs]\nschedule = true").is_err(), "unknown keys rejected");
     }
 }

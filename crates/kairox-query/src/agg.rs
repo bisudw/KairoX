@@ -177,6 +177,10 @@ pub enum Aggregator {
     },
 }
 
+/// The aggregators that cut the series into buckets.
+pub const RANGE: [&str; 10] =
+    ["avg", "count", "dev", "first", "last", "least_squares", "max", "min", "percentile", "sum"];
+
 pub const NAMES: [&str; 21] = [
     "avg",
     "count",
@@ -329,6 +333,17 @@ impl Aggregator {
             align_start: spec.align_start_time,
             align_end: spec.align_end_time,
         })
+    }
+
+    /// Start of the range bucket holding `t`, for a query that starts in
+    /// the same bucket. `None` for aggregators without buckets.
+    pub fn bucket_start(&self, t: i64) -> Option<i64> {
+        match self {
+            Aggregator::Range { step, anchor, tz, .. } => {
+                Some(Buckets::new(step.clone(), floor_to(*anchor, tz, t)).bucket(t).0)
+            }
+            _ => None,
+        }
     }
 
     /// Empty buckets `gaps` would mark between `start` and `end`, roughly;

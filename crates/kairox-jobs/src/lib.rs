@@ -149,6 +149,14 @@ pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
     b
 }
 
+/// `2 * n` random hex digits.
+pub fn random_hex(n: usize) -> String {
+    use argon2::password_hash::rand_core::{OsRng, RngCore};
+    let mut b = vec![0u8; n];
+    OsRng.fill_bytes(&mut b);
+    hex(&b)
+}
+
 pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }

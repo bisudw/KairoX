@@ -178,6 +178,9 @@ async fn main() -> ExitCode {
         max_clock_drift: Duration::from_secs(cfg.http.max_clock_drift_secs),
     };
     tracing::info!(max_concurrent_queries = limits.max_concurrent_queries, "query limits");
+    if cfg.jobs.run_rollups {
+        kairox_api::rollups::spawn_scheduler(store.clone());
+    }
     let api = kairox_api::Api::new(store, limits);
     if let Some(dir) = &cfg.http.ui_dir {
         tracing::info!(ui_dir = %dir.display(), "serving the web ui");

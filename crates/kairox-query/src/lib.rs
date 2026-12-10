@@ -9,6 +9,7 @@
 
 pub mod agg;
 pub mod group;
+pub mod rollup;
 pub mod time;
 
 use agg::{Aggregator, AggregatorSpec, is_gap};

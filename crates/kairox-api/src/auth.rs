@@ -62,6 +62,9 @@ pub fn need_for(method: &Method, path: &str) -> Need {
     {
         return Need::Admin;
     }
+    if (api == "rollups" || api.starts_with("rollups/")) && method != Method::GET {
+        return Need::Admin;
+    }
     if let Some(m) = api.strip_prefix("metadata/")
         && (method == Method::POST || method == Method::DELETE)
     {
@@ -293,6 +296,9 @@ mod tests {
         assert_eq!(need_for(&Method::POST, "/api/v1/metadata/s/k/n"), Need::Write);
         assert_eq!(need_for(&Method::DELETE, "/api/v1/metadata/_rollups/k/n"), Need::Admin);
         assert_eq!(need_for(&Method::GET, "/api/v1/features/aggregators"), Need::Read);
+        assert_eq!(need_for(&Method::GET, "/api/v1/rollups"), Need::Read);
+        assert_eq!(need_for(&Method::POST, "/api/v1/rollups"), Need::Admin);
+        assert_eq!(need_for(&Method::POST, "/api/v1/rollups/x/run"), Need::Admin);
         assert_eq!(need_for(&Method::POST, "/api/v1/datapoints/query"), Need::Read);
         assert_eq!(need_for(&Method::GET, "/api/v1/metricnames"), Need::Read);
         assert_eq!(need_for(&Method::GET, "/index.html"), Need::Nothing);

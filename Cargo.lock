@@ -1240,6 +1240,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "futures",
+ "jiff",
  "kairox-auth",
  "kairox-core",
  "kairox-ingest",
@@ -1381,6 +1382,7 @@ dependencies = [
  "kairox-storage",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

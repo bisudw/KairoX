@@ -29,6 +29,7 @@ pub mod features;
 pub mod jobs;
 pub mod metrics;
 pub mod openapi;
+pub mod rollups;
 pub mod tls;
 
 use axum::{
@@ -187,6 +188,10 @@ fn data_routes(api: Ctx) -> Router {
         .route("/api/v1/metadata/{service}", get(meta_service_keys))
         .route("/api/v1/metadata/{service}/{key}", get(meta_keys))
         .route("/api/v1/metadata/{service}/{key}/{name}", get(meta_get).post(meta_put).delete(meta_delete))
+        .route("/api/v1/rollups", get(rollups::list).post(rollups::create))
+        .route("/api/v1/rollups/status/{id}", get(rollups::status))
+        .route("/api/v1/rollups/{id}", get(rollups::get_one).put(rollups::update).delete(rollups::remove))
+        .route("/api/v1/rollups/{id}/run", post(rollups::run_now))
         .route("/api/v1/features", get(features::all))
         .route("/api/v1/features/{name}", get(features::one))
         .route("/api/v1/version", get(version))

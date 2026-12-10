@@ -11,6 +11,7 @@ publish.workspace = true
 axum.workspace = true
 base64.workspace = true
 futures.workspace = true
+jiff.workspace = true
 kairox-auth.workspace = true
 kairox-core.workspace = true
 kairox-ingest.workspace = true
