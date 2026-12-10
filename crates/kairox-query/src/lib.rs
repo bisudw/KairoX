@@ -95,14 +95,14 @@ fn plan(req: &QueryRequest, now: i64, check_aggregators: bool) -> Result<Plan<'_
     let tz = time::parse_tz(req.time_zone.as_deref()).map_err(|e| QueryError::Invalid(vec![format!("query.{e}")]))?;
     let start = match (req.start_absolute, req.start_relative) {
         (Some(s), _) => s,
-        (None, Some(r)) => time::relative(now, r, tz),
+        (None, Some(r)) => time::relative(now, r, &tz),
         (None, None) => {
             return Err(QueryError::Invalid(vec!["query.start_time relative or absolute time must be set".into()]));
         }
     };
     let end = match (req.end_absolute, req.end_relative) {
         (Some(e), _) => e,
-        (None, Some(r)) => time::relative(now, r, tz),
+        (None, Some(r)) => time::relative(now, r, &tz),
         (None, None) => now,
     };
     if end < start {
@@ -121,7 +121,7 @@ fn plan(req: &QueryRequest, now: i64, check_aggregators: bool) -> Result<Plan<'_
         let mut aggs = Vec::new();
         if check_aggregators {
             for (j, a) in m.aggregators.iter().enumerate() {
-                match Aggregator::parse(a, tz) {
+                match Aggregator::parse(a, &tz) {
                     Ok(a) => aggs.push(a),
                     Err(e) => errors.push(format!("query.metric[{i}].aggregators[{j}] {e}")),
                 }

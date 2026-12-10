@@ -63,6 +63,8 @@ All notable changes to KairoX are recorded here. The format follows
 - Argon2 runs on the blocking pool, at most 4 at a time.
 - A revoked API key also ends telnet connections that logged in with it.
 - A missing `kairos_security.kv` table no longer stops data reads and writes.
+- Time zones and calendar arithmetic use jiff with a bundled tz database
+  (chrono and chrono-tz are unmaintained, RUSTSEC-2026-0543/0555).
 - Bucketing matches KairosDB 1.3.0 (found by the golden tests): buckets
   count from the start of the query start's day, week, month or year in the
   query time zone; output timestamps follow `align_start_time` /

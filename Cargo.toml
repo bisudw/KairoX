@@ -40,10 +40,11 @@ kairox-api = { path = "crates/kairox-api" }
 argon2 = { version = "0.5.3", features = ["std"] }
 async-trait = "0.1"
 base64 = "0.22.1"
-chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
-chrono-tz = "0.10.4"
 crc32fast = "1.5.6"
 futures = "0.3.34"
+# Time zones and calendar arithmetic. The tz database is bundled so slim
+# containers without tzdata still resolve every IANA zone.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 roaring = "0.12"
 rustls = "0.23.48"
 scylla = { version = "1.10.0", features = ["rustls-023"] }
