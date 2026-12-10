@@ -35,7 +35,6 @@ serde_json.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
-chrono-tz.workspace = true
 criterion = { version = "0.7", features = ["async_tokio"] }
 kairox-api.workspace = true
 kairox-auth.workspace = true
