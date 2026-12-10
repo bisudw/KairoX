@@ -3,7 +3,9 @@
 Run it on the test server (deploy/test-server), where both store in the
 same Cassandra. BENCH_PREFIX (default "bench.") names the metrics, so a
 rerun can load into fresh ones.
-usage: python3 compare_kairosdb.py <import.csv> [--skip-ingest]
+usage: python3 compare_kairosdb.py <import.csv> [--skip-ingest] [--split]
+--split also times KairoX with "split_reads": true (as "KairoX split") and
+forces it off for plain "KairoX".
 The CSV comes from tests/sample-data/energy_meter.py.
 Writes the month to metrics named <BENCH_PREFIX><metric> on both, then times queries.
 """
@@ -136,16 +138,21 @@ def main():
             a, r = ingest(name, base, metrics, batches, n)
             report["ingest"][name] = {"accepted_s": round(a, 2), "readable_s": round(r, 2)}
             print(name, "ingest", report["ingest"][name], flush=True)
+    # name -> (base URL, extra query fields)
+    timed_systems = {name: (base, {}) for name, base in SYSTEMS.items()}
+    if "--split" in sys.argv:
+        timed_systems["KairoX"] = (SYSTEMS["KairoX"], {"split_reads": False})
+        timed_systems["KairoX split"] = (SYSTEMS["KairoX"], {"split_reads": True})
     for label, q in QUERIES:
         row = {"query": label}
-        for base in SYSTEMS.values():
+        for base, extra in timed_systems.values():
             for _ in range(WARMUP):
-                timed(base, q)
-        # Alternate the two systems run by run, so neither gets a quieter moment.
-        runs = {name: [] for name in SYSTEMS}
+                timed(base, {**q, **extra})
+        # Alternate the systems run by run, so none gets a quieter moment.
+        runs = {name: [] for name in timed_systems}
         for _ in range(RUNS):
-            for name, base in SYSTEMS.items():
-                runs[name].append(timed(base, q))
+            for name, (base, extra) in timed_systems.items():
+                runs[name].append(timed(base, {**q, **extra}))
         for name, rs in runs.items():
             ms = [r[0] for r in rs]
             first = rs[0]
