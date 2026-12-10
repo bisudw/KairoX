@@ -23,7 +23,7 @@ description: Every planned KairoX feature with its phase and current status.
 | Golden tests against KairosDB 1.3.0 (43 cases) | 0 | <span class="kx-ok">Done</span> |
 | Group by time, value, bin | 2 | <span class="kx-ok">Done</span> |
 | `filter`, `gaps`, `save_as`, `score`, `sma`, `trim` (all 21 of KairosDB 1.3) | 2 | <span class="kx-ok">Done</span> |
-| Rollups (API and UI) | 2 | <span class="kx-plan">Planned</span> |
+| Rollups (API and UI) | 2 | <span class="kx-ok">Done</span> |
 | Metadata and features APIs | 2 | <span class="kx-ok">Done</span> |
 | Query cache, kill query | 2 | <span class="kx-plan">Planned</span> |
 | Import from an existing KairosDB keyspace | 2 | <span class="kx-plan">Planned</span> |
@@ -51,7 +51,7 @@ description: Every planned KairoX feature with its phase and current status.
 | Query explorer | 1 | <span class="kx-ok">Done</span> |
 | Setup, login, API key and password pages | 1 | <span class="kx-ok">Done</span> |
 | Jobs page: export, import, backup, progress, downloads | 2 | <span class="kx-ok">Done</span> |
-| Rollups pages | 2 | <span class="kx-plan">Planned</span> |
+| Rollups pages | 2 | <span class="kx-ok">Done</span> |
 | Settings and connectors pages | 2 | <span class="kx-plan">Planned</span> |
 | Cluster page (nodes, shards, buffers) | 3 | <span class="kx-plan">Planned</span> |
 

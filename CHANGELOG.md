@@ -16,6 +16,8 @@ All notable changes to KairoX are recorded here. The format follows
   a preview before restore. Jobs run at low priority, can be cancelled,
   survive restarts and are deleted after 7 days. New `[jobs]` settings and
   `<keyspace>.jobs` table.
+- Rollups: KairosDB's roll-up task API (`/api/v1/rollups`), a timer that
+  runs them (`[jobs] run_rollups`) and a Rollups page in the web UI.
 - KairosDB metadata API (`/api/v1/metadata/...`, stored in
   `<keyspace>.metadata`) and features API (`/api/v1/features`).
 - The six remaining KairosDB 1.3 aggregators, `filter`, `gaps`, `save_as`,

@@ -25,21 +25,24 @@ use utoipa::{OpenApi, ToSchema};
         meta_service_keys, meta_keys, meta_get, meta_put, meta_delete, features, feature,
         health_check, health_status, metrics, auth_status, auth_setup, auth_login, auth_logout, auth_password,
         list_keys, create_key, revoke_key, list_jobs, submit_job, import_job, get_job, cancel_job, delete_job,
-        job_file, list_schedules, create_schedule, delete_schedule, run_schedule, config_restore
+        job_file, list_schedules, create_schedule, delete_schedule, run_schedule, config_restore,
+        list_rollups, create_rollup, get_rollup, update_rollup, delete_rollup, rollup_status, run_rollup
     ),
     components(schemas(
         Metric, DataPoint, Quality, QueryRequest, MetricQuery, RelativeTime, TimeUnit, GroupBy, Aggregator,
         QueryResponse, MetricResult, SeriesResult, Errors, Results, Version, AuthStatus, AccessMode, Principal,
         ScoreThreshold, Permission, ApiKey, NewKey, CreatedKey, KeyList, Setup, Login, PasswordChange, NewJob, ExportFormat,
         ExportCompression, ImportFormat, JobStatus, JobProgress, JobFile, Job, JobList, RestoreRequest, RestoreReport,
-        ScheduledJob, NewSchedule, Schedule, ScheduleList
+        ScheduledJob, NewSchedule, Schedule, ScheduleList, RollupTask, Rollup, RollupCreated, RollupStatus,
+        RollupRunStatus
     )),
     modifiers(&Security),
     tags(
         (name = "data", description = "Writing, querying and deleting data points"),
         (name = "metadata", description = "Metric and tag names, version, health"),
         (name = "security", description = "Login, admin password and API keys"),
-        (name = "jobs", description = "Background export, import and configuration backup")
+        (name = "jobs", description = "Background export, import and configuration backup"),
+        (name = "rollups", description = "Queries run on a timer that write their result to another metric")
     )
 )]
 pub struct ApiDoc;
@@ -165,7 +168,7 @@ pub struct Aggregator {
     /// `filter`.
     pub threshold: Option<f64>,
     /// `trim`: `first`, `last` or `both`. `gaps`: `true` drops empty buckets before and after the data.
-    #[schema(value_type = Object)]
+    #[schema(value_type = Option<Object>)]
     pub trim: Option<J>,
     /// `sma`: window size in points.
     pub size: Option<u64>,
@@ -491,6 +494,55 @@ pub struct ScheduleList {
     pub schedules: Vec<Schedule>,
 }
 
+/// A roll-up task, as in KairosDB 1.3.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct RollupTask {
+    /// Set by the server; leave it out when creating.
+    pub id: Option<String>,
+    pub name: String,
+    /// How often the task runs.
+    pub execution_interval: RelativeTime,
+    pub rollups: Vec<Rollup>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Rollup {
+    /// Metric the result is written to.
+    pub save_as: String,
+    /// A query with at least one range aggregator per metric.
+    pub query: QueryRequest,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct RollupCreated {
+    pub id: String,
+    pub name: String,
+    /// `{"url": "/api/v1/rollups/{id}"}`.
+    #[schema(value_type = Object)]
+    pub attributes: serde_json::Value,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct RollupRunStatus {
+    pub metric_name: String,
+    pub save_as: String,
+    /// RFC 3339.
+    pub last_executed: String,
+    /// Milliseconds since the epoch.
+    pub last_execution_time: i64,
+    pub data_point_count: u64,
+    /// Milliseconds.
+    pub execution_length: i64,
+    pub error_message: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct RollupStatus {
+    pub statuses: Vec<RollupRunStatus>,
+    /// RFC 3339; absent after a run started by hand.
+    pub next_scheduled: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct RestoreRequest {
     /// The `.kxbackup` file, base64.
@@ -750,3 +802,42 @@ fn run_schedule() {}
     responses((status = 200, body = RestoreReport), (status = 400, body = Errors), (status = 403, body = Errors)),
     security(("basic" = [])))]
 fn config_restore() {}
+
+/// Every roll-up task.
+#[utoipa::path(get, path = "/api/v1/rollups", tag = "rollups",
+    responses((status = 200, body = Vec<RollupTask>)), security((), ("bearer" = []), ("basic" = [])))]
+fn list_rollups() {}
+
+/// Create a roll-up task (admin).
+#[utoipa::path(post, path = "/api/v1/rollups", tag = "rollups", request_body = RollupTask,
+    responses((status = 200, body = RollupCreated), (status = 400, body = Errors)), security(("basic" = [])))]
+fn create_rollup() {}
+
+/// One roll-up task.
+#[utoipa::path(get, path = "/api/v1/rollups/{id}", tag = "rollups", params(("id" = String, Path)),
+    responses((status = 200, body = RollupTask), (status = 404, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn get_rollup() {}
+
+/// Replace a roll-up task; it keeps its id and starts again from its query's start (admin).
+#[utoipa::path(put, path = "/api/v1/rollups/{id}", tag = "rollups", params(("id" = String, Path)),
+    request_body = RollupTask,
+    responses((status = 200, body = RollupCreated), (status = 400, body = Errors), (status = 404, body = Errors)),
+    security(("basic" = [])))]
+fn update_rollup() {}
+
+/// Delete a roll-up task; data it wrote stays (admin).
+#[utoipa::path(delete, path = "/api/v1/rollups/{id}", tag = "rollups", params(("id" = String, Path)),
+    responses((status = 204, description = "Deleted"), (status = 404, body = Errors)), security(("basic" = [])))]
+fn delete_rollup() {}
+
+/// What the last run of a task did.
+#[utoipa::path(get, path = "/api/v1/rollups/status/{id}", tag = "rollups", params(("id" = String, Path)),
+    responses((status = 200, body = RollupStatus), (status = 404, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn rollup_status() {}
+
+/// Run a task now (admin, KairoX extension).
+#[utoipa::path(post, path = "/api/v1/rollups/{id}/run", tag = "rollups", params(("id" = String, Path)),
+    responses((status = 200, body = RollupStatus), (status = 404, body = Errors)), security(("basic" = [])))]
+fn run_rollup() {}
