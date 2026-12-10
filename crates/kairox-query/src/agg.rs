@@ -7,15 +7,18 @@
 //!
 //! Range aggregators cut the series into `sampling`-wide buckets (default
 //! 1 millisecond, as KairosDB: without sampling they merge points with the
-//! same timestamp). Buckets start at the query start, or at the start of
-//! the sampling unit when `align_sampling` is set. Each output point is
-//! stamped with the bucket start (`align_start_time`), the bucket end
-//! (`align_end_time`) or else the first point in the bucket.
+//! same timestamp). As in KairosDB 1.3, buckets are counted from the start
+//! of the query start's day (sampling up to days), week (Monday), month or
+//! year in the query time zone, whether or not `align_sampling` is set.
+//! Each output point is stamped with the bucket start (`align_start_time`),
+//! the bucket end (`align_end_time`) or else the first point in the bucket
+//! (`last`: the last point). These rules are checked against KairosDB 1.3.0
+//! by `tests/golden`.
 //!
 //! GUESS markers below are behaviours to confirm with the golden tests
 //! against KairosDB 1.3.
 
-use crate::time::{Buckets, Step, parse_tz};
+use crate::time::{Buckets, CalUnit, Step, anchor_unit, floor_to, parse_tz};
 use chrono_tz::Tz;
 use kairox_core::{RelTime, TimeUnit, Value};
 use serde::Deserialize;
@@ -58,7 +61,7 @@ pub enum RangeKind {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Aggregator {
-    Range { kind: RangeKind, step: Step, align_sampling: bool, align_start: bool, align_end: bool },
+    Range { kind: RangeKind, step: Step, anchor: CalUnit, tz: Tz, align_start: bool, align_end: bool },
     Diff,
     Div(f64),
     Rate(f64),
@@ -133,7 +136,8 @@ impl Aggregator {
         Ok(Aggregator::Range {
             kind,
             step: Step::new(sampling, tz)?,
-            align_sampling: spec.align_sampling,
+            anchor: anchor_unit(sampling.unit),
+            tz,
             align_start: spec.align_start_time,
             align_end: spec.align_end_time,
         })
@@ -142,8 +146,8 @@ impl Aggregator {
     /// Apply to points sorted by timestamp; output is sorted too.
     pub fn apply(&self, points: &[(i64, Value)], query_start: i64) -> Vec<(i64, Value)> {
         match *self {
-            Aggregator::Range { kind, step, align_sampling, align_start, align_end } => {
-                let origin = if align_sampling { step.align(query_start) } else { query_start };
+            Aggregator::Range { kind, step, anchor, tz, align_start, align_end } => {
+                let origin = floor_to(anchor, tz, query_start);
                 range(points, kind, &Buckets::new(step, origin), align_start, align_end)
             }
             Aggregator::Diff => {
@@ -189,6 +193,8 @@ fn range(
             b_start
         } else if align_end {
             b_end
+        } else if kind == RangeKind::Last {
+            bucket[bucket.len() - 1].0
         } else {
             bucket[0].0
         };
@@ -229,29 +235,64 @@ fn reduce(bucket: &[(i64, Value)], kind: RangeKind, ts: i64, out: &mut Vec<(i64,
                 out.push((bucket[0].0, Value::Double(bucket[0].1.as_f64())));
                 return;
             }
-            // Fit around the first timestamp for numerical stability.
-            let t0 = bucket[0].0;
-            let (mut sx, mut sy, mut sxx, mut sxy) = (0.0, 0.0, 0.0, 0.0);
-            for &(t, v) in bucket {
-                let x = (t - t0) as f64;
-                let y = v.as_f64();
-                sx += x;
-                sy += y;
-                sxx += x * x;
-                sxy += x * y;
-            }
-            let denom = n * sxx - sx * sx;
-            let slope = if denom == 0.0 { 0.0 } else { (n * sxy - sx * sy) / denom };
-            let icpt = (sy - slope * sx) / n;
-            let last = bucket[bucket.len() - 1].0;
-            out.push((t0, Value::Double(icpt)));
-            if last != t0 {
-                out.push((last, Value::Double(icpt + slope * (last - t0) as f64)));
+            let r = Regression::fit(bucket);
+            let (first, last) = (bucket[0].0, bucket[bucket.len() - 1].0);
+            out.push((first, Value::Double(r.predict(first))));
+            if last != first {
+                out.push((last, Value::Double(r.predict(last))));
             }
             return;
         }
     };
     out.push((ts, v));
+}
+
+/// Ordinary least squares with the same update formulas as Apache Commons
+/// Math `SimpleRegression` (used by KairosDB), on raw millisecond
+/// timestamps, so results match KairosDB to the last bits.
+struct Regression {
+    n: f64,
+    sum_x: f64,
+    sum_y: f64,
+    sum_xx: f64,
+    sum_xy: f64,
+}
+
+impl Regression {
+    fn fit(points: &[(i64, Value)]) -> Regression {
+        let mut r = Regression { n: 0.0, sum_x: 0.0, sum_y: 0.0, sum_xx: 0.0, sum_xy: 0.0 };
+        let (mut xbar, mut ybar) = (0.0f64, 0.0f64);
+        for &(t, v) in points {
+            let (x, y) = (t as f64, v.as_f64());
+            if r.n == 0.0 {
+                xbar = x;
+                ybar = y;
+            } else {
+                let fact1 = 1.0 + r.n;
+                let fact2 = r.n / (1.0 + r.n);
+                let dx = x - xbar;
+                let dy = y - ybar;
+                r.sum_xx += dx * dx * fact2;
+                r.sum_xy += dx * dy * fact2;
+                xbar += dx / fact1;
+                ybar += dy / fact1;
+            }
+            r.sum_x += x;
+            r.sum_y += y;
+            r.n += 1.0;
+        }
+        r
+    }
+
+    fn slope(&self) -> f64 {
+        if self.n < 2.0 || self.sum_xx.abs() < 10.0 * f64::MIN_POSITIVE { f64::NAN } else { self.sum_xy / self.sum_xx }
+    }
+
+    fn predict(&self, t: i64) -> f64 {
+        let b1 = self.slope();
+        let b0 = (self.sum_y - b1 * self.sum_x) / self.n;
+        b0 + b1 * t as f64
+    }
 }
 
 /// Percentile of sorted values with linear interpolation between ranks, as
@@ -309,7 +350,7 @@ mod tests {
         };
         assert_eq!(one("count", json!({})), vec![l(0, 6), l(60_000, 2)]);
         assert_eq!(one("first", json!({})), vec![l(0, 2), l(60_000, 7)]);
-        assert_eq!(one("last", json!({})), vec![l(0, 5), l(60_000, 9)], "stamped with the first point in the bucket");
+        assert_eq!(one("last", json!({})), vec![l(50_000, 5), l(70_000, 9)], "last is stamped with the last point");
         assert_eq!(one("avg", json!({}))[0], d(0, 4.0));
         let dev = one("dev", json!({}));
         assert!((dev[0].1.as_f64() - 1.0954451150103321).abs() < 1e-12, "{dev:?}");
@@ -342,7 +383,7 @@ mod tests {
             agg(v).apply(&pts, 30_000)[0].0
         };
         assert_eq!(s(json!({})), 65_000, "first point in bucket");
-        assert_eq!(s(json!({"align_start_time": true})), 30_000, "buckets start at query start");
+        assert_eq!(s(json!({"align_start_time": true})), 60_000, "buckets count from the start of the day");
         assert_eq!(s(json!({"align_sampling": true, "align_start_time": true})), 60_000);
         assert_eq!(s(json!({"align_sampling": true, "align_end_time": true})), 120_000);
     }

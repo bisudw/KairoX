@@ -1,0 +1,28 @@
+{
+ "data": "series_data",
+ "path": "/api/v1/datapoints/query",
+ "query": {
+  "end_absolute": 1704078000000,
+  "metrics": [
+   {
+    "name": "golden.does_not_exist"
+   }
+  ],
+  "start_absolute": 1704067200000
+ },
+ "response": {
+  "queries": [
+   {
+    "results": [
+     {
+      "name": "golden.does_not_exist",
+      "tags": {},
+      "values": []
+     }
+    ],
+    "sample_size": 0
+   }
+  ]
+ },
+ "status": 200
+}

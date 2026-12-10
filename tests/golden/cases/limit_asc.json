@@ -1,0 +1,66 @@
+{
+ "data": "series_data",
+ "path": "/api/v1/datapoints/query",
+ "query": {
+  "end_absolute": 1704078000000,
+  "metrics": [
+   {
+    "limit": 5,
+    "name": "golden.main",
+    "tags": {
+     "host": "a"
+    }
+   }
+  ],
+  "start_absolute": 1704067200000
+ },
+ "response": {
+  "queries": [
+   {
+    "results": [
+     {
+      "group_by": [
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.main",
+      "tags": {
+       "dc": [
+        "x"
+       ],
+       "host": [
+        "a"
+       ]
+      },
+      "values": [
+       [
+        1704067200000,
+        0
+       ],
+       [
+        1704067217000,
+        1
+       ],
+       [
+        1704067234000,
+        2
+       ],
+       [
+        1704067251000,
+        3
+       ],
+       [
+        1704067268000,
+        4
+       ]
+      ]
+     }
+    ],
+    "sample_size": 5
+   }
+  ]
+ },
+ "status": 200
+}

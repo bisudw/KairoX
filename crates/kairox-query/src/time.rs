@@ -114,19 +114,34 @@ impl Step {
     pub fn align(&self, t: i64) -> i64 {
         match *self {
             Step::Fixed(w) => t - t.rem_euclid(w),
-            Step::Calendar { unit, tz, .. } => {
-                let l = to_local(tz, t);
-                let d = l.date();
-                let start: NaiveDate = match unit {
-                    CalUnit::Day => d,
-                    CalUnit::Week => d - Duration::days(d.weekday().num_days_from_monday() as i64),
-                    CalUnit::Month => d.with_day(1).expect("day 1"),
-                    CalUnit::Year => d.with_day(1).and_then(|d| d.with_month(1)).expect("jan 1"),
-                };
-                from_local(tz, start.and_hms_opt(0, 0, 0).expect("midnight"))
-            }
+            Step::Calendar { unit, tz, .. } => floor_to(unit, tz, t),
         }
     }
+}
+
+/// The calendar unit KairosDB 1.3 anchors range buckets to: buckets start
+/// at the beginning of the query start's day for sampling units up to days,
+/// its week (Monday) for weeks, its month or its year. Confirmed against
+/// KairosDB 1.3.0 by the golden tests.
+pub fn anchor_unit(unit: TimeUnit) -> CalUnit {
+    match unit {
+        TimeUnit::Weeks => CalUnit::Week,
+        TimeUnit::Months => CalUnit::Month,
+        TimeUnit::Years => CalUnit::Year,
+        _ => CalUnit::Day,
+    }
+}
+
+/// Start of the day / ISO week (Monday) / month / year holding `t`, in `tz`.
+pub fn floor_to(unit: CalUnit, tz: Tz, t: i64) -> i64 {
+    let d = to_local(tz, t).date();
+    let start: NaiveDate = match unit {
+        CalUnit::Day => d,
+        CalUnit::Week => d - Duration::days(d.weekday().num_days_from_monday() as i64),
+        CalUnit::Month => d.with_day(1).expect("day 1"),
+        CalUnit::Year => d.with_day(1).and_then(|d| d.with_month(1)).expect("jan 1"),
+    };
+    from_local(tz, start.and_hms_opt(0, 0, 0).expect("midnight"))
 }
 
 /// `now` minus a relative time (calendar-aware for months and years).

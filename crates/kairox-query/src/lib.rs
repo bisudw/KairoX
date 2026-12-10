@@ -184,7 +184,10 @@ pub async fn delete<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: i64)
 struct Group {
     key: BTreeMap<String, String>,
     tags: BTreeMap<String, BTreeSet<String>>,
-    points: Vec<(i64, Value)>,
+    /// (timestamp, series rank, value). Points with equal timestamps keep
+    /// series (tag) order; KairosDB leaves that order undefined (heap merge).
+    points: Vec<(i64, usize, Value)>,
+    series: usize,
 }
 
 async fn run_metric<S: Storage + ?Sized>(
@@ -206,12 +209,14 @@ async fn run_metric<S: Storage + ?Sized>(
             key: group_tags.iter().filter_map(|k| tags.get(k).map(|v| (k.clone(), v.clone()))).collect(),
             tags: BTreeMap::new(),
             points: Vec::new(),
+            series: 0,
         });
         for (k, v) in tags {
             g.tags.entry(k.clone()).or_default().insert(v.clone());
         }
-        sample_size += sd.points.len();
-        g.points.extend(sd.points);
+        let rank = g.series;
+        g.series += 1;
+        g.points.extend(sd.points.into_iter().map(|(t, v)| (t, rank, v)));
     }
 
     let desc = m.order.as_deref() == Some("desc");
@@ -220,23 +225,23 @@ async fn run_metric<S: Storage + ?Sized>(
         // KairosDB returns one empty result for an unknown or empty metric.
         results.push(json!({
             "name": m.name,
-            "group_by": [{"name": "type", "type": "number"}],
             "tags": {},
             "values": [],
         }));
     }
     for (_, mut g) in groups {
-        // Stable sort keeps series order for equal timestamps.
-        g.points.sort_by_key(|p| p.0);
+        g.points.sort_unstable_by_key(|p| (p.0, p.1));
+        let mut values: Vec<(i64, Value)> = g.points.into_iter().map(|p| (p.0, p.2)).collect();
         if let Some(limit) = m.limit {
             if desc {
-                let n = g.points.len();
-                g.points.drain(..n.saturating_sub(limit));
+                let n = values.len();
+                values.drain(..n.saturating_sub(limit));
             } else {
-                g.points.truncate(limit);
+                values.truncate(limit);
             }
         }
-        let mut values = g.points;
+        // KairosDB counts the points read after the limit.
+        sample_size += values.len();
         for a in aggs {
             values = a.apply(&values, start);
         }

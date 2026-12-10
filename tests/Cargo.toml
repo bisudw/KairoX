@@ -15,6 +15,10 @@ name = "rest_api"
 path = "api/rest_api.rs"
 
 [[test]]
+name = "golden"
+path = "golden/golden.rs"
+
+[[test]]
 name = "telnet"
 path = "api/telnet.rs"
 
