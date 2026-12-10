@@ -12,7 +12,13 @@
 # Benchmark: python3 tests/bench/compare_kairosdb.py <energy csv>
 services:
   cassandra:
-    image: cassandra:5.0.7
+    # Stock cassandra:5.0.7 plus the settings in Dockerfile.cassandra
+    # (CASSANDRA-TUNING.md). To undo, replace build/image with
+    # `image: cassandra:5.0.7` and recreate the container.
+    build:
+      context: .
+      dockerfile: Dockerfile.cassandra
+    image: cassandra:5.0.7-tuned
     container_name: cassandra
     restart: unless-stopped
     network_mode: host

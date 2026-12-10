@@ -1,0 +1,33 @@
+# Cassandra 5.0.7 with tuning for the test server (8 vCPU, 8 GB RAM shared
+# with KairoX and KairosDB, HDD, data set far smaller than RAM).
+#
+# Every change is a plain edit of the image's own cassandra.yaml, listed
+# here with the stock value it replaces. To undo all of them, point the
+# cassandra service in docker-compose.yml back at `image: cassandra:5.0.7`
+# and recreate the container; data files are compatible both ways.
+#
+# What was measured before tuning (CASSANDRA-TUNING.md): a
+# single query uses at most one Cassandra read thread per partition it
+# reads, so a one-metric query uses about 1.6 cores whatever the settings
+# below say. Under 8+ concurrent clients Cassandra already reaches ~5
+# cores and the host is saturated. These settings cut per-read work and GC;
+# they do not and cannot spread one partition read over more cores.
+FROM cassandra:5.0.7
+
+RUN set -eux; y=/etc/cassandra/cassandra.yaml; \
+    # Chunk cache: keep decompressed sstable chunks off-heap instead of
+    # decompressing from the page cache on every read. Stock: disabled.
+    sed -i 's/^# file_cache_enabled: false/file_cache_enabled: true/' $y; \
+    sed -i 's/^# file_cache_size: 512MiB/file_cache_size: 256MiB/' $y; \
+    # Memtables off-heap (stock: heap_buffers), so writes create less
+    # garbage on the 2 GB heap; G1 young pauses were 10-90 ms under load.
+    sed -i 's/^memtable_allocation_type: heap_buffers/memtable_allocation_type: offheap_objects/' $y; \
+    # Trie memtables (stock: skiplist), cheaper to read and smaller.
+    sed -i '/^memtable:/,/^$/ s/      inherits: skiplist/      inherits: trie/' $y; \
+    # Compaction: more compactors and throughput for ingest bursts
+    # (stock: 2 compactors chosen automatically, 64 MiB/s).
+    sed -i 's/^# concurrent_compactors: 1/concurrent_compactors: 4/' $y; \
+    sed -i 's/^compaction_throughput: 64MiB\/s/compaction_throughput: 128MiB\/s/' $y; \
+    grep -E '^(file_cache_enabled|file_cache_size|memtable_allocation_type|concurrent_compactors|compaction_throughput): ' $y; \
+    grep -A1 '^    default:' $y | grep -q 'inherits: trie'; \
+    test "$(grep -cE '^(file_cache_enabled: true|file_cache_size: 256MiB|memtable_allocation_type: offheap_objects|concurrent_compactors: 4|compaction_throughput: 128MiB/s)$' $y)" = 5
