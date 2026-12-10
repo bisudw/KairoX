@@ -9,6 +9,8 @@ Type=exec
 User=kairox
 Group=kairox
 ExecStart=/usr/bin/kairox --config /etc/kairox/kairox.toml
+# Reloads TLS certificates.
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2s
 # Let the node flush its WAL on stop.
