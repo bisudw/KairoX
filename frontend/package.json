@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "gen:api": "npx --yes -p openapi-typescript@7.13.0 -p typescript@5.9 openapi-typescript ../docs/openapi.json -o src/api/schema.d.ts"
   },
   "dependencies": {
     "@tabler/core": "^1.8.2",

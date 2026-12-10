@@ -21,10 +21,12 @@
 //! Queries share a fixed number of slots ([`Limits`]) so a burst of heavy
 //! queries (from the UI or any client) cannot starve ingestion.
 //!
-//! TODO: OpenAPI spec (`utoipa`).
+//! The API is described in OpenAPI 3.1 ([`openapi`]), served at
+//! `GET /api/v1/openapi.json`.
 
 pub mod auth;
 pub mod metrics;
+pub mod openapi;
 pub mod tls;
 
 use axum::{
@@ -174,6 +176,7 @@ fn data_routes(api: Ctx) -> Router {
         .route("/api/v1/tagnames", get(tag_names))
         .route("/api/v1/tagvalues", get(tag_values))
         .route("/api/v1/version", get(version))
+        .route("/api/v1/openapi.json", get(openapi_json))
         .route("/api/v1/health/check", get(health))
         .route("/api/v1/health/status", get(status))
         .route("/metrics", get(prometheus))
@@ -254,7 +257,7 @@ fn check_clock_drift(api: &Api, batches: &[kairox_core::WriteBatch]) {
     let mut ahead = 0u64;
     let mut worst: Option<(&str, i64)> = None;
     for b in batches {
-        for &(ts, _) in &b.points {
+        for ts in b.points.iter().map(|p| p.ts) {
             if ts > limit {
                 ahead += 1;
                 if worst.is_none_or(|(_, w)| ts > w) {
@@ -368,6 +371,11 @@ async fn tag_names(State(api): State<Ctx>) -> Response {
 
 async fn tag_values(State(api): State<Ctx>) -> Response {
     results(api.store.tag_values().await)
+}
+
+async fn openapi_json() -> impl IntoResponse {
+    static SPEC: std::sync::LazyLock<String> = std::sync::LazyLock::new(openapi::json);
+    ([(axum::http::header::CONTENT_TYPE, "application/json")], SPEC.as_str())
 }
 
 async fn version() -> Json<serde_json::Value> {

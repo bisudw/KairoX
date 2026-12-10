@@ -1,7 +1,7 @@
 // Turns the explorer's form state into a KairosDB query, and query results
 // into chart series. Pure functions, unit tested in build.test.ts.
 
-import type { Aggregator, DataPoint, QueryRequest, QueryResult, RelativeTime } from '../api/client.ts'
+import type { Aggregator, DataPoint, Quality, QueryRequest, QueryResult, RelativeTime } from '../api/client.ts'
 
 export type Unit = RelativeTime['unit']
 export const UNITS: Unit[] = ['milliseconds', 'seconds', 'minutes', 'hours', 'days', 'weeks', 'months', 'years']
@@ -87,6 +87,8 @@ export function buildQuery(s: ExplorerState): QueryRequest {
   if (Object.keys(tags).length) metric.tags = tags
   if (s.groupBy.length) metric.group_by = [{ name: 'tag', tags: s.groupBy }]
   if (s.aggregators.length) metric.aggregators = s.aggregators.map((r) => aggregator(r, s.timeZone))
+  // Raw values come with their quality; aggregates already leave out bad values.
+  else metric.include_quality = true
   const q: QueryRequest = { metrics: [metric] }
   if (s.range.mode === 'relative') {
     q.start_relative = { value: s.range.value, unit: s.range.unit }
@@ -115,6 +117,18 @@ export function alignSeries(results: QueryResult[]): [number[], ...(number | nul
     return y
   })
   return [xs.map((t) => t / 1000), ...ys]
+}
+
+/** Per result, the timestamps (ms) of values whose quality is not good. */
+export function qualityFlags(results: QueryResult[]): Map<number, Quality>[] {
+  return results.map(
+    (r) =>
+      new Map(
+        (r.values as DataPoint[])
+          .filter(([, , q]) => q !== undefined && q !== 'good')
+          .map(([t, , q]) => [t, q as Quality]),
+      ),
+  )
 }
 
 /** State <-> URL, so a query can be bookmarked and shared. */

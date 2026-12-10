@@ -408,7 +408,7 @@ mod tests {
             if !self.up.load(Ordering::SeqCst) {
                 return Err(Error::Unavailable("down".into()));
             }
-            if b.iter().any(|w| w.points.iter().any(|p| Some(p.0) == self.poison_ts)) {
+            if b.iter().any(|w| w.points.iter().any(|p| Some(p.ts) == self.poison_ts)) {
                 return Err(Error::Storage("rejected".into()));
             }
             self.inner.write(b).await
@@ -455,7 +455,7 @@ mod tests {
         WriteBatch {
             name: "m".into(),
             tags: [("h".to_string(), "1".to_string())].into(),
-            points: vec![(ts, Value::Long(ts))],
+            points: vec![kairox_core::Point::new(ts, Value::Long(ts))],
         }
     }
 

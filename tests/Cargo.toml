@@ -34,6 +34,10 @@ path = "api/operations.rs"
 name = "cassandra_e2e"
 path = "api/cassandra_e2e.rs"
 
+[[test]]
+name = "openapi"
+path = "api/openapi.rs"
+
 [dependencies]
 axum.workspace = true
 http-body-util.workspace = true

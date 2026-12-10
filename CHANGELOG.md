@@ -57,7 +57,17 @@ All notable changes to KairoX are recorded here. The format follows
   endpoints on a separate port that can be firewalled off.
 - Clock drift warning: points timestamped more than `max_clock_drift_secs`
   ahead of the server clock are counted and logged once a minute.
-- `LICENSE` (Apache-2.0).
+- `LICENSE` (Apache-2.0); benchmark baselines in `docs/benchmarks.md`.
+- OpenAPI 3.1 spec at `GET /api/v1/openapi.json` and in `docs/openapi.json`
+  (a test keeps it current); the UI's API types are generated from it
+  (`npm run gen:api`).
+- `tests/golden/record-in-docker.sh` re-records the KairosDB 1.3 golden
+  cases from KairosDB in Docker; a monthly workflow runs it.
+- Data quality per value (`good`, `uncertain`, `bad`, or an OPC UA
+  StatusCode) on ingest, stored in the WAL (record version 2) and in
+  Cassandra (in the value's flags byte; older values read as good).
+  `include_quality` on raw queries; aggregators leave out bad values; the
+  query explorer table marks bad and uncertain values.
 
 ### Removed
 

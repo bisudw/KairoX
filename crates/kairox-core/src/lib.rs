@@ -38,9 +38,9 @@ impl Value {
 
 /// Data quality of a value, following OPC UA status code severity.
 ///
-/// Stored with every value from phase 1 (storage format); surfaced in the UI
-/// in phase 2. Not yet persisted by the prototype memory store.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// Stored with every value. Ordered from best to worst, so `max` of a set
+/// of qualities is the worst one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Quality {
     #[default]
@@ -49,8 +49,52 @@ pub enum Quality {
     Bad,
 }
 
+impl Quality {
+    /// Two-bit code used by the storage formats (0 good, 1 uncertain, 2 bad).
+    pub fn code(self) -> u8 {
+        match self {
+            Quality::Good => 0,
+            Quality::Uncertain => 1,
+            Quality::Bad => 2,
+        }
+    }
+
+    pub fn from_code(c: u8) -> Option<Quality> {
+        match c {
+            0 => Some(Quality::Good),
+            1 => Some(Quality::Uncertain),
+            2 => Some(Quality::Bad),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Quality::Good => "good",
+            Quality::Uncertain => "uncertain",
+            Quality::Bad => "bad",
+        }
+    }
+}
+
 /// One point of one series.
-pub type Point = (Timestamp, Value);
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Point {
+    pub ts: Timestamp,
+    pub value: Value,
+    pub quality: Quality,
+}
+
+impl Point {
+    /// A point with good quality.
+    pub fn new(ts: Timestamp, value: Value) -> Point {
+        Point { ts, value, quality: Quality::Good }
+    }
+
+    pub fn with_quality(ts: Timestamp, value: Value, quality: Quality) -> Point {
+        Point { ts, value, quality }
+    }
+}
 
 /// Points for one series (metric name + full tag set), as accepted by ingest.
 #[derive(Debug, Clone, PartialEq)]

@@ -48,7 +48,7 @@ pub fn need_for(method: &Method, path: &str) -> Need {
         return Need::Nothing;
     };
     let api = api.trim_end_matches('/');
-    if api == "version" || api.starts_with("health/") {
+    if api == "version" || api == "openapi.json" || api.starts_with("health/") {
         return Need::Nothing;
     }
     if let Some(a) = api.strip_prefix("auth/") {

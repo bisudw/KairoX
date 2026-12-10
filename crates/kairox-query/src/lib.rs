@@ -1,12 +1,17 @@
 //! KairosDB query JSON: `POST /api/v1/datapoints/query`, `.../query/tags`
 //! and `.../delete`. Validation, tag filters, group by tag, the aggregator
 //! chain ([`agg`]), limit and order.
+//!
+//! Data quality (KairoX extension): values with bad quality are left out
+//! before aggregators run, as OPC UA aggregates do; raw queries return every
+//! value. `"include_quality": true` on a raw metric query returns values as
+//! `[timestamp, value, quality]`.
 
 pub mod agg;
 pub mod time;
 
 use agg::{Aggregator, AggregatorSpec};
-use kairox_core::{RelTime, Value};
+use kairox_core::{Quality, RelTime, Value};
 use kairox_storage::{Storage, TagFilter};
 use serde::Deserialize;
 use serde_json::{Map, Value as J, json};
@@ -52,6 +57,9 @@ pub struct MetricQuery {
     pub aggregators: Vec<AggregatorSpec>,
     pub limit: Option<usize>,
     pub order: Option<String>,
+    /// KairoX extension: `[timestamp, value, quality]` triples (raw queries only).
+    #[serde(default)]
+    pub include_quality: bool,
 }
 
 #[derive(Deserialize)]
@@ -131,6 +139,11 @@ fn plan(req: &QueryRequest, now: i64, check_aggregators: bool) -> Result<Plan<'_
                     errors.push(format!("query.metric[{i}].group_by[{j}] unsupported group_by '{}'", g.name));
                 }
             }
+            if m.include_quality && !m.aggregators.is_empty() {
+                errors.push(format!(
+                    "query.metric[{i}].include_quality needs a query without aggregators (aggregates leave out bad values)"
+                ));
+            }
             if let Some(o) = m.order.as_deref().filter(|o| *o != "asc" && *o != "desc") {
                 errors.push(format!("query.metric[{i}].order must be 'asc' or 'desc', not '{o}'"));
             }
@@ -186,7 +199,7 @@ struct Group {
     tags: BTreeMap<String, BTreeSet<String>>,
     /// (timestamp, series rank, value). Points with equal timestamps keep
     /// series (tag) order; KairosDB leaves that order undefined (heap merge).
-    points: Vec<(i64, usize, Value)>,
+    points: Vec<(i64, usize, Value, Quality)>,
     series: usize,
 }
 
@@ -216,7 +229,7 @@ async fn run_metric<S: Storage + ?Sized>(
         }
         let rank = g.series;
         g.series += 1;
-        g.points.extend(sd.points.into_iter().map(|(t, v)| (t, rank, v)));
+        g.points.extend(sd.points.into_iter().map(|p| (p.ts, rank, p.value, p.quality)));
     }
 
     let desc = m.order.as_deref() == Some("desc");
@@ -231,23 +244,37 @@ async fn run_metric<S: Storage + ?Sized>(
     }
     for (_, mut g) in groups {
         g.points.sort_unstable_by_key(|p| (p.0, p.1));
-        let mut values: Vec<(i64, Value)> = g.points.into_iter().map(|p| (p.0, p.2)).collect();
+        let mut points = g.points;
         if let Some(limit) = m.limit {
             if desc {
-                let n = values.len();
-                values.drain(..n.saturating_sub(limit));
+                let n = points.len();
+                points.drain(..n.saturating_sub(limit));
             } else {
-                values.truncate(limit);
+                points.truncate(limit);
             }
         }
         // KairosDB counts the points read after the limit.
-        sample_size += values.len();
-        for a in aggs {
-            values = a.apply(&values, start);
-        }
-        if desc {
-            values.reverse();
-        }
+        sample_size += points.len();
+        let values: Vec<J> = if aggs.is_empty() {
+            let mut out: Vec<J> = points
+                .into_iter()
+                .map(|(t, _, v, q)| if m.include_quality { json!([t, v, q.as_str()]) } else { json!([t, v]) })
+                .collect();
+            if desc {
+                out.reverse();
+            }
+            out
+        } else {
+            let mut values: Vec<(i64, Value)> =
+                points.into_iter().filter(|p| p.3 != Quality::Bad).map(|p| (p.0, p.2)).collect();
+            for a in aggs {
+                values = a.apply(&values, start);
+            }
+            if desc {
+                values.reverse();
+            }
+            values.into_iter().map(|(t, v)| json!([t, v])).collect()
+        };
 
         let mut group_by = Vec::new();
         if !group_tags.is_empty() {
@@ -255,7 +282,6 @@ async fn run_metric<S: Storage + ?Sized>(
         }
         group_by.push(json!({"name": "type", "type": "number"}));
         let tags: Map<String, J> = g.tags.into_iter().map(|(k, v)| (k, json!(v))).collect();
-        let values: Vec<J> = values.into_iter().map(|(t, v)| json!([t, v])).collect();
         results.push(json!({
             "name": m.name,
             "group_by": group_by,

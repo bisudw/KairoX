@@ -79,7 +79,7 @@ description: Every planned KairoX feature with its phase and current status.
 
 | Feature | Phase | Status |
 |---|---|---|
-| Data quality per value (OPC UA severities) | 1–2 | <span class="kx-wip">In progress</span> (type only) |
+| Data quality per value (OPC UA severities) | 1–2 | <span class="kx-ok">Done</span> (stored, returned on raw queries, bad values left out of aggregates) |
 | Source and server timestamps | 2 | <span class="kx-plan">Planned</span> |
 | Corrections that keep originals | 2 | <span class="kx-plan">Planned</span> |
 | Annotations | 2 | <span class="kx-plan">Planned</span> |
@@ -88,7 +88,7 @@ description: Every planned KairoX feature with its phase and current status.
 | Connector gRPC interface and SDK | 2 | <span class="kx-wip">In progress</span> (types only) |
 | Deadband and swinging-door compression | 3 | <span class="kx-plan">Planned</span> |
 | ISA-95 asset hierarchy | 3 | <span class="kx-plan">Planned</span> |
-| Clock drift warnings | 1 | <span class="kx-plan">Planned</span> |
+| Clock drift warnings | 1 | <span class="kx-ok">Done</span> |
 
 ## Operations
 
@@ -98,5 +98,6 @@ description: Every planned KairoX feature with its phase and current status.
 | systemd unit with hardening | 0 | <span class="kx-ok">Done</span> |
 | TOML config with environment overrides | 0 | <span class="kx-ok">Done</span> |
 | Graceful shutdown on SIGTERM, TLS reload on SIGHUP | 0–1 | <span class="kx-ok">Done</span> |
-| Prometheus metrics endpoint | 1 | <span class="kx-plan">Planned</span> |
+| Prometheus metrics endpoint (`GET /metrics`) | 1 | <span class="kx-ok">Done</span> |
+| Query slots so heavy queries never hold up writes; optional separate UI/admin port | 1 | <span class="kx-ok">Done</span> |
 | Helm chart | 3 | <span class="kx-plan">Planned</span> |

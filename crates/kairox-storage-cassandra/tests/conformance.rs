@@ -54,7 +54,7 @@ async fn cassandra_tag_index_at_scale() {
         .map(|i| kairox_core::WriteBatch {
             name: "idx.m".into(),
             tags: [("host".to_string(), format!("h{i}")), ("dc".to_string(), format!("dc{}", i % 3))].into(),
-            points: vec![(1000, kairox_core::Value::Long(i))],
+            points: vec![kairox_core::Point::new(1000, kairox_core::Value::Long(i))],
         })
         .collect();
     store.write(batches).await.expect("write");

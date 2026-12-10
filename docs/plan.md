@@ -47,8 +47,8 @@ the issues are the source of truth for status.
 Workspace with storage traits, golden-test harness against KairosDB 1.3, benchmarks, Linux CI. Gate: golden harness green on the prototype's features.
 
 - [x] Cargo workspace, storage traits, UI shell, docs, Linux packaging, CI
-- [ ] Golden-test harness against KairosDB 1.3 in Docker
-- [ ] Ingest and query benchmarks with baseline numbers
+- [x] Golden-test harness against KairosDB 1.3 in Docker
+- [x] Ingest and query benchmarks with baseline numbers ([benchmarks.md](benchmarks.md))
 - [x] Add LICENSE file (Apache-2.0)
 - [x] Serve the built UI from the Rust server
 
@@ -64,14 +64,14 @@ REST ingest, binary WAL, Cassandra backend, tag index, 15 aggregators, query exp
 - [x] POST /api/v1/datapoints/query/tags
 - [x] Delete datapoints and metrics
 - [x] Query explorer UI: tag filters, group_by, aggregator chain, uPlot charts
-- [ ] OpenAPI spec (utoipa) and generated TypeScript types
+- [x] OpenAPI spec (utoipa) and generated TypeScript types
 - [x] HTTPS and TLS to Cassandra
 - [x] Mandatory admin password with first-start setup token
 - [x] API keys (Bearer or Basic on REST)
 - [x] Access modes: passwordless, mixed, authenticated
 - [x] Prometheus metrics endpoint
 - [x] Query slots and optional separate UI/admin listener
-- [ ] Data quality code stored with every value
+- [x] Data quality code stored with every value
 - [x] Clock drift warning
 
 ### Phase 2: Full parity

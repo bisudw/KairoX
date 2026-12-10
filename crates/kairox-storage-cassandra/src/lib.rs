@@ -37,7 +37,7 @@
 
 use async_trait::async_trait;
 use futures::{StreamExt, TryStreamExt, stream};
-use kairox_core::{Error, Result, Tags, Timestamp, Value, WriteBatch};
+use kairox_core::{Error, Point, Quality, Result, Tags, Timestamp, Value, WriteBatch};
 use kairox_storage::{MetaStore, PointStore, SeriesData, SeriesIndex, TagFilter};
 use roaring::RoaringTreemap;
 use scylla::client::execution_profile::{ExecutionProfile, ExecutionProfileHandle};
@@ -177,27 +177,32 @@ fn shard_of(id: i64) -> i32 {
     ((id as u64) % SHARDS as u64) as i32
 }
 
-fn encode_value(v: Value) -> Vec<u8> {
+/// `points.v`: one flags byte then 8 bytes big endian. Flags: bits 0-3 the
+/// kind (0 long, 1 double), bits 4-5 the quality (0 good, 1 uncertain,
+/// 2 bad). Values written before quality codes have 0 there and read as good.
+fn encode_value(v: Value, q: Quality) -> Vec<u8> {
     let mut b = Vec::with_capacity(9);
+    let q = q.code() << 4;
     match v {
         Value::Long(l) => {
-            b.push(0);
+            b.push(q);
             b.extend_from_slice(&l.to_be_bytes());
         }
         Value::Double(d) => {
-            b.push(1);
+            b.push(q | 1);
             b.extend_from_slice(&d.to_be_bytes());
         }
     }
     b
 }
 
-fn decode_value(b: &[u8]) -> Option<Value> {
-    let (&kind, rest) = b.split_first()?;
+fn decode_value(b: &[u8]) -> Option<(Value, Quality)> {
+    let (&flags, rest) = b.split_first()?;
     let raw: [u8; 8] = rest.try_into().ok()?;
-    match kind {
-        0 => Some(Value::Long(i64::from_be_bytes(raw))),
-        1 => Some(Value::Double(f64::from_be_bytes(raw))),
+    let q = Quality::from_code(flags >> 4)?;
+    match flags & 0x0f {
+        0 => Some((Value::Long(i64::from_be_bytes(raw)), q)),
+        1 => Some((Value::Double(f64::from_be_bytes(raw)), q)),
         _ => None,
     }
 }
@@ -458,7 +463,7 @@ impl CassandraStore {
         Ok(out)
     }
 
-    async fn read_series(&self, c: &Connected, id: i64, start: Timestamp, end: Timestamp) -> Result<Vec<(i64, Value)>> {
+    async fn read_series(&self, c: &Connected, id: i64, start: Timestamp, end: Timestamp) -> Result<Vec<Point>> {
         let mut points = Vec::new();
         for row in self.rows_in_range(c, id, start, end).await? {
             let mut rows = c
@@ -471,7 +476,7 @@ impl CassandraStore {
             while let Some(r) = rows.next().await {
                 let (ts, v) = r.map_err(err)?;
                 match decode_value(&v) {
-                    Some(v) => points.push((ts, v)),
+                    Some((value, quality)) => points.push(Point { ts, value, quality }),
                     None => tracing::warn!(series_id = id, ts, "cassandra: skipping undecodable value"),
                 }
             }
@@ -683,7 +688,7 @@ impl PointStore for CassandraStore {
         let mut new_series: HashMap<i64, (&str, &Tags)> = HashMap::new();
         let mut new_rows: HashSet<(i64, i64)> = HashSet::new();
         let mut new_strings: HashSet<(&'static str, String)> = HashSet::new();
-        let mut parts: HashMap<(i64, i64), Vec<(i64, Value)>> = HashMap::new();
+        let mut parts: HashMap<(i64, i64), Vec<Point>> = HashMap::new();
         {
             let caches = self.caches();
             for b in &batches {
@@ -700,12 +705,12 @@ impl PointStore for CassandraStore {
                         }
                     }
                 }
-                for &(ts, v) in &b.points {
-                    let row = row_time(ts);
+                for &p in &b.points {
+                    let row = row_time(p.ts);
                     if !caches.rows.contains(&(id, row)) {
                         new_rows.insert((id, row));
                     }
-                    parts.entry((id, row)).or_default().push((ts, v));
+                    parts.entry((id, row)).or_default().push(p);
                 }
             }
         }
@@ -754,15 +759,17 @@ impl PointStore for CassandraStore {
                 let (id, row) = (*id, *row);
                 writes.push(Box::pin(async move {
                     if chunk.len() == 1 {
-                        let (ts, v) = chunk[0];
-                        s.execute_unpaged(&st.ins_point, (id, row, ts, encode_value(v))).await.map_err(unavailable)?;
+                        let p = chunk[0];
+                        s.execute_unpaged(&st.ins_point, (id, row, p.ts, encode_value(p.value, p.quality)))
+                            .await
+                            .map_err(unavailable)?;
                     } else {
                         let mut batch = Batch::new(BatchType::Unlogged);
                         for _ in chunk {
                             batch.append_statement(st.ins_point.clone());
                         }
                         let values: Vec<(i64, i64, i64, Vec<u8>)> =
-                            chunk.iter().map(|&(ts, v)| (id, row, ts, encode_value(v))).collect();
+                            chunk.iter().map(|p| (id, row, p.ts, encode_value(p.value, p.quality))).collect();
                         s.batch(&batch, values).await.map_err(unavailable)?;
                     }
                     Ok(())
@@ -915,9 +922,14 @@ mod tests {
     #[test]
     fn value_codec() {
         for v in [Value::Long(i64::MIN), Value::Long(7), Value::Double(-0.5), Value::Double(f64::MAX)] {
-            assert_eq!(decode_value(&encode_value(v)), Some(v));
+            for q in [Quality::Good, Quality::Uncertain, Quality::Bad] {
+                assert_eq!(decode_value(&encode_value(v, q)), Some((v, q)));
+            }
         }
+        // Written before quality codes existed: reads as good.
+        assert_eq!(decode_value(&[1, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0]), Some((Value::Double(1.0), Quality::Good)));
         assert_eq!(decode_value(&[3, 0, 0, 0, 0, 0, 0, 0, 0]), None);
+        assert_eq!(decode_value(&[0x30, 0, 0, 0, 0, 0, 0, 0, 0]), None);
         assert_eq!(decode_value(&[0, 1]), None);
     }
 

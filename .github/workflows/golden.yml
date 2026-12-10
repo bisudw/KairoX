@@ -1,0 +1,18 @@
+name: Golden (KairosDB 1.3)
+
+# Re-record the golden cases from a real KairosDB 1.3.0 in Docker and replay
+# them against KairoX. The committed cases already run in CI on every
+# push; this checks they still reflect what KairosDB answers.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 1 * *"
+
+jobs:
+  record-and-compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: tests/golden/record-in-docker.sh --check

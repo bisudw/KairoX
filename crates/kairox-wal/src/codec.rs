@@ -1,16 +1,18 @@
 //! Compact binary encoding of [`WriteBatch`]es for WAL records.
 //!
 //! ```text
-//! u8 version (1) | u32 batch count
+//! u8 version (2; 1 is still read) | u32 batch count
 //! per batch: str name | u16 tag count | (str key, str value)* | u32 point count
-//! per point: i64 timestamp | u8 kind (0 long, 1 double) | 8 bytes value
+//! per point: i64 timestamp | u8 flags | 8 bytes value
+//!   flags: bits 0-3 kind (0 long, 1 double), bits 4-5 quality
+//!   (0 good, 1 uncertain, 2 bad; always 0 in version 1)
 //! str = u32 length + UTF-8 bytes; all integers little endian
 //! ```
 
-use kairox_core::{Value, WriteBatch};
+use kairox_core::{Point, Quality, Value, WriteBatch};
 use std::io;
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 pub fn encode(batches: &[WriteBatch]) -> Vec<u8> {
     let size: usize = batches
@@ -30,15 +32,16 @@ pub fn encode(batches: &[WriteBatch]) -> Vec<u8> {
             put_str(&mut out, v);
         }
         out.extend_from_slice(&(b.points.len() as u32).to_le_bytes());
-        for (ts, v) in &b.points {
-            out.extend_from_slice(&ts.to_le_bytes());
-            match v {
+        for p in &b.points {
+            out.extend_from_slice(&p.ts.to_le_bytes());
+            let q = p.quality.code() << 4;
+            match p.value {
                 Value::Long(l) => {
-                    out.push(0);
+                    out.push(q);
                     out.extend_from_slice(&l.to_le_bytes());
                 }
                 Value::Double(d) => {
-                    out.push(1);
+                    out.push(q | 1);
                     out.extend_from_slice(&d.to_le_bytes());
                 }
             }
@@ -49,7 +52,7 @@ pub fn encode(batches: &[WriteBatch]) -> Vec<u8> {
 
 pub fn decode(buf: &[u8]) -> io::Result<Vec<WriteBatch>> {
     let mut r = Reader { buf, pos: 0 };
-    if r.u8()? != VERSION {
+    if !matches!(r.u8()?, 1 | VERSION) {
         return Err(bad("unknown wal record version"));
     }
     let n = r.u32()? as usize;
@@ -70,12 +73,14 @@ pub fn decode(buf: &[u8]) -> io::Result<Vec<WriteBatch>> {
         let mut points = Vec::with_capacity(np);
         for _ in 0..np {
             let ts = r.i64()?;
-            let v = match r.u8()? {
+            let flags = r.u8()?;
+            let quality = Quality::from_code(flags >> 4).ok_or_else(|| bad("unknown quality"))?;
+            let value = match flags & 0x0f {
                 0 => Value::Long(r.i64()?),
                 1 => Value::Double(f64::from_le_bytes(r.take(8)?.try_into().expect("8 bytes"))),
                 _ => return Err(bad("unknown value kind")),
             };
-            points.push((ts, v));
+            points.push(Point { ts, value, quality });
         }
         out.push(WriteBatch { name, tags, points });
     }
@@ -131,7 +136,11 @@ mod tests {
             WriteBatch {
                 name: "cpu.load".into(),
                 tags: [("host".to_string(), "a".to_string()), ("dc".to_string(), "x".to_string())].into(),
-                points: vec![(1, Value::Long(-5)), (2, Value::Double(2.5)), (3, Value::Double(f64::MAX))],
+                points: vec![
+                    Point::new(1, Value::Long(-5)),
+                    Point::with_quality(2, Value::Double(2.5), Quality::Bad),
+                    Point::with_quality(3, Value::Double(f64::MAX), Quality::Uncertain),
+                ],
             },
             WriteBatch { name: "m".into(), tags: [("k".to_string(), "v".to_string())].into(), points: vec![] },
         ];
@@ -139,11 +148,30 @@ mod tests {
     }
 
     #[test]
+    fn reads_version_1_records() {
+        // A version 1 record (before quality codes): one batch "m", no tags, one long point.
+        let mut v1 = vec![1u8];
+        v1.extend_from_slice(&1u32.to_le_bytes());
+        v1.extend_from_slice(&1u32.to_le_bytes());
+        v1.push(b'm');
+        v1.extend_from_slice(&0u16.to_le_bytes());
+        v1.extend_from_slice(&1u32.to_le_bytes());
+        v1.extend_from_slice(&7i64.to_le_bytes());
+        v1.push(0);
+        v1.extend_from_slice(&42i64.to_le_bytes());
+        let got = decode(&v1).unwrap();
+        assert_eq!(got[0].points, vec![Point::new(7, Value::Long(42))]);
+    }
+
+    #[test]
     fn rejects_garbage() {
         assert!(decode(&[]).is_err());
         assert!(decode(&[1, 1, 0, 0, 0, 200]).is_err());
-        let mut e =
-            encode(&[WriteBatch { name: "m".into(), tags: Default::default(), points: vec![(1, Value::Long(1))] }]);
+        let mut e = encode(&[WriteBatch {
+            name: "m".into(),
+            tags: Default::default(),
+            points: vec![Point::new(1, Value::Long(1))],
+        }]);
         e.truncate(e.len() - 3);
         assert!(decode(&e).is_err());
     }

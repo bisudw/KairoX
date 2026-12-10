@@ -56,6 +56,10 @@ Units: `milliseconds`, `seconds`, `minutes`, `hours`, `days`, `weeks`,
 | `aggregators` | A chain applied in order. See [Aggregators](../../reference/aggregators/). |
 | `limit` | Maximum number of points returned per result |
 | `order` | `asc` (default) or `desc` |
+| `include_quality` | KairoX extension, raw queries only: values come back as `[timestamp, value, quality]` |
+
+Aggregators leave out values with bad quality, as OPC UA aggregates do.
+Raw queries return every value, good or not.
 
 ## Response
 
