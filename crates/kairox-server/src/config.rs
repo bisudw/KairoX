@@ -12,6 +12,7 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/kairox/kairox.toml";
+pub const DEFAULT_UI_DIR: &str = "/usr/share/kairox/ui";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -36,6 +37,18 @@ pub struct NodeConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct HttpConfig {
     pub listen: String,
+    /// HTTPS when set.
+    pub tls: Option<TlsFiles>,
+    /// Built web UI. Default `/usr/share/kairox/ui` when it exists.
+    pub ui_dir: Option<PathBuf>,
+}
+
+/// PEM certificate chain and private key. Reloaded on SIGHUP.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsFiles {
+    pub cert_file: PathBuf,
+    pub key_file: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -43,6 +56,8 @@ pub struct HttpConfig {
 pub struct TelnetConfig {
     pub enabled: bool,
     pub listen: String,
+    /// Accept only TLS on the telnet port when set.
+    pub tls: Option<TlsFiles>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -82,7 +97,7 @@ impl Default for WalSettings {
 
 impl Default for TelnetConfig {
     fn default() -> Self {
-        TelnetConfig { enabled: true, listen: "0.0.0.0:4242".into() }
+        TelnetConfig { enabled: true, listen: "0.0.0.0:4242".into(), tls: None }
     }
 }
 
@@ -110,7 +125,7 @@ impl Default for NodeConfig {
 
 impl Default for HttpConfig {
     fn default() -> Self {
-        HttpConfig { listen: "0.0.0.0:8080".into() }
+        HttpConfig { listen: "0.0.0.0:8080".into(), tls: None, ui_dir: None }
     }
 }
 
@@ -145,6 +160,18 @@ impl Config {
         }
         if let Some(v) = std::env::var_os("KAIROX_DATA_DIR") {
             cfg.node.data_dir = PathBuf::from(v);
+        }
+        if let Some(v) = std::env::var_os("KAIROX_UI_DIR") {
+            cfg.http.ui_dir = Some(PathBuf::from(v));
+        }
+        if let Ok(v) = std::env::var("KAIROX_ACCESS_MODE") {
+            cfg.security.access_mode = toml::Value::String(v.clone())
+                .try_into()
+                .map_err(|_| format!("KAIROX_ACCESS_MODE: unknown mode '{v}'"))?;
+        }
+        if cfg.http.ui_dir.is_none() {
+            let default = PathBuf::from(DEFAULT_UI_DIR);
+            cfg.http.ui_dir = Some(default).filter(|d| d.join("index.html").exists());
         }
         Ok((cfg, path))
     }
@@ -182,5 +209,28 @@ mod tests {
         let c = cfg.storage.cassandra.unwrap();
         assert_eq!(c.replication.get("dc_write"), Some(&3));
         assert_eq!(cfg.wal.sync, SyncMode::Os);
+    }
+
+    #[test]
+    fn tls_sections_parse() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [http]
+            listen = "0.0.0.0:8443"
+            tls = { cert_file = "/etc/kairox/tls/server.pem", key_file = "/etc/kairox/tls/server.key" }
+            [telnet.tls]
+            cert_file = "a.pem"
+            key_file = "a.key"
+            [security]
+            access_mode = "authenticated"
+            [storage.cassandra]
+            contact_points = ["c1:9042"]
+            tls = { ca_file = "/etc/kairox/tls/ca.pem", verify_hostname = false }
+            "#,
+        )
+        .unwrap();
+        assert!(cfg.http.tls.is_some() && cfg.telnet.tls.is_some());
+        assert_eq!(cfg.security.access_mode, AccessMode::Authenticated);
+        assert!(!cfg.storage.cassandra.unwrap().tls.unwrap().verify_hostname);
     }
 }

@@ -12,8 +12,11 @@ name = "kairox"
 path = "src/main.rs"
 
 [dependencies]
+async-trait.workspace = true
 axum.workspace = true
+axum-server.workspace = true
 kairox-api.workspace = true
+kairox-core.workspace = true
 kairox-auth.workspace = true
 kairox-cluster.workspace = true
 kairox-storage.workspace = true

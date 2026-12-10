@@ -6,12 +6,19 @@
 //! input or holds 10,000 points. Like KairosDB, bad lines are logged and
 //! skipped without a reply.
 //!
+//! Authentication: `auth <api key>` (a key with write permission). In
+//! `authenticated` mode it must be the first line, or the connection is
+//! closed; a wrong key closes the connection in any mode.
+//!
+//! TLS: pass a [`TlsAcceptor`] to [`serve`] to accept only TLS on the port.
+//!
 //! Backpressure: while the store answers `Unavailable` (write-ahead log
 //! full), the connection stops reading and retries every second, so TCP
 //! flow control slows the sender instead of points being dropped.
 
 use crate::{AppState, VERSION};
 use futures::StreamExt;
+use kairox_auth::{AccessMode, Security};
 use kairox_core::{Error, WriteBatch};
 use std::future::Future;
 use std::sync::Arc;
@@ -19,6 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::TlsAcceptor;
 use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
 
 /// Longest accepted line.
@@ -31,12 +39,15 @@ pub struct TelnetStats {
     pub connections: AtomicU64,
     pub points: AtomicU64,
     pub bad_lines: AtomicU64,
+    pub auth_failures: AtomicU64,
 }
 
 /// Accept connections until `shutdown` resolves.
 pub async fn serve(
     listener: TcpListener,
     store: AppState,
+    security: Arc<Security>,
+    tls: Option<TlsAcceptor>,
     stats: Arc<TelnetStats>,
     shutdown: impl Future<Output = ()>,
 ) -> std::io::Result<()> {
@@ -56,8 +67,10 @@ pub async fn serve(
                 stats.connections.fetch_add(1, Ordering::Relaxed);
                 let store = store.clone();
                 let stats = stats.clone();
+                let security = security.clone();
+                let tls = tls.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = connection(sock, store, &stats).await {
+                    if let Err(e) = connection(sock, store, &security, tls, &stats).await {
                         tracing::debug!(%peer, error = %e, "telnet connection ended");
                     }
                 });
@@ -66,9 +79,36 @@ pub async fn serve(
     }
 }
 
-async fn connection(sock: TcpStream, store: AppState, stats: &TelnetStats) -> std::io::Result<()> {
+async fn connection(
+    sock: TcpStream,
+    store: AppState,
+    security: &Security,
+    tls: Option<TlsAcceptor>,
+    stats: &TelnetStats,
+) -> std::io::Result<()> {
     let _ = sock.set_nodelay(true);
-    let (r, mut w) = sock.into_split();
+    match tls {
+        None => {
+            let (r, w) = sock.into_split();
+            run(r, w, store, security, stats).await
+        }
+        Some(acceptor) => {
+            let stream = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(sock))
+                .await
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "tls handshake timed out"))??;
+            let (r, w) = tokio::io::split(stream);
+            run(r, w, store, security, stats).await
+        }
+    }
+}
+
+/// Serve one connection on any byte stream (plain TCP or TLS).
+pub async fn run<R, W>(r: R, mut w: W, store: AppState, security: &Security, stats: &TelnetStats) -> std::io::Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let mut authed = security.mode() != AccessMode::Authenticated;
     let mut lines = FramedRead::new(r, LinesCodec::new_with_max_length(MAX_LINE));
     let mut batch: Vec<WriteBatch> = Vec::new();
     let mut points = 0usize;
@@ -86,7 +126,29 @@ async fn connection(sock: TcpStream, store: AppState, stats: &TelnetStats) -> st
             }
             Some(Ok(line)) => {
                 let trimmed = line.trim();
-                match trimmed.split_ascii_whitespace().next() {
+                let cmd = trimmed.split_ascii_whitespace().next();
+                if cmd == Some("auth") {
+                    security.reload_if_stale().await;
+                    let key = trimmed.split_ascii_whitespace().nth(1).unwrap_or("");
+                    if security.telnet_key_ok(key) {
+                        authed = true;
+                        if lines.read_buffer().is_empty() {
+                            flush(&store, &mut batch, stats).await;
+                            points = 0;
+                        }
+                        continue;
+                    }
+                    stats.auth_failures.fetch_add(1, Ordering::Relaxed);
+                    flush(&store, &mut batch, stats).await;
+                    let _ = w.write_all(b"auth failed\n").await;
+                    return Ok(());
+                }
+                if !authed && cmd.is_some() {
+                    stats.auth_failures.fetch_add(1, Ordering::Relaxed);
+                    let _ = w.write_all(b"auth required\n").await;
+                    return Ok(());
+                }
+                match cmd {
                     Some("version") => {
                         flush(&store, &mut batch, stats).await;
                         points = 0;

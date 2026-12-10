@@ -1,6 +1,7 @@
 //! Telnet listener over a real TCP socket.
 
 use kairox_api::telnet::{TelnetStats, serve};
+use kairox_auth::{AccessMode, Permission, Security};
 use kairox_storage::memory::MemoryStore;
 use kairox_storage::{PointStore, TagFilter};
 use std::sync::Arc;
@@ -14,7 +15,8 @@ async fn put_putm_version_and_bad_lines() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let stats = Arc::new(TelnetStats::default());
-    tokio::spawn(serve(listener, store.clone(), stats.clone(), std::future::pending()));
+    let security = Arc::new(Security::in_memory(AccessMode::Passwordless));
+    tokio::spawn(serve(listener, store.clone(), security, None, stats.clone(), std::future::pending()));
 
     let mut c = TcpStream::connect(addr).await.unwrap();
     let mut lines = String::new();
@@ -40,4 +42,41 @@ async fn put_putm_version_and_bad_lines() {
     let b = got.iter().find(|s| s.tags["host"] == "b").unwrap();
     assert_eq!(b.points, vec![(1_800_000_000_123, kairox_core::Value::Double(1.5))]);
     assert_eq!(stats.bad_lines.load(std::sync::atomic::Ordering::Relaxed), 2);
+}
+
+async fn read_line(c: TcpStream) -> String {
+    let mut r = BufReader::new(c);
+    let mut v = String::new();
+    tokio::time::timeout(Duration::from_secs(5), r.read_line(&mut v)).await.unwrap().unwrap();
+    v
+}
+
+#[tokio::test]
+async fn auth_in_authenticated_mode() {
+    let store = Arc::new(MemoryStore::new());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stats = Arc::new(TelnetStats::default());
+    let security = Arc::new(Security::in_memory(AccessMode::Authenticated));
+    let (_, write_key) = security.create_key("collector", Permission::Write).await.unwrap();
+    let (_, read_key) = security.create_key("dash", Permission::Read).await.unwrap();
+    tokio::spawn(serve(listener, store.clone(), security, None, stats.clone(), std::future::pending()));
+
+    // No auth: closed, nothing written.
+    let mut c = TcpStream::connect(addr).await.unwrap();
+    c.write_all(b"put a.m 1700000000 1 h=a\n").await.unwrap();
+    assert_eq!(read_line(c).await, "auth required\n");
+
+    // A read-only key cannot write.
+    let mut c = TcpStream::connect(addr).await.unwrap();
+    c.write_all(format!("auth {read_key}\nput a.m 1700000000 1 h=a\n").as_bytes()).await.unwrap();
+    assert_eq!(read_line(c).await, "auth failed\n");
+
+    // A write key works.
+    let mut c = TcpStream::connect(addr).await.unwrap();
+    c.write_all(format!("auth {write_key}\nput a.m 1700000000 1 h=a\nversion\n").as_bytes()).await.unwrap();
+    assert!(read_line(c).await.starts_with("KairoX "));
+    let got = store.scan("a.m", 0, i64::MAX, &TagFilter::all()).await.unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(stats.auth_failures.load(std::sync::atomic::Ordering::Relaxed), 2);
 }

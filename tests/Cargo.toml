@@ -23,6 +23,14 @@ name = "telnet"
 path = "api/telnet.rs"
 
 [[test]]
+name = "auth"
+path = "api/auth.rs"
+
+[[test]]
+name = "tls"
+path = "api/tls.rs"
+
+[[test]]
 name = "cassandra_e2e"
 path = "api/cassandra_e2e.rs"
 
@@ -34,10 +42,15 @@ tower.workspace = true
 
 [dev-dependencies]
 kairox-api.workspace = true
+kairox-auth.workspace = true
 kairox-core.workspace = true
 kairox-storage.workspace = true
 kairox-storage-cassandra.workspace = true
 kairox-wal.workspace = true
+axum-server.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
 scylla.workspace = true
 tempfile.workspace = true
 tokio.workspace = true

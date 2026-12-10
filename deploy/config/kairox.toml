@@ -1,7 +1,7 @@
 # KairoX node configuration. Installed as /etc/kairox/kairox.toml.
 # Environment variables override: KAIROX_LISTEN, KAIROX_TELNET_LISTEN,
 # KAIROX_DATA_DIR, KAIROX_CASSANDRA (comma-separated contact points; selects
-# the cassandra backend).
+# the cassandra backend), KAIROX_ACCESS_MODE, KAIROX_UI_DIR.
 
 [node]
 # ingest | query | coordinator | all
@@ -11,11 +11,23 @@ data_dir = "/var/lib/kairox"
 
 [http]
 listen = "0.0.0.0:8080"
+# Web UI files; default /usr/share/kairox/ui when present.
+# ui_dir = "/usr/share/kairox/ui"
+
+# HTTPS. PEM files; the certificate file holds the chain. Send SIGHUP to
+# reload after renewing (systemctl reload kairox).
+# [http.tls]
+# cert_file = "/etc/kairox/tls/server.pem"
+# key_file = "/etc/kairox/tls/server.key"
 
 [telnet]
 # KairosDB telnet protocol: put, putm, version.
 enabled = true
 listen = "0.0.0.0:4242"
+# TLS on the telnet port (plain-text clients can no longer connect).
+# [telnet.tls]
+# cert_file = "/etc/kairox/tls/server.pem"
+# key_file = "/etc/kairox/tls/server.key"
 
 [storage]
 # memory (dev/demo only) | cassandra
@@ -32,6 +44,12 @@ backend = "memory"
 # password = "..."
 # concurrency = 256
 # request_timeout_ms = 12000
+# security_keyspace = "kairos_security"   # admin password and API key hashes
+# [storage.cassandra.tls]
+# ca_file = "/etc/kairox/tls/cassandra-ca.pem"
+# cert_file = "/etc/kairox/tls/client.pem"   # optional, for mutual TLS
+# key_file = "/etc/kairox/tls/client.key"
+# verify_hostname = true                     # false if node certs lack IP SANs
 
 # Write-ahead log in front of Cassandra: writes are acknowledged once on
 # local disk and buffered while Cassandra is down.
@@ -43,5 +61,9 @@ sync = "fsync"                        # fsync | os
 replay_points_per_sec = 0             # cap on catch-up rate into Cassandra (0 = none)
 
 [security]
-# passwordless | mixed | authenticated. The admin password is always required.
+# passwordless: anyone who can reach the port reads and writes (KairosDB behaviour)
+# mixed:        same as passwordless until per-metric ACLs arrive (phase 2)
+# authenticated: every data request needs an API key or the admin password
+# The admin password is always required for admin pages and APIs. On first
+# start a setup token is written to the log; enter it in the web UI.
 access_mode = "passwordless"

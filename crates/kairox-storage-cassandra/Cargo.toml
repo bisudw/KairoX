@@ -13,6 +13,7 @@ futures.workspace = true
 kairox-core.workspace = true
 kairox-storage.workspace = true
 roaring.workspace = true
+rustls.workspace = true
 scylla.workspace = true
 serde.workspace = true
 tokio.workspace = true

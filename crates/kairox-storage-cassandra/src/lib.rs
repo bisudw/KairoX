@@ -54,6 +54,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
 
+pub mod tls;
+
 /// Partitions of the `series` table per metric.
 pub const SHARDS: i32 = 64;
 /// Width of a `points` partition: 3 weeks, as in KairosDB.
@@ -101,10 +103,20 @@ pub struct CassandraConfig {
     /// Per-request timeout in milliseconds. Default 12,000.
     #[serde(default = "default_timeout")]
     pub request_timeout_ms: u64,
+    /// Keyspace for security records (admin password hash, API key
+    /// hashes), shared by all nodes. Default `kairos_security`.
+    #[serde(default = "default_security_keyspace")]
+    pub security_keyspace: String,
+    /// TLS to Cassandra (client-to-node encryption).
+    #[serde(default)]
+    pub tls: Option<tls::CassandraTls>,
 }
 
 fn default_keyspace() -> String {
     "kairox".into()
+}
+fn default_security_keyspace() -> String {
+    "kairos_security".into()
 }
 fn default_write_dc() -> String {
     "dc_write".into()
@@ -132,6 +144,8 @@ impl CassandraConfig {
             password: None,
             concurrency: default_concurrency(),
             request_timeout_ms: default_timeout(),
+            security_keyspace: default_security_keyspace(),
+            tls: None,
         }
     }
 
@@ -216,6 +230,9 @@ struct Stmts {
     del_series_shard: PreparedStatement,
     del_string: PreparedStatement,
     release_version: PreparedStatement,
+    kv_all: PreparedStatement,
+    kv_put: PreparedStatement,
+    kv_del: PreparedStatement,
 }
 
 #[derive(Default)]
@@ -261,6 +278,35 @@ impl CassandraStore {
 
     pub fn config(&self) -> &CassandraConfig {
         &self.cfg
+    }
+
+    /// Every security record (`kairos_security.kv`).
+    pub async fn kv_list(&self) -> Result<Vec<(String, String)>> {
+        let c = self.conn().await?;
+        let mut rows = c
+            .session
+            .execute_iter(c.st.kv_all.clone(), ())
+            .await
+            .map_err(unavailable)?
+            .rows_stream::<(String, String)>()
+            .map_err(err)?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next().await {
+            out.push(r.map_err(unavailable)?);
+        }
+        Ok(out)
+    }
+
+    pub async fn kv_put(&self, key: &str, value: &str) -> Result<()> {
+        let c = self.conn().await?;
+        c.session.execute_unpaged(&c.st.kv_put, (key, value)).await.map_err(unavailable)?;
+        Ok(())
+    }
+
+    pub async fn kv_delete(&self, key: &str) -> Result<()> {
+        let c = self.conn().await?;
+        c.session.execute_unpaged(&c.st.kv_del, (key,)).await.map_err(unavailable)?;
+        Ok(())
     }
 
     async fn conn(&self) -> Result<&Connected> {
@@ -443,10 +489,16 @@ async fn connect(cfg: &CassandraConfig) -> Result<Connected> {
     if let (Some(u), Some(p)) = (&cfg.username, &cfg.password) {
         b = b.user(u, p);
     }
+    if let Some(t) = &cfg.tls {
+        b = b.tls_context(Some(t.client_config()?));
+    }
     let session = b.build().await.map_err(unavailable)?;
     let ks = &cfg.keyspace;
-    if !ks.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || ks.is_empty() {
-        return Err(Error::Storage(format!("invalid keyspace name: {ks}")));
+    let sks = &cfg.security_keyspace;
+    for k in [ks, sks] {
+        if !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || k.is_empty() {
+            return Err(Error::Storage(format!("invalid keyspace name: {k}")));
+        }
     }
     if cfg.create_schema {
         create_schema(&session, cfg).await?;
@@ -511,6 +563,10 @@ async fn connect(cfg: &CassandraConfig) -> Result<Connected> {
         del_series_shard: prep(format!("DELETE FROM {ks}.series WHERE metric = ? AND shard = ?"), w).await?,
         del_string: prep(format!("DELETE FROM {ks}.string_index WHERE kind = ? AND value = ?"), w).await?,
         release_version: prep("SELECT release_version FROM system.local".into(), r).await?,
+        // Security records: always LOCAL_QUORUM in the write datacenter.
+        kv_all: prep(format!("SELECT k, v FROM {sks}.kv"), w).await?,
+        kv_put: prep(format!("INSERT INTO {sks}.kv (k, v) VALUES (?, ?)"), w).await?,
+        kv_del: prep(format!("DELETE FROM {sks}.kv WHERE k = ?"), w).await?,
     };
     tracing::info!(contact_points = ?cfg.contact_points, keyspace = %ks, "connected to cassandra");
     Ok(Connected { session, st })
@@ -526,6 +582,7 @@ async fn create_schema(session: &Session, cfg: &CassandraConfig) -> Result<()> {
         }
     }
     let repl: Vec<String> = repl.iter().map(|(dc, rf)| format!("'{}': {rf}", dc.replace('\'', "''"))).collect();
+    let sks = &cfg.security_keyspace;
     let ddl = [
         format!(
             "CREATE KEYSPACE IF NOT EXISTS {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', {}}}",
@@ -548,6 +605,11 @@ async fn create_schema(session: &Session, cfg: &CassandraConfig) -> Result<()> {
              PRIMARY KEY ((series_id, row_time), ts)) WITH CLUSTERING ORDER BY (ts ASC)"
         ),
         format!("CREATE TABLE IF NOT EXISTS {ks}.string_index (kind text, value text, PRIMARY KEY ((kind), value))"),
+        format!(
+            "CREATE KEYSPACE IF NOT EXISTS {sks} WITH replication = {{'class': 'NetworkTopologyStrategy', {}}}",
+            repl.join(", ")
+        ),
+        format!("CREATE TABLE IF NOT EXISTS {sks}.kv (k text PRIMARY KEY, v text)"),
     ];
     for q in ddl {
         session.query_unpaged(q, &[]).await.map_err(err)?;

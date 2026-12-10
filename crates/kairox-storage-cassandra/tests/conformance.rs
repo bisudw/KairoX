@@ -15,6 +15,7 @@ fn config(cp: String, tag: &str) -> CassandraConfig {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let mut cfg = CassandraConfig::new(vec![cp]);
     cfg.keyspace = format!("kairox_test_{tag}_{}", nanos % 1_000_000_000);
+    cfg.security_keyspace = format!("{}_sec", cfg.keyspace);
     cfg.write_datacenter = std::env::var("KAIROX_TEST_CASSANDRA_DC").unwrap_or_else(|_| "dc_write".into());
     cfg
 }
@@ -24,6 +25,7 @@ async fn drop_keyspace(store: &CassandraStore) {
     let cfg = store.config();
     if let Ok(s) = scylla_session(&cfg.contact_points).await {
         let _ = s.query_unpaged(format!("DROP KEYSPACE IF EXISTS {}", cfg.keyspace), &[]).await;
+        let _ = s.query_unpaged(format!("DROP KEYSPACE IF EXISTS {}", cfg.security_keyspace), &[]).await;
     }
 }
 
@@ -63,5 +65,24 @@ async fn cassandra_tag_index_at_scale() {
     let f = TagFilter::all().with("dc", &["dc1", "dc2"]).with("host", &["h1", "h2", "h3", "h4"]);
     let two = store.scan("idx.m", 0, 2000, &f).await.unwrap();
     assert_eq!(two.len(), 3, "h1 (dc1), h2 (dc2), h4 (dc1)");
+    drop_keyspace(&store).await;
+}
+
+#[tokio::test]
+async fn security_records() {
+    let Some(cp) = contact() else {
+        eprintln!("KAIROX_TEST_CASSANDRA not set; skipping");
+        return;
+    };
+    let store = CassandraStore::connect(config(cp, "kv")).await.expect("connect");
+    assert!(store.kv_list().await.unwrap().is_empty());
+    store.kv_put("admin", "{\"hash\":\"x\"}").await.unwrap();
+    store.kv_put("apikey/1", "a").await.unwrap();
+    store.kv_put("apikey/1", "b").await.unwrap();
+    let mut all = store.kv_list().await.unwrap();
+    all.sort();
+    assert_eq!(all, vec![("admin".into(), "{\"hash\":\"x\"}".into()), ("apikey/1".into(), "b".into())]);
+    store.kv_delete("apikey/1").await.unwrap();
+    assert_eq!(store.kv_list().await.unwrap().len(), 1);
     drop_keyspace(&store).await;
 }

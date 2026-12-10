@@ -8,14 +8,18 @@
 //! and is cached in memory on every node.
 
 pub mod acl;
+pub mod security;
+pub mod store;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub use acl::{AclRule, MetricPattern, Permission};
+pub use security::{ApiKey, AuthError, Need, Principal, Security};
+pub use store::{FileStore, MemorySecretStore, SecretStore};
 
 /// How a node treats unauthenticated requests. The admin pages and APIs
 /// always need the admin password, whatever the mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AccessMode {
     /// Anyone who can reach the server can read and write (KairosDB behaviour).
@@ -25,13 +29,4 @@ pub enum AccessMode {
     Mixed,
     /// Every request needs a user or API key; the ACL denies anything not granted.
     Authenticated,
-}
-
-/// Who is making a request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Principal {
-    Anonymous,
-    Admin,
-    User(String),
-    ApiKey { id: String, owner: String },
 }

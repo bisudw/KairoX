@@ -14,12 +14,15 @@
 //! | `GET    /api/v1/health/check`          | 204 when storage is healthy, else 503          |
 //! | `GET    /api/v1/health/status`         | JSON list of status lines                      |
 //!
-//! Telnet (`put`, `putm`, `version`) is served by [`telnet::serve`].
+//! Security endpoints and the access rules are in [`auth`]. Telnet (`put`,
+//! `putm`, `version`, `auth`) is served by [`telnet::serve`]. Anything
+//! outside `/api/` is served from the built web UI, when configured.
 //!
-//! TODO(phase 1): auth middleware, OpenAPI spec (`utoipa`), serving the
-//! built UI from `frontend/dist`.
+//! TODO: OpenAPI spec (`utoipa`).
 
+pub mod auth;
 pub mod telnet;
+pub mod tls;
 
 use axum::{
     Json, Router,
@@ -29,10 +32,12 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
+use kairox_auth::{AccessMode, Security};
 use kairox_query::QueryError;
 use kairox_storage::Storage;
 use serde_json::json;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tower_http::decompression::RequestDecompressionLayer;
@@ -44,7 +49,44 @@ const BODY_LIMIT: usize = 64 << 20;
 
 pub const VERSION: &str = concat!("KairoX ", env!("CARGO_PKG_VERSION"));
 
+/// How the HTTP API is served.
+#[derive(Clone)]
+pub struct ApiOptions {
+    pub security: Arc<Security>,
+    /// Mark the session cookie `Secure` (HTTPS).
+    pub secure_cookie: bool,
+    /// Directory of the built web UI (`frontend/dist`); `None` serves no UI.
+    pub ui_dir: Option<PathBuf>,
+}
+
+/// The API in passwordless mode with in-memory security records and no UI
+/// (tests and embedding).
 pub fn router(store: AppState) -> Router {
+    router_with(
+        store,
+        ApiOptions {
+            security: Arc::new(Security::in_memory(AccessMode::Passwordless)),
+            secure_cookie: false,
+            ui_dir: None,
+        },
+    )
+}
+
+pub fn router_with(store: AppState, opts: ApiOptions) -> Router {
+    let auth_state = auth::AuthState { security: opts.security.clone(), secure_cookie: opts.secure_cookie };
+    let mut app = data_routes(store).merge(auth::routes(auth_state.clone()));
+    if let Some(dir) = opts.ui_dir {
+        let index = dir.join("index.html");
+        // Client-side routes (`/explorer`, ...) fall back to index.html.
+        let ui = tower_http::services::ServeDir::new(dir).fallback(tower_http::services::ServeFile::new(index));
+        app = app.fallback_service(ui);
+    }
+    app.layer(axum::middleware::from_fn_with_state(auth_state, auth::middleware))
+        .layer(RequestDecompressionLayer::new())
+        .layer(axum::extract::DefaultBodyLimit::max(BODY_LIMIT))
+}
+
+fn data_routes(store: AppState) -> Router {
     Router::new()
         .route("/api/v1/datapoints", post(write))
         .route("/api/v1/datapoints/query", post(query))
@@ -57,8 +99,6 @@ pub fn router(store: AppState) -> Router {
         .route("/api/v1/version", get(version))
         .route("/api/v1/health/check", get(health))
         .route("/api/v1/health/status", get(status))
-        .layer(RequestDecompressionLayer::new())
-        .layer(axum::extract::DefaultBodyLimit::max(BODY_LIMIT))
         .with_state(store)
 }
 
