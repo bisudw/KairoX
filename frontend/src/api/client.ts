@@ -35,13 +35,18 @@ export interface Aggregator {
 export interface MetricQuery {
   name: string
   tags?: Record<string, string | string[]>
-  group_by?: { name: 'tag'; tags: string[] }[]
+  group_by?: Grouper[]
   aggregators?: Aggregator[]
   limit?: number
   order?: 'asc' | 'desc'
   /** KairoX extension, raw queries only: return each value's quality. */
   include_quality?: boolean
 }
+
+export type Grouper =
+  | { name: 'tag'; tags: string[] }
+  | { name: 'time'; range_size: RelativeTime; group_count: number }
+  | { name: 'value'; range_size: number }
 
 export interface QueryRequest {
   start_absolute?: number
@@ -83,6 +88,29 @@ export type NewSchedule = Schemas['NewSchedule']
 export type RollupTask = Omit<Schemas['RollupTask'], 'rollups'> & { rollups: { save_as: string; query: QueryRequest }[] }
 export type RollupStatus = Schemas['RollupStatus']
 
+/** GET /api/v1/stats: host resources and load history (see crates/kairox-api/src/stats.rs). */
+export interface StatsSample {
+  t: number
+  ingest: number
+  queries: number
+  latency_ms: number
+  cpu: number
+  memory: number
+}
+export interface Stats {
+  interval_secs: number
+  host: {
+    cpus: number
+    cpu: number
+    memory_used: number
+    memory_total: number
+    disk_used: number
+    disk_total: number
+    uptime_secs: number
+  }
+  samples: StatsSample[]
+}
+
 export class ApiError extends Error {
   readonly status: number
   readonly errors: string[]
@@ -116,6 +144,20 @@ const post = (body: unknown): RequestInit => ({ method: 'POST', body: JSON.strin
 
 export const api = {
   version: () => request<{ version: string }>('/api/v1/version'),
+  healthStatus: () => request<string[]>('/api/v1/health/status'),
+  stats: (range: string) => request<Stats>(`/api/v1/stats?range=${encodeURIComponent(range)}`),
+  /** The server's Prometheus counters and gauges, by name (labels dropped). */
+  serverMetrics: async () => {
+    const res = await fetch('/metrics', { credentials: 'same-origin' })
+    if (!res.ok) throw new ApiError(res.status, [])
+    const out: Record<string, number> = {}
+    for (const line of (await res.text()).split('\n')) {
+      if (!line || line.startsWith('#')) continue
+      const m = /^([a-zA-Z_:][\w:]*)(\{[^}]*\})?\s+(\S+)/.exec(line)
+      if (m) out[m[1]] = Number(m[3])
+    }
+    return out
+  },
   metricNames: () => request<{ results: string[] }>('/api/v1/metricnames').then((r) => r.results),
   query: (q: QueryRequest) => request<QueryResponse>('/api/v1/datapoints/query', post(q)),
   /** Tag keys and values of the series matching a query. */
@@ -132,7 +174,7 @@ export const api = {
 
   authStatus: () => request<AuthStatus>('/api/v1/auth/status'),
   setup: (token: string, password: string) => request<void>('/api/v1/auth/setup', post({ token, password })),
-  login: (password: string) => request<void>('/api/v1/auth/login', post({ username: 'admin', password })),
+  login: (password: string, username = 'admin') => request<void>('/api/v1/auth/login', post({ username, password })),
   logout: () => request<void>('/api/v1/auth/logout', post({})),
   changePassword: (current: string, next: string) =>
     request<void>('/api/v1/auth/password', post({ current, new: next })),

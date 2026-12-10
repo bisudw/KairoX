@@ -1828,6 +1828,70 @@
         ]
       }
     },
+    "/api/v1/stats": {
+      "get": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Load history for the web UI's Overview page (KairoX extension): ingest and\nquery rates and host CPU and memory every 10 seconds, kept in memory for 7\ndays since the node started, averaged into at most 120 buckets.",
+        "operationId": "stats",
+        "parameters": [
+          {
+            "name": "range",
+            "in": "query",
+            "description": "How far back: 15m, 1h, 6h, 24h or 7d (default 1h)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Host resources now and the load history",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "host": {
+                    "cpu": 12.5,
+                    "cpus": 8,
+                    "disk_total": 28000000000,
+                    "disk_used": 17000000000,
+                    "memory_total": 8000000000,
+                    "memory_used": 3000000000,
+                    "uptime_secs": 86400
+                  },
+                  "interval_secs": 10,
+                  "samples": [
+                    {
+                      "cpu": 12.5,
+                      "ingest": 1200.0,
+                      "latency_ms": 40.0,
+                      "memory": 37.5,
+                      "queries": 0.5,
+                      "t": 1796918400000
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tagnames": {
       "get": {
         "tags": [

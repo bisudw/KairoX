@@ -577,6 +577,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Load history for the web UI's Overview page (KairoX extension): ingest and
+         *     query rates and host CPU and memory every 10 seconds, kept in memory for 7
+         *     days since the node started, averaged into at most 120 buckets.
+         */
+        get: operations["stats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tagnames": {
         parameters: {
             query?: never;
@@ -2356,6 +2377,62 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    stats: {
+        parameters: {
+            query?: {
+                /** @description How far back: 15m, 1h, 6h, 24h or 7d (default 1h) */
+                range?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Host resources now and the load history */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "host": {
+                     *         "cpu": 12.5,
+                     *         "cpus": 8,
+                     *         "disk_total": 28000000000,
+                     *         "disk_used": 17000000000,
+                     *         "memory_total": 8000000000,
+                     *         "memory_used": 3000000000,
+                     *         "uptime_secs": 86400
+                     *       },
+                     *       "interval_secs": 10,
+                     *       "samples": [
+                     *         {
+                     *           "cpu": 12.5,
+                     *           "ingest": 1200,
+                     *           "latency_ms": 40,
+                     *           "memory": 37.5,
+                     *           "queries": 0.5,
+                     *           "t": 1796918400000
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description Bad range */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };

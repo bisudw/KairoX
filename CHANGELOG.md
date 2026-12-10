@@ -8,6 +8,13 @@ All notable changes to KairoX are recorded here. The format follows
 
 ### Added
 
+- A new web UI design (docs/design-spec.md): a glass theme in lavender, pink-red and
+  orange with dark and light modes, a top menu, a full-screen sign-in page, and
+  pages that fit the window. A new Overview page shows ingest and query load and
+  the host's CPU, memory and disk, from the new `GET /api/v1/stats`. The query
+  explorer moved to `/query` with a collapsible query panel, searchable pickers,
+  repeatable Group by (tag, time, value), Aggregators and Tags rows, an
+  aggregator picker and a time-range menu.
 - Background jobs (`kairox-jobs`, ADR 0011) with a Jobs page in the UI:
   exports to JSON lines (KairosDB's export format), CSV or Parquet with
   zstd or gzip and a checksum manifest; imports of those files, KairosDB

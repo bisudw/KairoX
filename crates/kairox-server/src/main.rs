@@ -182,6 +182,7 @@ async fn main() -> ExitCode {
         kairox_api::rollups::spawn_scheduler(store.clone());
     }
     let api = kairox_api::Api::new(store, limits);
+    kairox_api::stats::spawn_sampler(api.clone(), cfg.node.data_dir.clone());
     if let Some(dir) = &cfg.http.ui_dir {
         tracing::info!(ui_dir = %dir.display(), "serving the web ui");
     }

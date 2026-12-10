@@ -1,13 +1,200 @@
-import { useMutation } from '@tanstack/react-query'
-import { useState } from 'react'
-import { Alert, Button, Card, Form } from 'react-bootstrap'
+import { IconArrowLeft, IconArrowRight, IconKey, IconLock, IconUser } from '@tabler/icons-react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { type ReactNode, useState } from 'react'
+import { Link, useNavigate } from 'react-router'
 import { api } from '../api/client.ts'
 import { useAuth } from '../auth.tsx'
+import Logo from './Logo.tsx'
 
 const MIN_PASSWORD = 12
 
+/** The full-screen sign-in backdrop: animated orbs, a wave line, the pitch on the left. */
+function AuthScreen({ children }: { children: ReactNode }) {
+  const version = useQuery({ queryKey: ['version'], queryFn: api.version })
+  return (
+    <div className="kx-auth">
+      <div aria-hidden="true" className="kx-auth-orb a" />
+      <div aria-hidden="true" className="kx-auth-orb b" />
+      <div aria-hidden="true" className="kx-auth-orb c" />
+      <svg aria-hidden="true" className="kx-auth-wave" viewBox="0 0 1440 300" preserveAspectRatio="none">
+        <defs>
+          <linearGradient id="kxWave" x1="0" x2="1">
+            <stop offset="0" stopColor="#FF5C8A" />
+            <stop offset="1" stopColor="#FFB054" />
+          </linearGradient>
+        </defs>
+        <path
+          className="draw"
+          d="M0 210 C 120 200 160 120 260 140 S 420 240 520 190 S 680 60 800 110 S 980 250 1080 180 S 1260 80 1440 120"
+          fill="none"
+          stroke="url(#kxWave)"
+          strokeWidth="3"
+        />
+        <path
+          d="M0 240 C 140 230 200 190 300 200 S 460 260 560 230 S 720 150 840 170 S 1000 260 1120 220 S 1300 160 1440 180"
+          fill="none"
+          stroke="rgba(255,255,255,.35)"
+          strokeWidth="1.5"
+        />
+      </svg>
+      <div className="kx-auth-row">
+        <div className="kx-auth-hero">
+          <div className="d-flex align-items-center gap-3">
+            <Logo size={44} />
+            <span className="kx-display fw-bold" style={{ fontSize: 26, letterSpacing: '-.5px' }}>
+              KairoX
+            </span>
+          </div>
+          <h1 className="kx-auth-h1">
+            Every reading.
+            <br />
+            Every second.
+            <br />
+            <span className="kx-gradient-text">Always ready.</span>
+          </h1>
+          <p className="kx-auth-lead">The industrial time series historian for plant and IT data. Fast to store, simple to run.</p>
+          <div className="d-flex gap-2 flex-wrap">
+            <span className="kx-auth-chip">Built in Rust</span>
+            <span className="kx-auth-chip">KairosDB API compatible</span>
+            <span className="kx-auth-chip">Cassandra storage</span>
+          </div>
+        </div>
+        {children}
+      </div>
+      <p className="kx-auth-foot">{version.data?.version ?? 'KairoX'} · Local accounts</p>
+    </div>
+  )
+}
+
+function Field({
+  id,
+  label,
+  icon,
+  children,
+  extra,
+}: {
+  id: string
+  label: string
+  icon: ReactNode
+  children: ReactNode
+  extra?: ReactNode
+}) {
+  return (
+    <div className="d-flex flex-column gap-2">
+      <div className="d-flex justify-content-between align-items-baseline">
+        <label htmlFor={id} className="fw-semibold" style={{ fontSize: 13 }}>
+          {label}
+        </label>
+        {extra}
+      </div>
+      <div className="kx-auth-field">
+        <span className="kx-auth-icon">{icon}</span>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+function StorageLine() {
+  const health = useQuery({ queryKey: ['health-status'], queryFn: api.healthStatus, retry: false })
+  const ok = health.data?.every((l) => l.includes(': OK'))
+  const store = health.data?.find((l) => l.startsWith('Datastore'))?.match(/\(([^,)]+)/)?.[1]
+  return (
+    <div className="kx-auth-status">
+      <span className="kx-dot" style={{ background: health.isError ? 'var(--kx-bad)' : ok ? 'var(--kx-ok)' : 'var(--kx-warn)' }} />
+      <span>
+        {health.isLoading
+          ? 'Checking the server…'
+          : health.isError
+            ? 'Cannot reach the server'
+            : ok
+              ? `Server online${store ? ` · ${store}` : ''}`
+              : 'Server online · storage needs attention'}
+      </span>
+    </div>
+  )
+}
+
+/** Sign in as the admin. `optional` adds a way back when the data pages are open without a login. */
+export function LoginScreen({ optional = false }: { optional?: boolean }) {
+  const { refresh } = useAuth()
+  const navigate = useNavigate()
+  const [username, setUsername] = useState('admin')
+  const [password, setPassword] = useState('')
+  const [show, setShow] = useState(false)
+  const login = useMutation({
+    mutationFn: () => api.login(password, username.trim()),
+    onSuccess: async () => {
+      await refresh()
+      navigate('/')
+    },
+  })
+  return (
+    <AuthScreen>
+      <form
+        className="kx-auth-card"
+        onSubmit={(e) => {
+          e.preventDefault()
+          login.mutate()
+        }}
+      >
+        <div className="d-flex flex-column gap-1">
+          <h2 className="m-0 kx-display" style={{ fontSize: 28, fontWeight: 600, letterSpacing: '-.4px' }}>
+            Welcome back
+          </h2>
+          <p className="m-0 text-secondary">Sign in to your KairoX server</p>
+        </div>
+        <Field id="kx-user" label="Username" icon={<IconUser size={18} />}>
+          <input
+            id="kx-user"
+            className="kx-auth-input"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            autoComplete="username"
+            required
+          />
+        </Field>
+        <Field id="kx-pass" label="Password" icon={<IconLock size={18} />}>
+          <input
+            id="kx-pass"
+            className="kx-auth-input"
+            style={{ paddingRight: 72 }}
+            type={show ? 'text' : 'password'}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Your password"
+            autoComplete="current-password"
+            autoFocus
+            required
+          />
+          <button type="button" className="kx-auth-show" onClick={() => setShow((v) => !v)}>
+            {show ? 'Hide' : 'Show'}
+          </button>
+        </Field>
+        {login.isError && (
+          <div className="kx-auth-error" role="alert">
+            {login.error.message.includes('401') || login.error.message.toLowerCase().includes('invalid')
+              ? 'Wrong username or password.'
+              : login.error.message}
+          </div>
+        )}
+        <button type="submit" className="kx-primary kx-auth-submit" disabled={login.isPending}>
+          {login.isPending ? 'Signing in…' : 'Sign in'}
+          <IconArrowRight size={18} stroke={2.4} />
+        </button>
+        <StorageLine />
+        {optional && (
+          <Link to="/" className="kx-auth-back">
+            <IconArrowLeft size={15} /> Back without signing in
+          </Link>
+        )}
+      </form>
+    </AuthScreen>
+  )
+}
+
 /** First start: exchange the setup token from the server log for the admin password. */
-export function SetupCard() {
+export function SetupScreen() {
   const { refresh } = useAuth()
   const [token, setToken] = useState('')
   const [password, setPassword] = useState('')
@@ -21,93 +208,73 @@ export function SetupCard() {
   })
   const mismatch = confirm.length > 0 && confirm !== password
   return (
-    <Card className="mx-auto mt-4" style={{ maxWidth: 480 }}>
-      <Card.Body>
-        <h2 className="card-title">Set the admin password</h2>
-        <p className="text-secondary">
-          This server has no admin password yet. Find the setup token in the server log (the line that says{' '}
-          <code>setup_token=</code>, for example with <code>journalctl -u kairox</code>) and choose a password of at
-          least {MIN_PASSWORD} characters.
-        </p>
-        <Form
-          onSubmit={(e) => {
-            e.preventDefault()
-            setup.mutate()
-          }}
+    <AuthScreen>
+      <form
+        className="kx-auth-card"
+        onSubmit={(e) => {
+          e.preventDefault()
+          setup.mutate()
+        }}
+      >
+        <div className="d-flex flex-column gap-1">
+          <h2 className="m-0 kx-display" style={{ fontSize: 28, fontWeight: 600, letterSpacing: '-.4px' }}>
+            Set the admin password
+          </h2>
+          <p className="m-0 text-secondary" style={{ fontSize: 13.5 }}>
+            Copy the setup token from the server log (the line with <code>setup_token=</code>) and choose a password of
+            at least {MIN_PASSWORD} characters.
+          </p>
+        </div>
+        <Field id="kx-token" label="Setup token" icon={<IconKey size={18} />}>
+          <input
+            id="kx-token"
+            className="kx-auth-input"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            autoComplete="off"
+            required
+          />
+        </Field>
+        <Field id="kx-new" label="Admin password" icon={<IconLock size={18} />}>
+          <input
+            id="kx-new"
+            className="kx-auth-input"
+            type="password"
+            minLength={MIN_PASSWORD}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="new-password"
+            required
+          />
+        </Field>
+        <Field id="kx-repeat" label="Repeat password" icon={<IconLock size={18} />}>
+          <input
+            id="kx-repeat"
+            className="kx-auth-input"
+            type="password"
+            value={confirm}
+            onChange={(e) => setConfirm(e.target.value)}
+            autoComplete="new-password"
+            aria-invalid={mismatch}
+            required
+          />
+        </Field>
+        {mismatch && <div className="kx-auth-error">The passwords differ.</div>}
+        {setup.isError && (
+          <div className="kx-auth-error" role="alert">
+            {setup.error.message}
+          </div>
+        )}
+        <button
+          type="submit"
+          className="kx-primary kx-auth-submit"
+          disabled={setup.isPending || mismatch || password.length < MIN_PASSWORD}
         >
-          <Form.Group className="mb-3">
-            <Form.Label>Setup token</Form.Label>
-            <Form.Control value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" required />
-          </Form.Group>
-          <Form.Group className="mb-3">
-            <Form.Label>Admin password</Form.Label>
-            <Form.Control
-              type="password"
-              value={password}
-              minLength={MIN_PASSWORD}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="new-password"
-              required
-            />
-          </Form.Group>
-          <Form.Group className="mb-3">
-            <Form.Label>Repeat password</Form.Label>
-            <Form.Control
-              type="password"
-              value={confirm}
-              isInvalid={mismatch}
-              onChange={(e) => setConfirm(e.target.value)}
-              autoComplete="new-password"
-              required
-            />
-            <Form.Control.Feedback type="invalid">The passwords differ.</Form.Control.Feedback>
-          </Form.Group>
-          {setup.isError && <Alert variant="danger">{setup.error.message}</Alert>}
-          <Button type="submit" className="w-100" disabled={setup.isPending || mismatch || password.length < MIN_PASSWORD}>
-            {setup.isPending ? 'Saving…' : 'Set password'}
-          </Button>
-        </Form>
-      </Card.Body>
-    </Card>
-  )
-}
-
-export function LoginCard({ reason }: { reason?: string }) {
-  const { refresh } = useAuth()
-  const [password, setPassword] = useState('')
-  const login = useMutation({ mutationFn: () => api.login(password), onSuccess: refresh })
-  return (
-    <Card className="mx-auto mt-4" style={{ maxWidth: 420 }}>
-      <Card.Body>
-        <h2 className="card-title">Log in</h2>
-        {reason && <p className="text-secondary">{reason}</p>}
-        <Form
-          onSubmit={(e) => {
-            e.preventDefault()
-            login.mutate()
-          }}
-        >
-          <Form.Group className="mb-3">
-            <Form.Label>User</Form.Label>
-            <Form.Control value="admin" readOnly plaintext />
-          </Form.Group>
-          <Form.Group className="mb-3">
-            <Form.Label>Password</Form.Label>
-            <Form.Control
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="current-password"
-              autoFocus
-              required
-            />
-          </Form.Group>
-          {login.isError && <Alert variant="danger">{login.error.message}</Alert>}
-          <Button type="submit" className="w-100" disabled={login.isPending}>
-            {login.isPending ? 'Logging in…' : 'Log in'}
-          </Button>
-        </Form>
-      </Card.Body>
-    </Card>
+          {setup.isPending ? 'Saving…' : 'Set password and sign in'}
+          <IconArrowRight size={18} stroke={2.4} />
+        </button>
+        <StorageLine />
+      </form>
+    </AuthScreen>
   )
 }

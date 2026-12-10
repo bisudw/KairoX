@@ -13,6 +13,7 @@
 //! | `GET    /api/v1/version`               |                                                |
 //! | `GET    /api/v1/health/check`          | 204 when storage is healthy, else 503          |
 //! | `GET    /api/v1/health/status`         | JSON list of status lines                      |
+//! | `GET    /api/v1/stats`                 | load history for the UI ([`stats`])            |
 //! | `GET    /metrics`                      | Prometheus text format                         |
 //!
 //! Security endpoints and the access rules are in [`auth`]. Anything
@@ -30,6 +31,7 @@ pub mod jobs;
 pub mod metrics;
 pub mod openapi;
 pub mod rollups;
+pub mod stats;
 pub mod tls;
 
 use axum::{
@@ -87,6 +89,7 @@ impl Default for Limits {
 pub struct Api {
     store: AppState,
     metrics: Metrics,
+    stats: stats::Stats,
     query_slots: Semaphore,
     limits: Limits,
     /// Last clock drift warning (ms since epoch), to log at most once a minute.
@@ -98,6 +101,7 @@ impl Api {
         Arc::new(Api {
             store,
             metrics: Metrics::default(),
+            stats: stats::Stats::default(),
             query_slots: Semaphore::new(limits.max_concurrent_queries.max(1)),
             limits,
             last_drift_log: Default::default(),
@@ -198,6 +202,7 @@ fn data_routes(api: Ctx) -> Router {
         .route("/api/v1/openapi.json", get(openapi_json))
         .route("/api/v1/health/check", get(health))
         .route("/api/v1/health/status", get(status))
+        .route("/api/v1/stats", get(stats::get))
         .route("/metrics", get(prometheus))
         .with_state(api)
 }

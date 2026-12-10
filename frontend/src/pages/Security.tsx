@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { Alert, Badge, Button, Card, Col, Form, InputGroup, Row, Table } from 'react-bootstrap'
 import { api, type Permission } from '../api/client.ts'
 import { useAuth } from '../auth.tsx'
-import { LoginCard } from '../components/AuthForms.tsx'
+import { Link } from 'react-router'
 
 const MODE_TEXT = {
   passwordless: 'Anyone who can reach the server can read and write data (KairosDB behaviour).',
@@ -217,7 +217,17 @@ function ChangePassword() {
 export default function Security() {
   const auth = useAuth()
   if (!auth.status) return null
-  if (!auth.isAdmin) return <LoginCard reason="The security settings need the admin password." />
+  if (!auth.isAdmin)
+    return (
+      <div className="kx-glass kx-panel kx-empty" style={{ flex: 'none', minHeight: 260 }}>
+        <div className="fw-semibold" style={{ color: 'var(--kx-text)', fontSize: 16 }}>
+          The security settings need the admin password
+        </div>
+        <Link to="/login" className="btn btn-primary mt-2">
+          Sign in as admin
+        </Link>
+      </div>
+    )
   return (
     <>
       <h2 className="page-title mb-3">Security</h2>

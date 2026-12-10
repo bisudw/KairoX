@@ -6,6 +6,7 @@ import {
   decodeState,
   encodeState,
   newAggregator,
+  newGroup,
   qualityFlags,
   seriesLabel,
 } from './build.ts'
@@ -13,7 +14,7 @@ import {
 describe('buildQuery', () => {
   it('builds a relative raw query', () => {
     expect(buildQuery({ ...DEFAULT_STATE, metric: ' cpu ' })).toEqual({
-      start_relative: { value: 1, unit: 'hours' },
+      start_relative: { value: 24, unit: 'hours' },
       metrics: [{ name: 'cpu', include_quality: true }],
     })
   })
@@ -32,8 +33,17 @@ describe('buildQuery', () => {
     const q = buildQuery({
       ...DEFAULT_STATE,
       metric: 'cpu',
-      tags: { host: ['a', 'b'], dc: [] },
-      groupBy: ['host'],
+      tags: [
+        { key: 'host', values: ['a'] },
+        { key: 'host', values: ['b', 'a'] },
+        { key: 'dc', values: [] },
+      ],
+      groups: [
+        { ...newGroup('tag'), tag: 'host' },
+        { ...newGroup('time'), value: 1, unit: 'hours', count: 24 },
+        { ...newGroup('value'), value: 50 },
+        { ...newGroup('tag'), tag: ' ' },
+      ],
       timeZone: 'Asia/Kolkata',
       aggregators: [
         { ...newAggregator('percentile'), value: 5, align: 'start' },
@@ -44,7 +54,11 @@ describe('buildQuery', () => {
     expect(q.metrics[0]).toEqual({
       name: 'cpu',
       tags: { host: ['a', 'b'] },
-      group_by: [{ name: 'tag', tags: ['host'] }],
+      group_by: [
+        { name: 'tag', tags: ['host'] },
+        { name: 'time', range_size: { value: 1, unit: 'hours' }, group_count: 24 },
+        { name: 'value', range_size: 50 },
+      ],
       aggregators: [
         {
           name: 'percentile',
@@ -84,5 +98,12 @@ describe('results', () => {
     expect(decodeState(encodeState(s))).toEqual(s)
     expect(decodeState('{bad')).toEqual(DEFAULT_STATE)
     expect(decodeState(null)).toEqual(DEFAULT_STATE)
+  })
+
+  it('reads links from before the redesign', () => {
+    const old = JSON.stringify({ metric: 'm', tags: { site: ['a'] }, groupBy: ['site'], aggregators: [], timeZone: '' })
+    const s = decodeState(old)
+    expect(s.tags).toEqual([{ key: 'site', values: ['a'] }])
+    expect(s.groups).toEqual([{ ...newGroup('tag'), tag: 'site' }])
   })
 })

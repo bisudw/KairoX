@@ -1,33 +1,59 @@
-import { IconArrowDown, IconArrowUp, IconCode, IconPlayerPlay, IconPlus, IconTable, IconX } from '@tabler/icons-react'
+import {
+  IconCalendar,
+  IconCheck,
+  IconChevronDown,
+  IconChevronUp,
+  IconLayoutSidebarLeftCollapse,
+  IconLayoutSidebarLeftExpand,
+  IconPlayerPlayFilled,
+  IconPlus,
+  IconSearch,
+  IconX,
+} from '@tabler/icons-react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
-import { Alert, Badge, Button, ButtonGroup, Card, Col, Form, Row, Table } from 'react-bootstrap'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { api } from '../api/client.ts'
-import TimeChart from '../components/TimeChart.tsx'
+import { Combobox, MultiCombobox } from '../components/Combobox.tsx'
+import TimeChart, { type SeriesStyle } from '../components/TimeChart.tsx'
 import {
   AGGREGATORS,
-  type AggName,
   type AggRow,
   alignSeries,
   buildQuery,
   decodeState,
   encodeState,
   type ExplorerState,
+  type GroupRow,
+  type GroupType,
   newAggregator,
+  newGroup,
   qualityFlags,
+  type Range,
+  rangeLabel,
   seriesLabel,
+  type TagRow,
   type Unit,
   UNITS,
 } from '../query/build.ts'
+import { aggChain, aggDetail, BY_NAME, CATALOG } from '../query/catalog.ts'
 
-const ALIGN = [
-  { value: 'sampling', label: 'Align to sampling' },
-  { value: 'start', label: 'Bucket start' },
-  { value: 'end', label: 'Bucket end' },
+const PRESETS: { value: number; unit: Unit }[] = [
+  { value: 15, unit: 'minutes' },
+  { value: 1, unit: 'hours' },
+  { value: 6, unit: 'hours' },
+  { value: 24, unit: 'hours' },
+  { value: 7, unit: 'days' },
+  { value: 30, unit: 'days' },
+  { value: 90, unit: 'days' },
+]
+const PICK_UNITS: Unit[] = ['seconds', 'minutes', 'hours', 'days', 'weeks', 'months']
+const ALIGN: { value: AggRow['align']; label: string }[] = [
+  { value: 'sampling', label: 'Aligned' },
+  { value: 'start', label: 'Slot start' },
+  { value: 'end', label: 'Slot end' },
   { value: 'none', label: 'First point' },
-] as const
-
+]
 const TIME_ZONES: string[] = (() => {
   try {
     return Intl.supportedValuesOf('timeZone')
@@ -35,430 +61,817 @@ const TIME_ZONES: string[] = (() => {
     return []
   }
 })()
+const localInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+const num = (v: number) =>
+  Math.abs(v) >= 1e6 ? `${(v / 1e6).toFixed(2)}M` : Math.abs(v) >= 1e4 ? `${(v / 1e3).toFixed(1)}k` : `${+v.toFixed(2)}`
+const cap = (u: string) => u[0].toUpperCase() + u.slice(1)
 
-function UnitSelect({ value, onChange }: { value: Unit; onChange: (u: Unit) => void }) {
+function useOutside(ref: React.RefObject<HTMLElement | null>, on: boolean, close: () => void) {
+  useEffect(() => {
+    if (!on) return
+    const h = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) close()
+    }
+    const k = (e: KeyboardEvent) => e.key === 'Escape' && close()
+    document.addEventListener('mousedown', h)
+    document.addEventListener('keydown', k)
+    return () => {
+      document.removeEventListener('mousedown', h)
+      document.removeEventListener('keydown', k)
+    }
+  }, [ref, on, close])
+}
+
+function Section({
+  title,
+  count,
+  hint,
+  onAdd,
+  addLabel,
+  children,
+}: {
+  title: string
+  count?: number
+  hint?: string
+  onAdd?: () => void
+  addLabel?: string
+  children: ReactNode
+}) {
   return (
-    <Form.Select value={value} onChange={(e) => onChange(e.target.value as Unit)}>
-      {UNITS.map((u) => (
-        <option key={u}>{u}</option>
-      ))}
-    </Form.Select>
+    <div className="kx-q-section">
+      <div className="kx-q-head">
+        <span className="kx-q-label">{title}</span>
+        {count !== undefined && <span className="kx-badge">{count}</span>}
+        {hint && <span className="kx-q-hint">{hint}</span>}
+        <span className="flex-fill" />
+        {onAdd && (
+          <button type="button" className="kx-add" onClick={onAdd} aria-label={addLabel} title={addLabel}>
+            <IconPlus size={15} stroke={2.6} />
+          </button>
+        )}
+      </div>
+      {children}
+    </div>
   )
 }
 
-function AggregatorRow({
+function RemoveBtn({ onClick, label }: { onClick: () => void; label: string }) {
+  return (
+    <button type="button" className="kx-row-btn" onClick={onClick} aria-label={label} title={label}>
+      <IconX size={13} stroke={2.6} />
+    </button>
+  )
+}
+
+function TimeRange({ range, onChange }: { range: Range; onChange: (r: Range) => void }) {
+  const [open, setOpen] = useState(false)
+  const [from, setFrom] = useState(() =>
+    range.mode === 'absolute' ? range.start : localInput(new Date(Date.now() - 86_400_000)),
+  )
+  const [to, setTo] = useState(() => (range.mode === 'absolute' ? range.end : localInput(new Date())))
+  const box = useRef<HTMLDivElement>(null)
+  useOutside(box, open, () => setOpen(false))
+  const on = (p: (typeof PRESETS)[number]) => range.mode === 'relative' && range.value === p.value && range.unit === p.unit
+  return (
+    <div className="kx-q-section position-relative" style={{ zIndex: 4 }} ref={box}>
+      <span className="kx-q-label" id="kx-range-l">
+        Time range
+      </span>
+      <button
+        type="button"
+        className={`kx-field kx-range-btn${open ? ' focus' : ''}`}
+        aria-labelledby="kx-range-l"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <IconCalendar size={17} />
+        <span className="flex-fill text-truncate text-start">{rangeLabel(range)}</span>
+        <IconChevronDown size={16} />
+      </button>
+      {open && (
+        <div className="kx-pop" role="listbox" aria-label="Time range">
+          {PRESETS.map((p) => (
+            <button
+              key={`${p.value}${p.unit}`}
+              type="button"
+              role="option"
+              aria-selected={on(p)}
+              className={`kx-pop-item${on(p) ? ' on' : ''}`}
+              onClick={() => {
+                onChange({ mode: 'relative', ...p })
+                setOpen(false)
+              }}
+            >
+              <span className="flex-fill">{rangeLabel({ mode: 'relative', ...p })}</span>
+              {on(p) && <IconCheck size={16} stroke={2.6} color="#FF5C8A" />}
+            </button>
+          ))}
+          <div className="kx-pop-sep" />
+          <div className="d-flex flex-column gap-2 px-2 pb-2 pt-1">
+            <span className="kx-q-hint fw-bold">CUSTOM RANGE</span>
+            <div className="d-flex flex-wrap gap-2 align-items-end">
+              <label className="kx-mini-label">
+                From
+                <input type="datetime-local" className="form-control" value={from} onChange={(e) => setFrom(e.target.value)} />
+              </label>
+              <label className="kx-mini-label">
+                To
+                <input type="datetime-local" className="form-control" value={to} onChange={(e) => setTo(e.target.value)} />
+              </label>
+              <button
+                type="button"
+                className="kx-primary kx-small-btn"
+                disabled={!from}
+                onClick={() => {
+                  onChange({ mode: 'absolute', start: from, end: to })
+                  setOpen(false)
+                }}
+              >
+                Apply
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function GroupRowEditor({
   row,
+  tagKeys,
   onChange,
   onRemove,
-  onMove,
-  first,
-  last,
 }: {
-  row: AggRow
-  onChange: (r: AggRow) => void
+  row: GroupRow
+  tagKeys: string[]
+  onChange: (r: GroupRow) => void
   onRemove: () => void
-  onMove: (delta: number) => void
-  first: boolean
-  last: boolean
 }) {
-  const kind = AGGREGATORS[row.name]
-  const set = (patch: Partial<AggRow>) => onChange({ ...row, ...patch })
+  const types: { t: GroupType; label: string }[] = [
+    { t: 'tag', label: 'Tags' },
+    { t: 'time', label: 'Time' },
+    { t: 'value', label: 'Value' },
+  ]
   return (
-    <Row className="g-2 align-items-center mb-2">
-      <Col md={2}>
-        <Form.Select
-          value={row.name}
-          onChange={(e) => onChange({ ...newAggregator(e.target.value as AggName), value: row.value, unit: row.unit })}
-          aria-label="Aggregator"
-        >
-          {Object.keys(AGGREGATORS).map((n) => (
-            <option key={n}>{n}</option>
-          ))}
-        </Form.Select>
-      </Col>
-      {(kind === 'range' || kind === 'percentile') && (
-        <>
-          <Col md={1}>
-            <Form.Control
-              type="number"
-              min={1}
-              value={row.value}
-              onChange={(e) => set({ value: Number(e.target.value) })}
-              aria-label="Sampling value"
-            />
-          </Col>
-          <Col md={2}>
-            <UnitSelect value={row.unit} onChange={(unit) => set({ unit })} />
-          </Col>
-          <Col md={2}>
-            <Form.Select value={row.align} onChange={(e) => set({ align: e.target.value as AggRow['align'] })}>
-              {ALIGN.map((a) => (
-                <option key={a.value} value={a.value}>
-                  {a.label}
-                </option>
-              ))}
-            </Form.Select>
-          </Col>
-        </>
-      )}
-      {kind === 'unit' && (
-        <Col md={2}>
-          <UnitSelect value={row.unit} onChange={(unit) => set({ unit })} />
-        </Col>
-      )}
-      {(kind === 'percentile' || kind === 'divisor' || kind === 'factor' || kind === 'size') && (
-        <Col md={2}>
-          <Form.Control
-            type="number"
-            step="any"
-            value={row.param}
-            onChange={(e) => set({ param: Number(e.target.value) })}
-            aria-label={kind}
-            placeholder={kind}
-            title={kind === 'percentile' ? 'Percentile, greater than 0 and at most 1' : kind}
+    <div className="kx-row">
+      <div role="group" aria-label="Group by type" className="kx-seg">
+        {types.map(({ t, label }) => (
+          <button
+            key={t}
+            type="button"
+            className={row.type === t ? 'on' : ''}
+            onClick={() => t !== row.type && onChange({ ...newGroup(t), tag: row.tag })}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {row.type === 'tag' && (
+        <div className="flex-fill min-w-0">
+          <Combobox
+            value={row.tag}
+            options={tagKeys}
+            free
+            onChange={(tag) => onChange({ ...row, tag })}
+            placeholder="tag name"
+            ariaLabel="Group by tag"
           />
-        </Col>
+        </div>
       )}
-      <Col className="text-end">
-        <ButtonGroup size="sm">
-          <Button variant="ghost-secondary" disabled={first} onClick={() => onMove(-1)} aria-label="Move up">
-            <IconArrowUp size={16} />
-          </Button>
-          <Button variant="ghost-secondary" disabled={last} onClick={() => onMove(1)} aria-label="Move down">
-            <IconArrowDown size={16} />
-          </Button>
-          <Button variant="ghost-danger" onClick={onRemove} aria-label="Remove aggregator">
-            <IconX size={16} />
-          </Button>
-        </ButtonGroup>
-      </Col>
-    </Row>
+      {row.type === 'time' && (
+        <div className="d-flex gap-1 flex-fill min-w-0 align-items-center">
+          <input
+            type="number"
+            min={1}
+            className="form-control kx-num-in"
+            value={row.value}
+            onChange={(e) => onChange({ ...row, value: Number(e.target.value) })}
+            aria-label="Time slot length"
+            title="Slot length"
+          />
+          <div className="flex-fill min-w-0">
+            <Combobox
+              value={row.unit}
+              options={UNITS}
+              onChange={(u) => onChange({ ...row, unit: u as Unit })}
+              ariaLabel="Time slot unit"
+            />
+          </div>
+          <span className="kx-q-hint">×</span>
+          <input
+            type="number"
+            min={1}
+            className="form-control kx-num-in"
+            value={row.count}
+            onChange={(e) => onChange({ ...row, count: Number(e.target.value) })}
+            aria-label="Slots per cycle"
+            title="Slots per cycle, for example 24 hours in a day"
+          />
+        </div>
+      )}
+      {row.type === 'value' && (
+        <div className="d-flex gap-2 flex-fill min-w-0 align-items-center">
+          <span className="kx-q-hint text-nowrap">steps of</span>
+          <input
+            type="number"
+            min={1}
+            className="form-control"
+            value={row.value}
+            onChange={(e) => onChange({ ...row, value: Number(e.target.value) })}
+            aria-label="Value range size"
+          />
+        </div>
+      )}
+      <RemoveBtn onClick={onRemove} label="Remove group by" />
+    </div>
   )
 }
 
-/** Query explorer, replacing KairosDB's index.html. */
+function AggDialog({
+  initial,
+  adding,
+  onSave,
+  onClose,
+}: {
+  initial: AggRow
+  adding: boolean
+  onSave: (r: AggRow) => void
+  onClose: () => void
+}) {
+  const [row, setRow] = useState(initial)
+  const [q, setQ] = useState('')
+  const box = useRef<HTMLDivElement>(null)
+  useOutside(box, true, onClose)
+  const kind = AGGREGATORS[row.name]
+  const sel = BY_NAME[row.name]
+  const ql = q.trim().toLowerCase()
+  const items = CATALOG.filter((c) => !ql || `${c.title} ${c.name} ${c.desc} ${c.group}`.toLowerCase().includes(ql))
+  const pick = (name: AggRow['name']) => ({ ...newAggregator(name), value: row.value, unit: row.unit, align: row.align })
+  const unitPills = (value: Unit, set: (u: Unit) => void) => (
+    <div role="group" aria-label="Unit" className="kx-seg wrap">
+      {PICK_UNITS.map((u) => (
+        <button key={u} type="button" className={value === u ? 'on' : ''} onClick={() => set(u)}>
+          {cap(u)}
+        </button>
+      ))}
+    </div>
+  )
+  const detail = aggDetail(row)
+  return (
+    <div className="kx-scrim">
+      <div className="kx-dialog kx-glass" role="dialog" aria-modal="true" aria-labelledby="kx-agg-title" ref={box}>
+        <div className="kx-dialog-head">
+          <h2 id="kx-agg-title" className="m-0 me-auto" style={{ fontSize: 20, fontWeight: 700 }}>
+            {adding ? 'Add an aggregator' : `Edit ${sel.title.toLowerCase()}`}
+          </h2>
+          <button
+            type="button"
+            className="kx-icon-btn"
+            style={{ width: 40, height: 40 }}
+            onClick={onClose}
+            aria-label="Close"
+          >
+            <IconX size={16} />
+          </button>
+        </div>
+        <div className="kx-dialog-body">
+          <div className="kx-dialog-list">
+            <div className="kx-field kx-search">
+              <IconSearch size={15} />
+              <input
+                autoFocus
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && items[0]) {
+                    e.preventDefault()
+                    setRow(pick(items[0].name))
+                  }
+                }}
+                placeholder="Search, e.g. average, rate…"
+                aria-label="Search aggregations"
+              />
+            </div>
+            <div className="kx-dialog-scroll" role="listbox" aria-label="Aggregations">
+              {items.length === 0 && <div className="kx-q-hint p-2">No aggregation matches “{q}”.</div>}
+              {items.map((c, i) => (
+                <div key={c.name}>
+                  {(i === 0 || items[i - 1].group !== c.group) && <div className="kx-cat-head">{c.group.toUpperCase()}</div>}
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={c.name === row.name}
+                    className={`kx-cat-item${c.name === row.name ? ' on' : ''}`}
+                    onClick={() => setRow(pick(c.name))}
+                    onDoubleClick={() => onSave(pick(c.name))}
+                  >
+                    <span className="fw-semibold">{c.title}</span>
+                    <span className="kx-q-hint">{c.desc}</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="kx-dialog-settings">
+            <div className="d-flex flex-column gap-1">
+              <span className="kx-q-hint fw-bold">SELECTED</span>
+              <span className="kx-display" style={{ fontSize: 22, fontWeight: 700 }}>
+                {sel.title}
+              </span>
+              <span className="kx-q-hint" style={{ fontSize: 13 }}>
+                {sel.desc}
+              </span>
+            </div>
+            {kind === 'percentile' && (
+              <label className="kx-set-label">
+                Percentile (0 to 100)
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="any"
+                  className="form-control"
+                  style={{ width: 110 }}
+                  value={+(row.param * 100).toFixed(4)}
+                  onChange={(e) => setRow({ ...row, param: Number(e.target.value) / 100 })}
+                />
+              </label>
+            )}
+            {(kind === 'range' || kind === 'percentile') && (
+              <>
+                <div className="d-flex flex-column gap-2">
+                  <label htmlFor="kx-every" className="kx-set-label m-0">
+                    One value every
+                  </label>
+                  <div className="d-flex gap-2 flex-wrap align-items-center">
+                    <input
+                      id="kx-every"
+                      type="number"
+                      min={1}
+                      className="form-control"
+                      style={{ width: 80 }}
+                      value={row.value}
+                      onChange={(e) => setRow({ ...row, value: Number(e.target.value) })}
+                    />
+                    {unitPills(row.unit, (unit) => setRow({ ...row, unit }))}
+                  </div>
+                </div>
+                <div className="d-flex flex-column gap-2">
+                  <span className="kx-set-label">Slot timestamps</span>
+                  <div role="group" aria-label="Slot timestamps" className="kx-seg wrap">
+                    {ALIGN.map((a) => (
+                      <button
+                        key={a.value}
+                        type="button"
+                        className={row.align === a.value ? 'on' : ''}
+                        onClick={() => setRow({ ...row, align: a.value })}
+                      >
+                        {a.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+            {kind === 'unit' && (
+              <div className="d-flex flex-column gap-2">
+                <span className="kx-set-label">Per</span>
+                {unitPills(row.unit, (unit) => setRow({ ...row, unit }))}
+              </div>
+            )}
+            {(kind === 'factor' || kind === 'divisor' || kind === 'size') && (
+              <label className="kx-set-label">
+                {kind === 'factor' ? 'Factor' : kind === 'divisor' ? 'Divide by' : 'Readings to average'}
+                <input
+                  type="number"
+                  step="any"
+                  className="form-control"
+                  style={{ width: 130 }}
+                  value={row.param}
+                  onChange={(e) => setRow({ ...row, param: Number(e.target.value) })}
+                />
+              </label>
+            )}
+            {kind === 'none' && <p className="m-0 kx-q-hint">No settings needed.</p>}
+            <div className="flex-fill" />
+            <div className="kx-chip p-2 px-3" style={{ fontSize: 13 }}>
+              <span className="kx-q-hint">Preview: </span>
+              <strong>
+                {kind === 'percentile' ? detail : `${sel.title} ${detail === 'no settings' ? '' : detail}`}
+              </strong>
+            </div>
+          </div>
+        </div>
+        <div className="kx-dialog-foot">
+          <button type="button" className="btn btn-outline-secondary kx-btn-44" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="button" className="kx-primary kx-btn-44 px-4" onClick={() => onSave(row)}>
+            {adding ? 'Add aggregator' : 'Save'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+type View = 'Line' | 'Area' | 'Table'
+
+/** Query explorer: the query on the left (collapsible), the answer on the right. */
 export default function QueryExplorer() {
   const [params, setParams] = useSearchParams()
   const [state, setState] = useState<ExplorerState>(() => decodeState(params.get('q')))
-  const [showTable, setShowTable] = useState(false)
-  const [showJson, setShowJson] = useState(false)
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('kairox-query-collapsed') === '1')
+  const [view, setView] = useState<View>('Line')
+  const [dialog, setDialog] = useState<{ idx: number; row: AggRow } | null>(null)
   const update = (patch: Partial<ExplorerState>) => setState((s) => ({ ...s, ...patch }))
+  useEffect(() => localStorage.setItem('kairox-query-collapsed', collapsed ? '1' : '0'), [collapsed])
 
   const metrics = useQuery({ queryKey: ['metricnames'], queryFn: api.metricNames })
   const metric = state.metric.trim()
-  const tagQuery = useMemo(() => {
-    const q = buildQuery({ ...state, tags: {}, groupBy: [], aggregators: [] })
-    return q
-  }, [state])
+  const tagQuery = useMemo(() => buildQuery({ ...state, tags: [], groups: [], aggregators: [] }), [state])
   const tags = useQuery({
     queryKey: ['tags', metric, tagQuery.start_relative, tagQuery.start_absolute, tagQuery.end_absolute],
     queryFn: () => api.queryTags(tagQuery),
     enabled: metric.length > 0 && (metrics.data?.includes(metric) ?? false),
   })
-  const tagKeys = Object.keys(tags.data ?? {}).sort()
+  const tagKeys = useMemo(() => Object.keys(tags.data ?? {}).sort(), [tags.data])
 
-  const query = buildQuery(state)
   const run = useMutation({
-    mutationFn: async () => {
-      setParams({ q: encodeState(state) }, { replace: true })
+    mutationFn: async (s: ExplorerState) => {
+      setParams({ q: encodeState(s) }, { replace: true })
       const t0 = performance.now()
-      const r = await api.query(query)
-      return { response: r, ms: Math.round(performance.now() - t0) }
+      const r = await api.query(buildQuery(s))
+      return { response: r, ms: Math.round(performance.now() - t0), state: s }
     },
   })
+  const runNow = () => {
+    if (metric) run.mutate(state)
+  }
   const result = run.data?.response.queries[0]
   const results = useMemo(() => result?.results ?? [], [result])
-  const chart = useMemo(() => ({ data: alignSeries(results), labels: results.map(seriesLabel) }), [results])
-  const hasPoints = chart.data[0].length > 0
+  const data = useMemo(() => alignSeries(results), [results])
+  const series = useMemo<SeriesStyle[]>(
+    () => results.map((r) => ({ label: seriesLabel(r), area: view === 'Area' })),
+    [results, view],
+  )
   const flags = useMemo(() => qualityFlags(results), [results])
-  const flagged = flags.reduce((n, f) => n + f.size, 0)
+  const points = data[0].length
+  const summary = useMemo(() => {
+    let n = 0
+    let sum = 0
+    let max = -Infinity
+    let min = Infinity
+    for (const ys of data.slice(1) as (number | null)[][])
+      for (const v of ys)
+        if (v != null) {
+          n++
+          sum += v
+          if (v > max) max = v
+          if (v < min) min = v
+        }
+    return { n, avg: n ? sum / n : 0, max, min }
+  }, [data])
 
-  const setAgg = (i: number, row: AggRow) => update({ aggregators: state.aggregators.map((r, j) => (j === i ? row : r)) })
+  const setTag = (i: number, r: TagRow) => update({ tags: state.tags.map((t, j) => (j === i ? r : t)) })
+  const setGroup = (i: number, r: GroupRow) => update({ groups: state.groups.map((g, j) => (j === i ? r : g)) })
   const moveAgg = (i: number, d: number) => {
     const a = [...state.aggregators]
     ;[a[i], a[i + d]] = [a[i + d], a[i]]
     update({ aggregators: a })
   }
-  const usesSampling = state.aggregators.some((a) => ['range', 'percentile'].includes(AGGREGATORS[a.name]))
+  const usesSlots = state.aggregators.some((a) => ['range', 'percentile'].includes(AGGREGATORS[a.name]))
+  const filters = state.tags.filter((t) => t.key && t.values.length).length
 
   return (
-    <>
-      <h2 className="page-title mb-3">Query explorer</h2>
-      <Form
-        onSubmit={(e) => {
+    <div
+      className="kx-q"
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
           e.preventDefault()
-          run.mutate()
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) run.mutate()
-        }}
-      >
-        <Card className="mb-3">
-          <Card.Body>
-            <Row className="g-3">
-              <Col lg={5}>
-                <Form.Label>Metric</Form.Label>
-                <Form.Control
-                  list="metric-names"
-                  value={state.metric}
-                  onChange={(e) => update({ metric: e.target.value, tags: {}, groupBy: [] })}
-                  onFocus={() => void metrics.refetch()}
-                  placeholder={metrics.isLoading ? 'Loading…' : 'metric name'}
-                  required
-                />
-                <datalist id="metric-names">
-                  {metrics.data?.map((m) => <option key={m} value={m} />)}
-                </datalist>
-              </Col>
-              <Col lg={7}>
-                <Form.Label className="d-flex justify-content-between">
-                  <span>Time range</span>
-                  <Form.Check
-                    type="switch"
-                    id="range-absolute"
-                    label="absolute"
-                    checked={state.range.mode === 'absolute'}
-                    onChange={(e) => {
-                      const now = new Date()
-                      const local = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
-                      update({
-                        range: e.target.checked
-                          ? { mode: 'absolute', start: local(new Date(now.getTime() - 3600_000)), end: local(now) }
-                          : { mode: 'relative', value: 1, unit: 'hours' },
-                      })
-                    }}
-                  />
-                </Form.Label>
-                {state.range.mode === 'relative' ? (
-                  <div className="d-flex gap-2 align-items-center">
-                    <span className="text-secondary">Last</span>
-                    <Form.Control
-                      type="number"
-                      min={1}
-                      style={{ maxWidth: 110 }}
-                      value={state.range.value}
-                      onChange={(e) => update({ range: { mode: 'relative', value: Number(e.target.value), unit: (state.range as { unit: Unit }).unit } })}
-                    />
-                    <UnitSelect
-                      value={state.range.unit}
-                      onChange={(unit) => update({ range: { mode: 'relative', value: (state.range as { value: number }).value, unit } })}
-                    />
-                  </div>
-                ) : (
-                  <div className="d-flex gap-2 align-items-center">
-                    <Form.Control
-                      type="datetime-local"
-                      value={state.range.start}
-                      onChange={(e) => update({ range: { ...(state.range as { start: string; end: string; mode: 'absolute' }), start: e.target.value } })}
-                      required
-                    />
-                    <span className="text-secondary">to</span>
-                    <Form.Control
-                      type="datetime-local"
-                      value={state.range.end}
-                      onChange={(e) => update({ range: { ...(state.range as { start: string; end: string; mode: 'absolute' }), end: e.target.value } })}
-                    />
-                  </div>
-                )}
-              </Col>
-            </Row>
-
-            {tagKeys.length > 0 && (
-              <>
-                <hr className="my-3" />
-                <Form.Label>Tag filters and grouping</Form.Label>
-                <Row className="g-3">
-                  {tagKeys.map((k) => {
-                    const values = tags.data?.[k] ?? []
-                    const chosen = state.tags[k] ?? []
-                    return (
-                      <Col md={4} lg={3} key={k}>
-                        <div className="d-flex justify-content-between align-items-center mb-1">
-                          <span className="fw-medium">{k}</span>
-                          <Form.Check
-                            type="checkbox"
-                            id={`group-by-${k}`}
-                            label="group by"
-                            className="small mb-0"
-                            checked={state.groupBy.includes(k)}
-                            onChange={(e) =>
-                              update({ groupBy: e.target.checked ? [...state.groupBy, k] : state.groupBy.filter((g) => g !== k) })
-                            }
-                          />
-                        </div>
-                        <Form.Select
-                          multiple
-                          htmlSize={Math.min(4, Math.max(2, values.length))}
-                          value={chosen}
-                          onChange={(e) => update({ tags: { ...state.tags, [k]: [...e.target.selectedOptions].map((o) => o.value) } })}
-                          aria-label={`Values of ${k}`}
-                        >
-                          {values.map((v) => (
-                            <option key={v}>{v}</option>
-                          ))}
-                        </Form.Select>
-                        <div className="small text-secondary mt-1">
-                          {chosen.length ? `${chosen.length} of ${values.length} selected` : `any of ${values.length}`}
-                        </div>
-                      </Col>
-                    )
-                  })}
-                </Row>
-              </>
-            )}
-
-            <hr className="my-3" />
-            <div className="d-flex justify-content-between align-items-center mb-2">
-              <Form.Label className="mb-0">Aggregators (applied in order)</Form.Label>
-              <Button
-                size="sm"
-                variant="outline-primary"
-                onClick={() => update({ aggregators: [...state.aggregators, newAggregator()] })}
-              >
-                <IconPlus size={16} className="me-1" />
-                Add aggregator
-              </Button>
-            </div>
-            {state.aggregators.length === 0 && <div className="text-secondary small">None: raw data points.</div>}
-            {state.aggregators.map((row, i) => (
-              <AggregatorRow
-                key={i}
-                row={row}
-                first={i === 0}
-                last={i === state.aggregators.length - 1}
-                onChange={(r) => setAgg(i, r)}
-                onRemove={() => update({ aggregators: state.aggregators.filter((_, j) => j !== i) })}
-                onMove={(d) => moveAgg(i, d)}
+          runNow()
+        }
+      }}
+    >
+      {collapsed ? (
+        <section className="kx-glass kx-rail" aria-label="Query builder, collapsed">
+          <button
+            type="button"
+            className="kx-rail-btn kx-primary"
+            onClick={() => setCollapsed(false)}
+            aria-label="Expand query panel"
+            title="Expand panel"
+          >
+            <IconLayoutSidebarLeftExpand size={18} />
+          </button>
+          <span className="kx-rail-text fw-bold">{metric || 'No metric'}</span>
+          <span className="kx-rail-text kx-q-hint">
+            {rangeLabel(state.range)} · {state.groups.length} group · {state.aggregators.length} agg · {filters} tags
+          </span>
+          <span className="flex-fill" />
+          <button
+            type="button"
+            className="kx-icon-btn"
+            style={{ width: 40, height: 40 }}
+            onClick={runNow}
+            disabled={!metric}
+            aria-label="Run query"
+            title="Run query"
+          >
+            <IconPlayerPlayFilled size={14} />
+          </button>
+        </section>
+      ) : (
+        <form
+          className="kx-glass kx-q-form"
+          aria-label="Query builder"
+          onSubmit={(e) => {
+            e.preventDefault()
+            runNow()
+          }}
+        >
+          <div className="d-flex align-items-center gap-2 px-3 pt-3">
+            <span className="kx-q-hint fw-bold me-auto" style={{ letterSpacing: '.5px' }}>
+              QUERY
+            </span>
+            <button
+              type="button"
+              className="kx-icon-btn"
+              style={{ width: 34, height: 34, borderRadius: 10 }}
+              onClick={() => setCollapsed(true)}
+              aria-label="Collapse query panel"
+              title="Collapse panel"
+            >
+              <IconLayoutSidebarLeftCollapse size={16} />
+            </button>
+          </div>
+          <div className="kx-q-scroll">
+            <div className="kx-q-section position-relative" style={{ zIndex: 5 }}>
+              <span className="kx-q-label">Metric</span>
+              <Combobox
+                value={state.metric}
+                free
+                size="md"
+                options={metrics.data ?? []}
+                onChange={(v) => update({ metric: v })}
+                onOpen={() => void metrics.refetch()}
+                placeholder={metrics.isLoading ? 'Loading…' : 'Search metrics'}
+                ariaLabel="Metric"
               />
-            ))}
-            {usesSampling && (
-              <Row className="g-2 mt-1">
-                <Col md={4}>
-                  <Form.Control
-                    list="time-zones"
-                    value={state.timeZone}
-                    onChange={(e) => update({ timeZone: e.target.value })}
-                    placeholder="Time zone for buckets (default UTC)"
-                    aria-label="Time zone"
-                  />
-                  <datalist id="time-zones">
-                    {TIME_ZONES.map((z) => (
-                      <option key={z} value={z} />
-                    ))}
-                  </datalist>
-                </Col>
-              </Row>
-            )}
-          </Card.Body>
-          <Card.Footer className="d-flex gap-2 align-items-center">
-            <Button type="submit" disabled={run.isPending || !metric}>
-              <IconPlayerPlay size={16} className="me-1" />
-              {run.isPending ? 'Running…' : 'Run query'}
-            </Button>
-            <span className="text-secondary small">Ctrl+Enter</span>
-            <div className="ms-auto d-flex gap-2">
-              <Button variant={showJson ? 'secondary' : 'outline-secondary'} onClick={() => setShowJson((v) => !v)}>
-                <IconCode size={16} className="me-1" />
-                Query JSON
-              </Button>
+              {metrics.isError && <span className="kx-q-hint">Could not load metric names: {metrics.error.message}</span>}
             </div>
-          </Card.Footer>
-        </Card>
-      </Form>
 
-      {showJson && (
-        <Card className="mb-3">
-          <Card.Body>
-            <pre className="mb-2">{JSON.stringify(query, null, 2)}</pre>
-            <Button size="sm" variant="outline-secondary" onClick={() => navigator.clipboard.writeText(JSON.stringify(query))}>
-              Copy
-            </Button>
-            <span className="text-secondary small ms-2">POST it to /api/v1/datapoints/query</span>
-          </Card.Body>
-        </Card>
+            <TimeRange range={state.range} onChange={(range) => update({ range })} />
+
+            <Section
+              title="Group by"
+              count={state.groups.length}
+              onAdd={() => update({ groups: [...state.groups, newGroup()] })}
+              addLabel="Add group by"
+            >
+              {state.groups.map((g, i) => (
+                <GroupRowEditor
+                  key={i}
+                  row={g}
+                  tagKeys={tagKeys}
+                  onChange={(r) => setGroup(i, r)}
+                  onRemove={() => update({ groups: state.groups.filter((_, j) => j !== i) })}
+                />
+              ))}
+              {state.groups.length === 0 && <span className="kx-q-hint">All series combined into one line.</span>}
+            </Section>
+
+            <Section
+              title="Aggregators"
+              count={state.aggregators.length}
+              hint="top to bottom"
+              onAdd={() => setDialog({ idx: -1, row: newAggregator() })}
+              addLabel="Add aggregator"
+            >
+              {state.aggregators.map((a, i) => (
+                <div className="kx-row" key={i}>
+                  <span aria-hidden="true" className="kx-step">
+                    {i + 1}
+                  </span>
+                  <button
+                    type="button"
+                    className="kx-agg-btn"
+                    onClick={() => setDialog({ idx: i, row: a })}
+                    aria-label={`Edit ${BY_NAME[a.name].title}`}
+                  >
+                    <span className="fw-bold">{BY_NAME[a.name].title}</span>
+                    <span className="kx-q-hint text-truncate">{aggDetail(a)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="kx-row-btn"
+                    disabled={i === 0}
+                    onClick={() => moveAgg(i, -1)}
+                    aria-label={`Move ${a.name} up`}
+                  >
+                    <IconChevronUp size={14} stroke={2.6} />
+                  </button>
+                  <button
+                    type="button"
+                    className="kx-row-btn"
+                    disabled={i === state.aggregators.length - 1}
+                    onClick={() => moveAgg(i, 1)}
+                    aria-label={`Move ${a.name} down`}
+                  >
+                    <IconChevronDown size={14} stroke={2.6} />
+                  </button>
+                  <RemoveBtn
+                    onClick={() => update({ aggregators: state.aggregators.filter((_, j) => j !== i) })}
+                    label={`Remove ${a.name}`}
+                  />
+                </div>
+              ))}
+              {state.aggregators.length === 0 && (
+                <span className="kx-q-hint">Raw points. Fine for short ranges, slow for long ones.</span>
+              )}
+              {usesSlots && (
+                <div className="d-flex align-items-center gap-2">
+                  <span className="kx-q-hint text-nowrap">Slot time zone</span>
+                  <div className="flex-fill min-w-0">
+                    <Combobox
+                      value={state.timeZone}
+                      options={TIME_ZONES}
+                      free
+                      onChange={(z) => update({ timeZone: z })}
+                      placeholder="UTC"
+                      ariaLabel="Time zone"
+                    />
+                  </div>
+                </div>
+              )}
+            </Section>
+
+            <Section
+              title="Tags"
+              count={filters}
+              hint="only matching series"
+              onAdd={() => update({ tags: [...state.tags, { key: '', values: [] }] })}
+              addLabel="Add tag filter"
+            >
+              {state.tags.map((t, i) => (
+                <div className="kx-row" key={i}>
+                  <div style={{ flex: '0 0 112px' }} className="min-w-0">
+                    <Combobox
+                      value={t.key}
+                      options={tagKeys}
+                      free
+                      onChange={(key) => setTag(i, { key, values: [] })}
+                      placeholder="tag"
+                      ariaLabel="Tag name"
+                    />
+                  </div>
+                  <span aria-hidden="true" className="kx-q-hint fw-bold">
+                    =
+                  </span>
+                  <div className="flex-fill min-w-0">
+                    <MultiCombobox
+                      values={t.values}
+                      options={tags.data?.[t.key] ?? []}
+                      onChange={(values) => setTag(i, { ...t, values })}
+                      placeholder={t.key ? `any of ${(tags.data?.[t.key] ?? []).length}` : 'pick a tag first'}
+                      ariaLabel="Tag values"
+                    />
+                  </div>
+                  <RemoveBtn
+                    onClick={() => update({ tags: state.tags.filter((_, j) => j !== i) })}
+                    label="Remove tag filter"
+                  />
+                </div>
+              ))}
+              {state.tags.length === 0 && <span className="kx-q-hint">No filter: every series of this metric.</span>}
+            </Section>
+          </div>
+          <div className="kx-q-foot">
+            <button type="submit" className="kx-primary kx-run" disabled={run.isPending || !metric}>
+              <IconPlayerPlayFilled size={15} />
+              {run.isPending ? 'Running…' : 'Run query'}
+            </button>
+          </div>
+        </form>
       )}
 
-      {metrics.isError && <Alert variant="warning">Could not reach the KairoX server: {metrics.error.message}</Alert>}
-      {run.isError && <Alert variant="danger">{run.error.message}</Alert>}
-
-      {result && (
-        <Card className="mb-3">
-          <Card.Header className="d-flex align-items-center">
-            <Card.Title className="mb-0">
-              {metric}{' '}
-              <Badge bg="secondary-lt" className="ms-2">
-                {result.sample_size.toLocaleString()} points read
-              </Badge>
-              <Badge bg="secondary-lt" className="ms-1">
-                {results.length} series
-              </Badge>
-              <Badge bg="secondary-lt" className="ms-1">
-                {run.data?.ms} ms
-              </Badge>
-            </Card.Title>
-            <Button
-              size="sm"
-              className="ms-auto"
-              variant={showTable ? 'secondary' : 'outline-secondary'}
-              onClick={() => setShowTable((v) => !v)}
-            >
-              <IconTable size={16} className="me-1" />
-              Table
-            </Button>
-          </Card.Header>
-          <Card.Body>
-            {hasPoints ? (
-              <TimeChart data={chart.data} labels={chart.labels} />
-            ) : (
-              <div className="text-secondary">No data in this range.</div>
-            )}
-            {flagged > 0 && (
-              <div className="text-secondary small mt-2">
-                {flagged} {flagged === 1 ? 'value has' : 'values have'} bad or uncertain quality (marked in the table).
-                Aggregates leave out bad values.
-              </div>
-            )}
-          </Card.Body>
-          {showTable && hasPoints && (
-            <Table responsive size="sm" className="card-table table-vcenter mb-0">
+      <section className="kx-glass kx-q-result" aria-label="Query result">
+        <div className="d-flex flex-wrap align-items-center gap-3">
+          <div className="d-flex flex-column gap-1 me-auto min-w-0">
+            <h2 className="m-0 text-truncate" style={{ fontSize: 17, fontWeight: 700, fontFamily: 'inherit' }}>
+              {run.data ? run.data.state.metric : metric || 'No query yet'}
+            </h2>
+            <span className="kx-sub text-truncate" style={{ fontSize: 12.5 }}>
+              {run.data
+                ? `${rangeLabel(run.data.state.range)} · ${aggChain(run.data.state.aggregators)} · ${run.data.ms} ms`
+                : 'Pick a metric and press Run query (Ctrl+Enter).'}
+            </span>
+          </div>
+          <div role="group" aria-label="Chart style" className="kx-seg big">
+            {(['Line', 'Area', 'Table'] as View[]).map((v) => (
+              <button key={v} type="button" className={view === v ? 'on' : ''} onClick={() => setView(v)}>
+                {v}
+              </button>
+            ))}
+          </div>
+        </div>
+        {run.isError && (
+          <div className="kx-auth-error" role="alert">
+            {run.error.message}
+          </div>
+        )}
+        {!result && !run.isError && (
+          <div className="kx-empty">
+            <IconSearch size={34} stroke={1.3} />
+            <div className="fw-semibold" style={{ color: 'var(--kx-text)' }}>
+              {run.isPending ? 'Running the query…' : 'Nothing to show yet'}
+            </div>
+            <div className="small">The chart and the numbers appear here.</div>
+          </div>
+        )}
+        {result && points === 0 && <div className="kx-empty">No data in this time range.</div>}
+        {result && points > 0 && view !== 'Table' && <TimeChart data={data} series={series} />}
+        {result && points > 0 && view === 'Table' && (
+          <div className="kx-table-wrap">
+            <table className="table table-sm mb-0">
               <thead>
                 <tr>
                   <th>Time</th>
-                  {chart.labels.map((l) => (
-                    <th key={l} className="text-end">
-                      {l}
+                  {series.map((s) => (
+                    <th key={s.label} className="text-end">
+                      {s.label}
                     </th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {chart.data[0].slice(0, 1000).map((t, i) => (
+                {data[0].slice(0, 2000).map((t, i) => (
                   <tr key={t}>
-                    <td>{new Date(t * 1000).toLocaleString()}</td>
-                    {chart.data.slice(1).map((ys, j) => (
-                      <td key={j} className="text-end font-monospace">
-                        {ys[i] ?? ''}
-                        {flags[j]?.get(t * 1000) && (
-                          <Badge
-                            bg={flags[j].get(t * 1000) === 'bad' ? 'danger-lt' : 'warning-lt'}
-                            className="ms-2"
-                            title="Data quality"
-                          >
-                            {flags[j].get(t * 1000)}
-                          </Badge>
-                        )}
-                      </td>
-                    ))}
+                    <td className="text-nowrap">{new Date(t * 1000).toLocaleString()}</td>
+                    {data.slice(1).map((ys, j) => {
+                      const q = flags[j]?.get(t * 1000)
+                      return (
+                        <td key={j} className="text-end kx-num">
+                          {ys[i] == null ? '' : ys[i].toLocaleString(undefined, { maximumFractionDigits: 3 })}
+                          {q && (
+                            <span
+                              className="kx-badge ms-2"
+                              style={{ color: q === 'bad' ? 'var(--kx-bad)' : 'var(--kx-warn)' }}
+                            >
+                              {q}
+                            </span>
+                          )}
+                        </td>
+                      )
+                    })}
                   </tr>
                 ))}
               </tbody>
-            </Table>
-          )}
-          {showTable && chart.data[0].length > 1000 && (
-            <Card.Footer className="text-secondary small">Showing the first 1,000 of {chart.data[0].length} rows.</Card.Footer>
-          )}
-        </Card>
+            </table>
+            {points > 2000 && (
+              <div className="kx-q-hint p-2">Showing the first 2,000 of {points.toLocaleString()} rows.</div>
+            )}
+          </div>
+        )}
+        {result && (
+          <div className="kx-stats">
+            <div className="kx-chip">
+              <div className="kx-q-hint">Points read</div>
+              <div className="kx-stat-val">{result.sample_size.toLocaleString()}</div>
+            </div>
+            <div className="kx-chip">
+              <div className="kx-q-hint">Average of {results.length} series</div>
+              <div className="kx-stat-val">{summary.n ? num(summary.avg) : '–'}</div>
+            </div>
+            <div className="kx-chip">
+              <div className="kx-q-hint">Lowest · highest</div>
+              <div className="kx-stat-val">{summary.n ? `${num(summary.min)} · ${num(summary.max)}` : '–'}</div>
+            </div>
+            <div className="kx-chip">
+              <div className="kx-q-hint">Values shown</div>
+              <div className="kx-stat-val">{summary.n.toLocaleString()}</div>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {dialog && (
+        <AggDialog
+          initial={dialog.row}
+          adding={dialog.idx < 0}
+          onClose={() => setDialog(null)}
+          onSave={(row) => {
+            update({
+              aggregators:
+                dialog.idx < 0
+                  ? [...state.aggregators, row]
+                  : state.aggregators.map((a, j) => (j === dialog.idx ? row : a)),
+            })
+            setDialog(null)
+          }}
+        />
       )}
-    </>
+    </div>
   )
 }

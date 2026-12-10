@@ -23,7 +23,7 @@ use utoipa::{OpenApi, ToSchema};
     paths(
         write, query, query_tags, delete_points, delete_metric, metric_names, tag_names, tag_values, version,
         meta_service_keys, meta_keys, meta_get, meta_put, meta_delete, features, feature,
-        health_check, health_status, metrics, auth_status, auth_setup, auth_login, auth_logout, auth_password,
+        health_check, health_status, stats, metrics, auth_status, auth_setup, auth_login, auth_logout, auth_password,
         list_keys, create_key, revoke_key, list_jobs, submit_job, import_job, get_job, cancel_job, delete_job,
         job_file, list_schedules, create_schedule, delete_schedule, run_schedule, config_restore,
         list_rollups, create_rollup, get_rollup, update_rollup, delete_rollup, rollup_status, run_rollup
@@ -681,6 +681,22 @@ fn health_check() {}
 /// Status lines, including the WAL backlog. No credentials needed.
 #[utoipa::path(get, path = "/api/v1/health/status", tag = "metadata", responses((status = 200, body = Vec<String>)))]
 fn health_status() {}
+
+/// Load history for the web UI's Overview page (KairoX extension): ingest and
+/// query rates and host CPU and memory every 10 seconds, kept in memory for 7
+/// days since the node started, averaged into at most 120 buckets.
+#[utoipa::path(get, path = "/api/v1/stats", tag = "metadata",
+    params(("range" = Option<String>, Query, description = "How far back: 15m, 1h, 6h, 24h or 7d (default 1h)")),
+    responses(
+        (status = 200, description = "Host resources now and the load history", body = Object, example = json!({
+            "interval_secs": 10,
+            "host": {"cpus": 8, "cpu": 12.5, "memory_used": 3_000_000_000_u64, "memory_total": 8_000_000_000_u64,
+                "disk_used": 17_000_000_000_u64, "disk_total": 28_000_000_000_u64, "uptime_secs": 86400},
+            "samples": [{"t": 1_796_918_400_000_i64, "ingest": 1200.0, "queries": 0.5, "latency_ms": 40.0, "cpu": 12.5, "memory": 37.5}]
+        })),
+        (status = 400, description = "Bad range", body = Errors)
+    ))]
+fn stats() {}
 
 /// Prometheus metrics (text format 0.0.4).
 #[utoipa::path(get, path = "/metrics", tag = "metadata",
