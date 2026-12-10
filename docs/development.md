@@ -52,7 +52,9 @@ docker compose up -d --build
 ```
 
 Then point the tests at it with `KAIROX_TEST_CASSANDRA=<host>:9042` and
-record golden cases with `python3 tests/golden/record.py http://<host>:18080`.
+compare speed with `python3 tests/bench/compare_kairosdb.py`. Its KairosDB
+stores in the same Cassandra; golden cases are recorded against a throwaway
+H2 KairosDB with `tests/golden/record-in-docker.sh`.
 Cassandra there has no authentication: keep the machine on a private network.
 
 ## Windows notes

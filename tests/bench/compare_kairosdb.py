@@ -1,22 +1,24 @@
 """Side-by-side ingest and query timing for KairoX and KairosDB 1.3 (same Cassandra).
 
-Run it on the test server (deploy/test-server), with KairosDB started by
-  docker compose -p kairox-test --profile bench up -d kairosdb-cassandra
+Run it on the test server (deploy/test-server), where both store in the
+same Cassandra. BENCH_PREFIX (default "bench.") names the metrics, so a
+rerun can load into fresh ones.
 usage: python3 compare_kairosdb.py <import.csv> [--skip-ingest]
 The CSV comes from tests/sample-data/energy_meter.py.
-Writes the month to metrics named bench.<metric> on both, then times queries.
+Writes the month to metrics named <BENCH_PREFIX><metric> on both, then times queries.
 """
 
 import csv
 import gzip
 import json
+import os
 import statistics
 import sys
 import time
 import urllib.request
 
-SYSTEMS = {"KairoX": "http://127.0.0.1:8080", "KairosDB": "http://127.0.0.1:18081"}
-PREFIX = "bench."
+SYSTEMS = {"KairoX": "http://127.0.0.1:8080", "KairosDB": "http://127.0.0.1:18080"}
+PREFIX = os.environ.get("BENCH_PREFIX", "bench.")
 START = 1793471400000  # 2026-11-01 00:00 IST
 END = START + 30 * 86400000
 DAY15 = START + 14 * 86400000

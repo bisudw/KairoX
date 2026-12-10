@@ -1,6 +1,6 @@
-# KairosDB 1.3.0, the reference the golden tests are recorded against.
-# Data stays in its built-in H2 store, as when the golden cases were
-# recorded; roll-ups are on so the roll-up API can be probed.
+# KairosDB 1.3.0 storing in Cassandra (CASSANDRA_HOST), HTTP on port 18080.
+# Cassandra 4+ has no COMPACT STORAGE, so the data table is created
+# without it. Roll-ups are on so the roll-up API can be probed.
 FROM eclipse-temurin:8-jre
 ARG VERSION=1.3.0-1
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/* \
@@ -14,6 +14,9 @@ RUN sed -i \
       -e 's|^\t#\t\t\tcheck_update_delay_millseconds = 10000|\t\t\t\tcheck_update_delay_millseconds = 10000|' \
       -e 's|^\t#\t\t}|\t\t\t}|' \
       -e 's|^\t#\t}|\t\t}|' \
+      -e 's|^\tservice.datastore: .*|\tservice.datastore: "org.kairosdb.datastore.cassandra.CassandraModule"|' \
+      -e 's|data_points: "WITH COMPACT STORAGE"|data_points: ""|' \
+      -e 's|^\t\tport: 8080|\t\tport: 18080|' \
       conf/kairosdb.conf
-EXPOSE 8080
-CMD ["bin/kairosdb.sh", "run"]
+EXPOSE 18080
+CMD ["sh", "-c", "sed -i \"s|cql_host_list: \\\\[\\\"localhost\\\"\\\\]|cql_host_list: [\\\"${CASSANDRA_HOST:-localhost}\\\"]|\" conf/kairosdb.conf && exec bin/kairosdb.sh run"]
