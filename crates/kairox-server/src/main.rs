@@ -4,6 +4,7 @@
 //! kairox [--config /etc/kairox/kairox.toml]
 //! ```
 //! Environment: `KAIROX_CONFIG`, `KAIROX_LISTEN`, `KAIROX_ADMIN_LISTEN`,
+//! `KAIROX_CONNECTORS_LISTEN` (enables the connector gRPC listener),
 //! `KAIROX_DATA_DIR`, `KAIROX_CASSANDRA` (comma-separated contact points;
 //! selects the Cassandra backend), `KAIROX_ACCESS_MODE`, `KAIROX_UI_DIR`,
 //! `RUST_LOG`.
@@ -14,7 +15,7 @@
 mod config;
 
 use config::{Backend, Config, TlsFiles};
-use kairox_auth::{FileStore, SecretStore, Security};
+use kairox_auth::{AuditEvent, AuditQuery, AuditStore, FileAuditStore, FileStore, Outcome, SecretStore, Security};
 use kairox_storage::buffered::{BufferConfig, BufferedStore};
 use kairox_storage::memory::MemoryStore;
 use kairox_storage_cassandra::CassandraStore;
@@ -40,7 +41,123 @@ impl SecretStore for CassandraSecrets {
     }
 }
 
+/// Audit events in `kairos_security.audit_log`, one partition per day.
+struct CassandraAudit {
+    db: Arc<CassandraStore>,
+    ttl_secs: i32,
+    seq: std::sync::atomic::AtomicU64,
+}
+
+/// Days a query may scan, newest first.
+const AUDIT_MAX_DAYS: i64 = 800;
+
+#[async_trait::async_trait]
+impl AuditStore for CassandraAudit {
+    async fn append(&self, e: &AuditEvent) -> kairox_core::Result<()> {
+        let n = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let row = kairox_storage_cassandra::AuditRow {
+            time: e.time,
+            id: format!("{}-{n}", std::process::id()),
+            actor: e.actor.clone(),
+            action: e.action.clone(),
+            target: e.target.clone(),
+            outcome: e.outcome.as_str().into(),
+            detail: e.detail.clone(),
+            source: e.source.clone(),
+        };
+        self.db.audit_append(&row, self.ttl_secs).await
+    }
+
+    async fn query(&self, q: &AuditQuery) -> kairox_core::Result<Vec<AuditEvent>> {
+        use kairox_storage_cassandra::audit_day;
+        let mut out = Vec::new();
+        let (first, last) = (audit_day(q.from), audit_day(q.to));
+        let mut day = last;
+        while day >= first && last - day < AUDIT_MAX_DAYS && out.len() < q.limit {
+            for r in self.db.audit_rows(day, q.from, q.to).await? {
+                let e = AuditEvent {
+                    time: r.time,
+                    actor: r.actor,
+                    action: r.action,
+                    target: r.target,
+                    outcome: Outcome::parse(&r.outcome).unwrap_or(Outcome::Failed),
+                    detail: r.detail,
+                    source: r.source,
+                };
+                if q.matches(&e) {
+                    out.push(e);
+                    if out.len() >= q.limit {
+                        break;
+                    }
+                }
+            }
+            day -= 1;
+        }
+        Ok(out)
+    }
+}
+
 /// Job records in `<keyspace>.jobs`.
+/// Reads KairosDB keyspaces for `import_kairosdb` jobs.
+struct KairosDbOnCassandra(kairox_storage_cassandra::CassandraConfig);
+
+struct KairosDbReader(kairox_storage_cassandra::kairosdb::KairosDbSource);
+
+#[async_trait::async_trait]
+impl kairox_jobs::kairosdb::KairosDbConnect for KairosDbOnCassandra {
+    async fn connect(
+        &self,
+        contact_points: &[String],
+        keyspace: &str,
+    ) -> kairox_core::Result<Box<dyn kairox_jobs::kairosdb::KairosDbSource>> {
+        let s = kairox_storage_cassandra::kairosdb::KairosDbSource::connect(&self.0, contact_points, keyspace).await?;
+        Ok(Box::new(KairosDbReader(s)))
+    }
+}
+
+#[async_trait::async_trait]
+impl kairox_jobs::kairosdb::KairosDbSource for KairosDbReader {
+    async fn metric_names(&self) -> kairox_core::Result<Vec<String>> {
+        self.0.metric_names().await
+    }
+    async fn series(
+        &self,
+        metric: &str,
+        start: i64,
+        end: i64,
+    ) -> kairox_core::Result<Vec<kairox_jobs::kairosdb::SourceSeries>> {
+        Ok(self
+            .0
+            .series_rows(metric, start, end)
+            .await?
+            .into_iter()
+            .map(|r| kairox_jobs::kairosdb::SourceSeries {
+                metric: r.metric,
+                row_time: r.row_time,
+                data_type: r.data_type,
+                tags: r.tags,
+            })
+            .collect())
+    }
+    fn supported(&self, data_type: &str) -> bool {
+        kairox_storage_cassandra::kairosdb::supported(data_type)
+    }
+    async fn read(
+        &self,
+        s: &kairox_jobs::kairosdb::SourceSeries,
+        start: i64,
+        end: i64,
+    ) -> kairox_core::Result<(kairox_core::WriteBatch, u64)> {
+        let row = kairox_storage_cassandra::kairosdb::SourceRow {
+            metric: s.metric.clone(),
+            row_time: s.row_time,
+            data_type: s.data_type.clone(),
+            tags: s.tags.clone(),
+        };
+        self.0.read(&row, start, end).await
+    }
+}
+
 struct CassandraJobs(Arc<CassandraStore>);
 
 #[async_trait::async_trait]
@@ -88,7 +205,7 @@ async fn main() -> ExitCode {
         }
     }
 
-    let (cfg, path) = match Config::load(config_path.as_deref()) {
+    let config::Loaded { cfg, path, settings } = match Config::load(config_path.as_deref()) {
         Ok(c) => c,
         Err(e) => {
             tracing::error!("{e}");
@@ -100,6 +217,8 @@ async fn main() -> ExitCode {
 
     let mut secrets: Arc<dyn SecretStore> = Arc::new(FileStore::new(cfg.node.data_dir.join("security.json")));
     let mut job_records: Arc<dyn SecretStore> = Arc::new(FileStore::new(cfg.node.data_dir.join("jobs.json")));
+    let mut audit: Arc<dyn AuditStore> =
+        Arc::new(FileAuditStore::new(cfg.node.data_dir.join("audit.jsonl"), cfg.security.audit_file_mb.max(1) << 20));
     let store: kairox_api::AppState = match cfg.storage.backend {
         Backend::Memory => match MemoryStore::open(&cfg.node.data_dir) {
             Ok(s) => Arc::new(s),
@@ -122,6 +241,8 @@ async fn main() -> ExitCode {
             let cassandra = Arc::new(CassandraStore::new(ccfg));
             secrets = Arc::new(CassandraSecrets(cassandra.clone()));
             job_records = Arc::new(CassandraJobs(cassandra.clone()));
+            let ttl = cfg.security.audit_retention_days.saturating_mul(86_400).min(i32::MAX as u64) as i32;
+            audit = Arc::new(CassandraAudit { db: cassandra.clone(), ttl_secs: ttl, seq: Default::default() });
             // Connect now to report problems early; if Cassandra is down the
             // node still starts and buffers writes in the WAL.
             if let Err(e) = kairox_storage::MetaStore::health(cassandra.as_ref()).await {
@@ -146,13 +267,18 @@ async fn main() -> ExitCode {
         }
     };
 
-    let security = Arc::new(Security::open(cfg.security.access_mode, secrets.clone()).await);
+    let security = Arc::new(Security::open(cfg.security.access_mode, secrets.clone()).await.with_audit(audit));
 
     let mut jcfg = kairox_jobs::JobsConfig::new(cfg.jobs.dir.clone().unwrap_or_else(|| cfg.node.data_dir.join("jobs")));
     jcfg.max_concurrent = cfg.jobs.max_concurrent;
     jcfg.points_per_sec = cfg.jobs.points_per_sec;
     jcfg.retention = Duration::from_secs(cfg.jobs.retention_days * 24 * 3600);
     jcfg.run_schedules = cfg.jobs.run_schedules;
+    jcfg.storage = cfg
+        .jobs
+        .storage
+        .clone()
+        .map(|location| kairox_jobs::storage::StorageConfig { location, options: cfg.jobs.storage_options.clone() });
     let config_text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
     let jobs = match kairox_jobs::Jobs::open(store.clone(), job_records, secrets, config_text, jcfg).await {
         Ok(j) => j,
@@ -161,6 +287,9 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let (Backend::Cassandra, Some(c)) = (cfg.storage.backend, cfg.storage.cassandra.clone()) {
+        jobs.set_kairosdb(Arc::new(KairosDbOnCassandra(c)));
+    }
 
     let http_tls = match cfg.http.tls.as_ref().map(|f| tls_config(f, HTTP_ALPN)).transpose() {
         Ok(t) => t,
@@ -176,12 +305,18 @@ async fn main() -> ExitCode {
             .unwrap_or(kairox_api::Limits::default().max_concurrent_queries),
         query_queue_timeout: Duration::from_secs(cfg.http.query_queue_timeout_secs),
         max_clock_drift: Duration::from_secs(cfg.http.max_clock_drift_secs),
+        query_cache_points: cfg.http.query_cache_points,
+        stamp_server_time: cfg.http.stamp_server_time,
     };
     tracing::info!(max_concurrent_queries = limits.max_concurrent_queries, "query limits");
     if cfg.jobs.run_rollups {
         kairox_api::rollups::spawn_scheduler(store.clone());
     }
+    let access_mode = cfg.security.access_mode;
     let api = kairox_api::Api::new(store, limits);
+    wire_live_settings(&api, &settings);
+    api.set_settings(Arc::new(settings));
+    kairox_api::stats::spawn_sampler(api.clone(), cfg.node.data_dir.clone());
     if let Some(dir) = &cfg.http.ui_dir {
         tracing::info!(ui_dir = %dir.display(), "serving the web ui");
     }
@@ -221,6 +356,40 @@ async fn main() -> ExitCode {
         let app = kairox_api::router_with(api.clone(), o);
         servers.spawn(serve(listener, app, rustls.clone(), stop_rx.clone()));
     }
+    if cfg.connectors.enabled {
+        let c = &cfg.connectors;
+        let tls = match &c.tls {
+            Some(f) => match (std::fs::read(&f.cert_file), std::fs::read(&f.key_file)) {
+                (Ok(cert), Ok(key)) => Some((cert, key)),
+                (Err(e), _) | (_, Err(e)) => {
+                    tracing::error!("connectors tls: {e}");
+                    return ExitCode::FAILURE;
+                }
+            },
+            None => None,
+        };
+        let listener = match tokio::net::TcpListener::bind(&c.listen).await {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::error!(listen = %c.listen, "connector grpc bind: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let loopback = listener.local_addr().is_ok_and(|a| a.ip().is_loopback());
+        if tls.is_none() && !loopback && access_mode != kairox_auth::AccessMode::Passwordless {
+            tracing::warn!(listen = %c.listen, "connector api without tls on a network address: api keys travel in clear text; set [connectors] tls");
+        }
+        tracing::info!(listen = %c.listen, tls = tls.is_some(), "connector grpc listening");
+        let svc = kairox_api::connector::ConnectorService::new(
+            api.clone(),
+            security.clone(),
+            kairox_api::connector::ConnectorOptions { max_batch_points: c.max_batch_points.max(1) },
+        );
+        let mut stop = stop_rx.clone();
+        servers.spawn(kairox_api::connector::serve(svc, listener, tls, async move {
+            let _ = stop.wait_for(|s| *s).await;
+        }));
+    }
     tracing::info!(data_dir = %cfg.node.data_dir.display(), "ready");
     tokio::spawn(async move {
         shutdown_signal().await;
@@ -236,6 +405,39 @@ async fn main() -> ExitCode {
     if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
+/// Settings the Settings page may change without a restart.
+fn wire_live_settings(api: &Arc<kairox_api::Api>, settings: &kairox_api::settings::SettingsService) {
+    let secs = |v: &serde_json::Value| v.as_u64().map(Duration::from_secs).ok_or_else(|| "not a number".to_string());
+    let a = api.clone();
+    settings.on_change("http.query_queue_timeout_secs", move |v| {
+        a.set_query_queue_timeout(secs(v)?);
+        Ok(())
+    });
+    let a = api.clone();
+    settings.on_change("http.max_clock_drift_secs", move |v| {
+        a.set_max_clock_drift(secs(v)?);
+        Ok(())
+    });
+    settings.on_action(config::TEST_JOB_STORAGE, |tree| async move {
+        let location = kairox_core::settings::get_path(&tree, "jobs.storage").and_then(|v| v.as_str()).unwrap_or("");
+        if location.trim().is_empty() {
+            return serde_json::json!({"ok": false, "message": "Enter a storage location first."});
+        }
+        let options = kairox_core::settings::get_path(&tree, "jobs.storage_options")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let cfg = kairox_jobs::storage::StorageConfig { location: location.to_string(), options };
+        let r = kairox_jobs::storage::test_connection(&cfg).await;
+        serde_json::to_value(r).unwrap_or_default()
+    });
+    let a = api.clone();
+    settings.on_change("http.max_concurrent_queries", move |v| {
+        let n = v.as_u64().map_or(kairox_api::Limits::default().max_concurrent_queries, |n| n as usize);
+        a.set_max_concurrent_queries(n);
+        Ok(())
+    });
+}
+
 /// Serve one listener until shutdown, over HTTPS when `rustls` is set.
 async fn serve(
     listener: tokio::net::TcpListener,
@@ -244,7 +446,7 @@ async fn serve(
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), String> {
     match rustls {
-        None => axum::serve(listener, app)
+        None => axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
             .with_graceful_shutdown(async move {
                 let _ = stop.wait_for(|s| *s).await;
             })
@@ -270,7 +472,11 @@ async fn serve_https(
 ) -> Result<(), String> {
     let std = listener.into_std().map_err(|e| e.to_string())?;
     let server = axum_server::from_tcp_rustls(std, rustls).map_err(|e| e.to_string())?;
-    server.handle(handle).serve(app.into_make_service()).await.map_err(|e| e.to_string())
+    server
+        .handle(handle)
+        .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Reload the HTTPS certificate on SIGHUP (after renewal).

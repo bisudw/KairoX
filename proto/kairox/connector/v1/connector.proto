@@ -1,0 +1,133 @@
+// KairoX connector API, version 1 (ADR 0004).
+//
+// A connector is a separate process (OPC UA, MQTT, Modbus, ...) that pushes
+// data points into a KairoX node over this gRPC service.
+//
+// Authentication: every call carries the metadata header
+//   authorization: Bearer <api key>
+// The key needs write permission. In the passwordless and mixed access modes
+// a call without a key is accepted as anonymous.
+//
+// Compatibility: fields and RPCs are only ever added within v1. A breaking
+// change gets a new package (kairox.connector.v2) served side by side.
+syntax = "proto3";
+
+package kairox.connector.v1;
+
+service Connector {
+  // First call of a session: who the connector is and what it supports.
+  // The node answers with its version, its limits and a session id that
+  // later calls send back.
+  rpc Handshake(HandshakeRequest) returns (HandshakeResponse);
+
+  // Periodic health report from the connector (for the Connectors page).
+  // The reply carries the node's own health, so a connector can pause
+  // reading its sources while the node cannot store data.
+  rpc ReportHealth(HealthReport) returns (HealthResponse);
+
+  // Streaming ingest. The connector sends numbered batches; the node
+  // answers each with one ack, in order. Backpressure: the node handles one
+  // batch at a time and the connector keeps at most `max_in_flight`
+  // unacknowledged batches; HTTP/2 flow control does the rest. A batch acked
+  // with RETRY (storage unavailable, write-ahead log full) or left unacked
+  // when the stream breaks must be sent again; writes are idempotent (same
+  // series and timestamp overwrite).
+  rpc Write(stream WriteRequest) returns (stream WriteAck);
+}
+
+message HandshakeRequest {
+  // Connector API version the client speaks: "v1".
+  string api_version = 1;
+  // Stable connector type, e.g. "opcua".
+  string connector_name = 2;
+  // The connector's own release version.
+  string connector_version = 3;
+  // Distinguishes several running copies of one connector (host name, site).
+  string instance_id = 4;
+  // JSON schema (as JSON text) of the connector's settings; the UI renders it.
+  string settings_schema = 5;
+  // Optional features the connector uses, e.g. "quality".
+  repeated string capabilities = 6;
+}
+
+message HandshakeResponse {
+  // Version the node will speak on this session ("v1").
+  string api_version = 1;
+  // e.g. "KairoX 0.1.0".
+  string server_version = 2;
+  // Sent back in HealthReport and in the `x-kairox-session` header of Write.
+  string session_id = 3;
+  // Optional features the node supports, e.g. "quality".
+  repeated string capabilities = 4;
+  // Most points one WriteRequest may carry; larger batches are rejected.
+  uint32 max_batch_points = 5;
+  // Most unacknowledged WriteRequests a connector should have in flight.
+  uint32 max_in_flight = 6;
+}
+
+message HealthReport {
+  string session_id = 1;
+  bool healthy = 2;
+  // Free text shown on the Connectors page, e.g. "3 of 4 servers connected".
+  string message = 3;
+  double samples_per_second = 4;
+}
+
+message HealthResponse {
+  // The node can store data right now.
+  bool node_healthy = 1;
+  string message = 2;
+}
+
+// Data quality, following OPC UA status code severity.
+enum Quality {
+  QUALITY_GOOD = 0;
+  QUALITY_UNCERTAIN = 1;
+  QUALITY_BAD = 2;
+}
+
+message Point {
+  // Source (device) time, milliseconds since the Unix epoch.
+  int64 timestamp_ms = 1;
+  oneof value {
+    int64 long_value = 2;
+    double double_value = 3;
+    bool bool_value = 6;
+    // A text or state value such as "RUNNING", at most 65,536 bytes.
+    string string_value = 7;
+  }
+  Quality quality = 4;
+  // Arrival time at the connector (the server timestamp), ms since the
+  // epoch; stored with the point and returned by include_server_time.
+  optional int64 server_time_ms = 5;
+}
+
+// Points of one series: metric name plus its full tag set.
+message Series {
+  string metric = 1;
+  // At least one tag, as in KairosDB.
+  map<string, string> tags = 2;
+  repeated Point points = 3;
+}
+
+message WriteRequest {
+  // Chosen by the connector, increasing within a stream; echoed in the ack.
+  uint64 sequence = 1;
+  repeated Series series = 2;
+}
+
+message WriteAck {
+  enum Status {
+    // Stored (or safely in the node's write-ahead log).
+    OK = 0;
+    // Not stored, try again later: storage unavailable or log full.
+    RETRY = 1;
+    // Invalid; sending it again will not help. `message` says why.
+    REJECTED = 2;
+  }
+  uint64 sequence = 1;
+  Status status = 2;
+  string message = 3;
+  // Points stored from this batch.
+  uint64 points = 4;
+}

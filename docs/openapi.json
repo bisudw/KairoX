@@ -10,6 +10,320 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/v1/acl": {
+      "get": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Metric access rules.",
+        "operationId": "list_rules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleList"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Grant a user or group read and/or write on metrics matching a pattern.",
+        "operationId": "create_rule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewRule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AclRule"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/acl/check": {
+      "post": {
+        "tags": [
+          "security"
+        ],
+        "summary": "What a user, API key or anonymous client may do with one metric, and why.",
+        "operationId": "check_access",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccessCheck"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessCheckResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/acl/{id}": {
+      "delete": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Delete a rule.",
+        "operationId": "delete_rule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/annotations": {
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Add an annotation. Needs write access.",
+        "operationId": "create_annotation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAnnotation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Annotation"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/annotations/query": {
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Annotations that overlap a time range, by start time.",
+        "operationId": "query_annotations",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnnotationQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/annotations/{id}": {
+      "delete": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Delete an annotation. Needs write access.",
+        "operationId": "delete_annotation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "metric",
+            "in": "query",
+            "description": "The annotated metric; leave out for annotations on every metric",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
     "/api/v1/apikeys": {
       "get": {
         "tags": [
@@ -116,12 +430,103 @@
         ]
       }
     },
+    "/api/v1/audit": {
+      "get": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Audit events, newest first (administrators only). Defaults: the last 7\ndays, 500 events (at most 5000).",
+        "operationId": "audit_log",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Milliseconds since the epoch",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Milliseconds since the epoch; default now",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "actor",
+            "in": "query",
+            "description": "Exact actor, e.g. user:bob",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "description": "Action prefix, e.g. user. or auth.login",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "outcome",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AuditOutcome"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "tags": [
           "security"
         ],
-        "summary": "Log in as admin; returns the `kairox_session` cookie.",
+        "summary": "Sign in as admin or a local user; returns the `kairox_session` cookie.",
         "operationId": "auth_login",
         "requestBody": {
           "content": {
@@ -168,7 +573,7 @@
         "tags": [
           "security"
         ],
-        "summary": "Change the admin password (ends every session).",
+        "summary": "Change your own password (admin or a local user); ends your other sessions.",
         "operationId": "auth_password",
         "requestBody": {
           "content": {
@@ -381,6 +786,111 @@
         ]
       }
     },
+    "/api/v1/datapoints/corrections": {
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Correct values and keep the originals. The new values replace the old\nones for every query; the old ones go to the history. Needs write access.",
+        "operationId": "correct",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Correction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Corrected"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/datapoints/corrections/query": {
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "The correction history of a metric's series in a time range.",
+        "operationId": "correction_history",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectionQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorrectionHistory"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
     "/api/v1/datapoints/delete": {
       "post": {
         "tags": [
@@ -452,6 +962,16 @@
           },
           "400": {
             "description": "Invalid query",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Cancelled with DELETE /api/v1/queries/{id}",
             "content": {
               "application/json": {
                 "schema": {
@@ -613,6 +1133,163 @@
         ]
       }
     },
+    "/api/v1/groups": {
+      "get": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Groups with their members.",
+        "operationId": "list_groups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupList"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Create a group.",
+        "operationId": "create_group",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewGroup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Group"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/groups/{name}": {
+      "put": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Change a group's description.",
+        "operationId": "update_group",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Group"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Delete a group, its rules and its memberships.",
+        "operationId": "delete_group",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
     "/api/v1/health/check": {
       "get": {
         "tags": [
@@ -685,7 +1362,7 @@
         "tags": [
           "jobs"
         ],
-        "summary": "Start an export or a configuration backup.",
+        "summary": "Start an export, an import from job storage, or a configuration backup.",
         "operationId": "submit_job",
         "requestBody": {
           "content": {
@@ -742,9 +1419,21 @@
         "tags": [
           "jobs"
         ],
-        "summary": "Upload a file and import it (needs write access). The body is the file.",
+        "summary": "Upload a file and import it (needs write access). The body is the file.\nAn encrypted file (from an encrypted export) needs its passphrase in the\n`X-Passphrase` header; a missing or wrong one gives 400.",
         "operationId": "import_job",
         "parameters": [
+          {
+            "name": "X-Passphrase",
+            "in": "header",
+            "description": "Passphrase of an encrypted file",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
           {
             "name": "format",
             "in": "query",
@@ -822,6 +1511,40 @@
           {
             "bearer": []
           },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/jobs/storage/test": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Check the job storage location (admin): write, read back and delete a\nsmall test file. `ok` is false with a plain-words `message` when it fails.",
+        "operationId": "test_job_storage",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageTest"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
           {
             "basic": []
           }
@@ -1359,6 +2082,128 @@
         ]
       }
     },
+    "/api/v1/queries": {
+      "get": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Queries running on this node now (KairoX extension, admin): query,\nquery/tags and delete requests, oldest first.",
+        "operationId": "list_queries",
+        "responses": {
+          "200": {
+            "description": "Running queries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "queries": [
+                    {
+                      "id": 7,
+                      "kind": "query",
+                      "metrics": [
+                        "energy.meter.voltage"
+                      ],
+                      "principal": "api_key:3f2a",
+                      "started": 1796918400000
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/queries/{id}": {
+      "delete": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Cancel a running query (KairoX extension, admin). Its storage reads stop\nand its client gets 409 \"query cancelled\".",
+        "operationId": "kill_query",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Cancelled"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
     "/api/v1/rollups": {
       "get": {
         "tags": [
@@ -1828,6 +2673,242 @@
         ]
       }
     },
+    "/api/v1/settings": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Every setting with its description and current value (admin).",
+        "operationId": "get_settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsView"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Change settings (admin). All values are checked first; on any error nothing is saved.",
+        "operationId": "update_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsErrors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/settings/actions/{id}": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Run a section action (e.g. test the job storage) with unsaved values;\nnothing is saved (admin). The result depends on the action.",
+        "operationId": "settings_action",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsErrors"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/settings/reset": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Put settings back to their built-in defaults (admin).",
+        "operationId": "reset_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsReset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsErrors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/stats": {
+      "get": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Load history for the web UI's Overview page (KairoX extension): ingest and\nquery rates and host CPU and memory every 10 seconds, kept in memory for 7\ndays since the node started, averaged into at most 120 buckets.",
+        "operationId": "stats",
+        "parameters": [
+          {
+            "name": "range",
+            "in": "query",
+            "description": "How far back: 15m, 1h, 6h, 24h or 7d (default 1h)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Host resources now and the load history",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "host": {
+                    "cpu": 12.5,
+                    "cpus": 8,
+                    "disk_total": 28000000000,
+                    "disk_used": 17000000000,
+                    "memory_total": 8000000000,
+                    "memory_used": 3000000000,
+                    "uptime_secs": 86400
+                  },
+                  "interval_secs": 10,
+                  "samples": [
+                    {
+                      "cpu": 12.5,
+                      "ingest": 1200.0,
+                      "latency_ms": 40.0,
+                      "memory": 37.5,
+                      "queries": 0.5,
+                      "t": 1796918400000
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tagnames": {
       "get": {
         "tags": [
@@ -1886,6 +2967,214 @@
         ]
       }
     },
+    "/api/v1/users": {
+      "get": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Local users (administrators only).",
+        "operationId": "list_users",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserList"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Create a local user.",
+        "operationId": "create_user",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewUser"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/{name}": {
+      "get": {
+        "tags": [
+          "security"
+        ],
+        "summary": "One user.",
+        "operationId": "get_user",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Change a user: reset the password, groups, administrator, disabled.",
+        "operationId": "update_user",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Delete a user and its rules.",
+        "operationId": "delete_user",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
     "/api/v1/version": {
       "get": {
         "tags": [
@@ -1938,6 +3227,41 @@
   },
   "components": {
     "schemas": {
+      "AccessCheck": {
+        "type": "object",
+        "required": [
+          "subject",
+          "metric"
+        ],
+        "properties": {
+          "subject": {
+            "$ref": "#/components/schemas/CheckSubject"
+          },
+          "metric": {
+            "type": "string"
+          }
+        }
+      },
+      "AccessCheckResult": {
+        "type": "object",
+        "required": [
+          "read",
+          "write",
+          "reason"
+        ],
+        "properties": {
+          "read": {
+            "type": "boolean"
+          },
+          "write": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why, in plain words."
+          }
+        }
+      },
       "AccessMode": {
         "type": "string",
         "enum": [
@@ -1946,11 +3270,43 @@
           "authenticated"
         ]
       },
+      "AclRule": {
+        "type": "object",
+        "description": "A grant: the subject may read and/or write the metrics matching the\npattern. In mixed mode a metric named by any rule is protected; in\nauthenticated mode users get only what rules grant.",
+        "required": [
+          "id",
+          "subject",
+          "pattern",
+          "permission",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/Subject"
+          },
+          "pattern": {
+            "type": "string",
+            "description": "Exact name, `prefix.*` or a glob with `*`."
+          },
+          "permission": {
+            "$ref": "#/components/schemas/Permission"
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since the epoch."
+          }
+        }
+      },
       "Aggregator": {
         "type": "object",
         "description": "One step of the aggregator chain; fields beyond `name` depend on the\naggregator (see the aggregator reference).",
         "required": [
-          "name"
+          "name",
+          "state"
         ],
         "properties": {
           "name": {
@@ -2107,6 +3463,144 @@
               "null"
             ],
             "description": "`save_as`: add a `saved_from` tag naming the source metric (default true)."
+          },
+          "interpolation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`twa` and `interpolate`: `linear` (default) or `step`."
+          },
+          "state": {
+            "type": "object",
+            "description": "`duration_in_state`: the state to time: a number, boolean or string."
+          }
+        }
+      },
+      "Annotation": {
+        "type": "object",
+        "required": [
+          "id",
+          "metric",
+          "start",
+          "text",
+          "labels",
+          "tags",
+          "by",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Needed to delete it."
+          },
+          "metric": {
+            "type": "string",
+            "description": "`*` for every metric."
+          },
+          "start": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "end": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "text": {
+            "type": "string"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "by": {
+            "type": "string",
+            "description": "`admin`, `api_key:<id>` or `anonymous`."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "AnnotationList": {
+        "type": "object",
+        "required": [
+          "annotations"
+        ],
+        "properties": {
+          "annotations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Annotation"
+            }
+          }
+        }
+      },
+      "AnnotationQuery": {
+        "type": "object",
+        "properties": {
+          "metrics": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Annotations on every metric are always included."
+          },
+          "start_absolute": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "end_absolute": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Default now."
+          },
+          "labels": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Only annotations carrying all of these."
+          },
+          "tags": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Leave out annotations about other series.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         }
       },
@@ -2116,6 +3610,7 @@
           "id",
           "name",
           "permission",
+          "metrics",
           "created"
         ],
         "properties": {
@@ -2128,12 +3623,82 @@
           "permission": {
             "$ref": "#/components/schemas/Permission"
           },
+          "metrics": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Metric patterns the key is limited to; empty means every metric."
+          },
           "created": {
             "type": "integer",
             "format": "int64",
             "description": "Milliseconds since the epoch."
           }
         }
+      },
+      "AuditEvent": {
+        "type": "object",
+        "description": "One audit event.",
+        "required": [
+          "time",
+          "actor",
+          "action",
+          "target",
+          "outcome",
+          "detail",
+          "source"
+        ],
+        "properties": {
+          "time": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since the epoch."
+          },
+          "actor": {
+            "type": "string",
+            "description": "`admin`, `user:<name>`, `api_key:<id>` or `anonymous`."
+          },
+          "action": {
+            "type": "string",
+            "description": "`auth.login`, `user.create`, `acl.delete`, `metric.delete`, `access.denied`, ..."
+          },
+          "target": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/AuditOutcome"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "description": "Client IP address."
+          }
+        }
+      },
+      "AuditList": {
+        "type": "object",
+        "required": [
+          "events"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEvent"
+            }
+          }
+        }
+      },
+      "AuditOutcome": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "denied",
+          "failed"
+        ]
       },
       "AuthStatus": {
         "type": "object",
@@ -2160,6 +3725,177 @@
           }
         }
       },
+      "CheckKind": {
+        "type": "string",
+        "enum": [
+          "user",
+          "api_key",
+          "anonymous"
+        ]
+      },
+      "CheckSubject": {
+        "type": "object",
+        "description": "Whose access to test: a user, an API key (by id) or anonymous clients.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/CheckKind"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "User name or key id; leave out for anonymous."
+          }
+        }
+      },
+      "Corrected": {
+        "type": "object",
+        "required": [
+          "corrected"
+        ],
+        "properties": {
+          "corrected": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "Correction": {
+        "type": "object",
+        "description": "Values to correct in one series, in the write format, plus a reason.",
+        "required": [
+          "name",
+          "tags",
+          "datapoints"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "object",
+            "description": "The series' full tag set.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "datapoints": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DataPoint"
+            }
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why; kept in the history. At most 4,096 bytes."
+          }
+        },
+        "example": {
+          "datapoints": [
+            [
+              1700000000000,
+              12.0
+            ]
+          ],
+          "name": "flow",
+          "reason": "meter recalibrated",
+          "tags": {
+            "line": "1"
+          }
+        }
+      },
+      "CorrectionHistory": {
+        "type": "object",
+        "description": "Per series, per corrected timestamp, every correction oldest first:\n`{\"at\", \"by\", \"reason\", \"before\", \"after\"}`; `before` of the first is the\noriginal (`null` if the correction added the value).",
+        "required": [
+          "metric",
+          "results"
+        ],
+        "properties": {
+          "metric": {
+            "type": "string"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "example": {
+          "metric": "flow",
+          "results": [
+            {
+              "corrections": [
+                {
+                  "history": [
+                    {
+                      "after": {
+                        "quality": "good",
+                        "value": 12.0
+                      },
+                      "at": 1700000100000,
+                      "before": {
+                        "quality": "bad",
+                        "value": 12.5
+                      },
+                      "by": "admin",
+                      "reason": "meter recalibrated"
+                    }
+                  ],
+                  "timestamp": 1700000000000
+                }
+              ],
+              "tags": {
+                "line": "1"
+              }
+            }
+          ]
+        }
+      },
+      "CorrectionQuery": {
+        "type": "object",
+        "required": [
+          "metric",
+          "tags"
+        ],
+        "properties": {
+          "metric": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "object",
+            "description": "Tag filter: each tag maps to one value or a list of accepted values."
+          },
+          "start_absolute": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Default 0."
+          },
+          "end_absolute": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Default now."
+          }
+        }
+      },
       "CreatedKey": {
         "type": "object",
         "required": [
@@ -2179,7 +3915,7 @@
       "DataPoint": {
         "type": "array",
         "items": {},
-        "description": "`[timestamp_ms, value]` or `[timestamp_ms, value, quality]`. The value is a\nnumber (or a numeric string); quality may also be an OPC UA StatusCode.",
+        "description": "`[timestamp_ms, value]` or `[timestamp_ms, value, quality]`. The value is a\nnumber (or a numeric string), a boolean or text (any other string, such\nas a state name); quality may also be an OPC UA StatusCode. A fourth\nelement is the server timestamp (quality may then be `null`).",
         "example": [
           1700000000000,
           42.5
@@ -2214,6 +3950,37 @@
           "csv",
           "parquet"
         ]
+      },
+      "Group": {
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "created"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since the epoch."
+          },
+          "members": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "User names (only in lists)."
+          }
+        }
       },
       "GroupBy": {
         "type": "object",
@@ -2259,6 +4026,31 @@
               "format": "double"
             },
             "description": "`bin`: bin boundaries; a point's bin is how many are at or below its value."
+          }
+        }
+      },
+      "GroupList": {
+        "type": "object",
+        "required": [
+          "groups"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Group"
+            }
+          }
+        }
+      },
+      "GroupUpdate": {
+        "type": "object",
+        "required": [
+          "description"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
           }
         }
       },
@@ -2333,6 +4125,13 @@
             "items": {
               "$ref": "#/components/schemas/JobFile"
             }
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The object storage location holding the files (under `<location>/<id>/`),\nor null when they are on the node's disk."
           },
           "error": {
             "type": [
@@ -2451,7 +4250,8 @@
         "description": "One metric in a write. Give `datapoints`, or `timestamp` and `value`, or both.",
         "required": [
           "name",
-          "tags"
+          "tags",
+          "value"
         ],
         "properties": {
           "name": {
@@ -2486,11 +4286,8 @@
             "description": "Milliseconds since the epoch (single-point form)."
           },
           "value": {
-            "type": [
-              "number",
-              "null"
-            ],
-            "format": "double"
+            "type": "object",
+            "description": "A number, a boolean or text."
           },
           "quality": {
             "oneOf": [
@@ -2502,12 +4299,20 @@
               }
             ]
           },
+          "server_timestamp": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Server timestamp of the single-point form, in ms."
+          },
           "type": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Accepted and ignored (KairosDB custom types)."
+            "description": "Fixes the type of every value: `string` (numeric strings stay text),\n`boolean` (also 0, 1, \"true\", \"false\"), `long` or `double` (no text).\nOther types are ignored."
           }
         },
         "example": {
@@ -2581,6 +4386,13 @@
               "null"
             ],
             "description": "KairoX extension, raw queries only: values as `[timestamp, value, quality]`."
+          },
+          "include_server_time": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "KairoX extension, raw queries only: values as\n`[timestamp, value, quality, server_timestamp]` (`null` when unknown)."
           }
         }
       },
@@ -2602,6 +4414,91 @@
             "items": {
               "$ref": "#/components/schemas/SeriesResult"
             }
+          }
+        }
+      },
+      "NewAnnotation": {
+        "type": "object",
+        "description": "A note on a moment or a span (at most 31 days), on one metric or all.",
+        "required": [
+          "start",
+          "text"
+        ],
+        "properties": {
+          "metric": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Leave out for every metric."
+          },
+          "start": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "end": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Leave out for a moment."
+          },
+          "text": {
+            "type": "string",
+            "description": "1 to 4,096 bytes."
+          },
+          "labels": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Up to 32 labels to filter on."
+          },
+          "tags": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The series it is about; empty: every series.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        },
+        "example": {
+          "end": 1700003600000,
+          "labels": [
+            "maintenance"
+          ],
+          "metric": "flow",
+          "start": 1700000000000,
+          "tags": {
+            "pump": "P3"
+          },
+          "text": "pump P3 replaced"
+        }
+      },
+      "NewGroup": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -2672,10 +4569,137 @@
                   }
                 ]
               },
+              "passphrase": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Encrypt the files (`.kxenc`) with this passphrase, at least 12\ncharacters. Never stored or returned; an import needs it again."
+              },
               "type": {
                 "type": "string",
                 "enum": [
                   "export"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Import a file from the job storage location (`[jobs] storage`);\nneeds write access. Uploads go to `POST /api/v1/jobs/import`.",
+            "required": [
+              "source",
+              "type"
+            ],
+            "properties": {
+              "source": {
+                "type": "string",
+                "description": "File name relative to the location, e.g. `<job id>/data.jsonl.zst`."
+              },
+              "format": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ImportFormat"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "dry_run": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "passphrase": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "For encrypted files. Never stored or returned."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "import"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Copy points out of a KairosDB 1.x keyspace in Cassandra (Cassandra\nbackend only). Importing twice overwrites, never duplicates.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "keyspace": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Default `kairosdb`."
+              },
+              "contact_points": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "description": "`host:port` of the KairosDB cluster; default: KairoX's own."
+              },
+              "metrics": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "description": "Metric names; default: every metric."
+              },
+              "metric_prefix": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "start": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "Milliseconds since the epoch, inclusive; default: everything."
+              },
+              "end": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64"
+              },
+              "rename_prefix": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Put in front of every metric name in KairoX, e.g. `old.`."
+              },
+              "dry_run": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Read and count, write nothing."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "import_kairosdb"
                 ]
               }
             }
@@ -2707,7 +4731,7 @@
             }
           }
         ],
-        "description": "A job to start. `export` needs read access; `config_backup` needs admin."
+        "description": "A job to start. `export` needs read access; `import_kairosdb` and\n`config_backup` need admin."
       },
       "NewKey": {
         "type": "object",
@@ -2717,6 +4741,35 @@
         ],
         "properties": {
           "name": {
+            "type": "string"
+          },
+          "permission": {
+            "$ref": "#/components/schemas/Permission"
+          },
+          "metrics": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Limit the key to metrics matching these patterns (`plant1.*`); leave\nout for every metric."
+          }
+        }
+      },
+      "NewRule": {
+        "type": "object",
+        "required": [
+          "subject",
+          "pattern",
+          "permission"
+        ],
+        "properties": {
+          "subject": {
+            "$ref": "#/components/schemas/Subject"
+          },
+          "pattern": {
             "type": "string"
           },
           "permission": {
@@ -2751,6 +4804,37 @@
           },
           "job": {
             "$ref": "#/components/schemas/ScheduledJob"
+          }
+        }
+      },
+      "NewUser": {
+        "type": "object",
+        "required": [
+          "name",
+          "password"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string",
+            "description": "At least 12 characters."
+          },
+          "admin": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "groups": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -2795,6 +4879,7 @@
           },
           {
             "type": "object",
+            "description": "The built-in admin account.",
             "required": [
               "kind"
             ],
@@ -2809,9 +4894,41 @@
           },
           {
             "type": "object",
+            "description": "A local user; administrators may do everything.",
+            "required": [
+              "name",
+              "admin",
+              "groups",
+              "kind"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "admin": {
+                "type": "boolean"
+              },
+              "groups": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "user"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`metrics`: patterns the key is limited to; empty means every metric.",
             "required": [
               "id",
               "permission",
+              "metrics",
               "kind"
             ],
             "properties": {
@@ -2820,6 +4937,12 @@
               },
               "permission": {
                 "$ref": "#/components/schemas/Permission"
+              },
+              "metrics": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               },
               "kind": {
                 "type": "string",
@@ -2894,7 +5017,14 @@
               "null"
             ],
             "format": "int64",
-            "description": "Accepted for compatibility."
+            "description": "Seconds a cached read of the same metric, range, time zone and tags\nmay be reused (KairosDB's query cache). `0` refreshes the entry."
+          },
+          "split_reads": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "KairoX extension: split reads on (`true`) or off (`false`) for this\nquery, overriding the `split_reads` setting. Results are the same."
           },
           "metrics": {
             "type": "array",
@@ -3179,6 +5309,20 @@
           }
         }
       },
+      "RuleList": {
+        "type": "object",
+        "required": [
+          "rules"
+        ],
+        "properties": {
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AclRule"
+            }
+          }
+        }
+      },
       "Schedule": {
         "type": "object",
         "required": [
@@ -3309,6 +5453,21 @@
                   }
                 ]
               },
+              "passphrase": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Encrypt each export. Stored with the security records for\nunattended runs; never returned."
+              },
+              "encrypted": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "True when the exports are encrypted.",
+                "readOnly": true
+              },
               "type": {
                 "type": "string",
                 "enum": [
@@ -3404,6 +5563,376 @@
           }
         }
       },
+      "SettingAction": {
+        "type": "object",
+        "description": "A section button, e.g. \"Test connection\".",
+        "required": [
+          "id",
+          "label",
+          "help"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "help": {
+            "type": "string"
+          }
+        }
+      },
+      "SettingChoice": {
+        "type": "object",
+        "description": "One allowed value of a `choice` setting.",
+        "required": [
+          "value",
+          "label",
+          "help"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "help": {
+            "type": "string"
+          }
+        }
+      },
+      "SettingEntry": {
+        "type": "object",
+        "description": "One setting: its description and current value.",
+        "required": [
+          "key",
+          "section",
+          "label",
+          "help",
+          "type",
+          "default",
+          "optional",
+          "restart",
+          "secret",
+          "read_only",
+          "advanced",
+          "value",
+          "source",
+          "modified",
+          "is_set",
+          "pending_restart"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Dotted key as in kairox.toml, e.g. `http.listen`."
+          },
+          "section": {
+            "type": "string",
+            "description": "Id of its section."
+          },
+          "label": {
+            "type": "string"
+          },
+          "help": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/SettingType"
+          },
+          "min": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`integer` only."
+          },
+          "max": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`integer` only."
+          },
+          "options": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/SettingChoice"
+            },
+            "description": "`choice` only."
+          },
+          "suggested": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "`options` only: the usual names."
+          },
+          "secret_keys": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "`options` only: names whose values are never sent back (null; send null to keep them)."
+          },
+          "default": {
+            "$ref": "#/components/schemas/Value",
+            "description": "Built-in default; null when unset by default."
+          },
+          "default_text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "optional": {
+            "type": "boolean"
+          },
+          "restart": {
+            "type": "boolean",
+            "description": "A change applies only after a restart."
+          },
+          "secret": {
+            "type": "boolean",
+            "description": "The value is never sent back (see `is_set`)."
+          },
+          "read_only": {
+            "type": "boolean",
+            "description": "Change it in the config file only."
+          },
+          "env": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Environment variable that overrides it."
+          },
+          "placeholder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "advanced": {
+            "type": "boolean"
+          },
+          "value": {
+            "$ref": "#/components/schemas/Value",
+            "description": "Value in effect (null for secrets and unset values)."
+          },
+          "source": {
+            "$ref": "#/components/schemas/SettingSource"
+          },
+          "modified": {
+            "type": "boolean",
+            "description": "Differs from the default."
+          },
+          "is_set": {
+            "type": "boolean"
+          },
+          "pending_restart": {
+            "type": "boolean",
+            "description": "Changed since start; needs a restart."
+          },
+          "file_value": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Value",
+                "description": "Value in the config file, if any (null for secrets)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "SettingSection": {
+        "type": "object",
+        "description": "A group of settings (one sub-page of the Settings page).",
+        "required": [
+          "id",
+          "title",
+          "help",
+          "actions"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "help": {
+            "type": "string"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingAction"
+            },
+            "description": "Buttons for the section (run with `POST /api/v1/settings/actions/{id}`)."
+          }
+        }
+      },
+      "SettingSource": {
+        "type": "string",
+        "enum": [
+          "default",
+          "file",
+          "ui",
+          "env"
+        ]
+      },
+      "SettingType": {
+        "type": "string",
+        "enum": [
+          "bool",
+          "integer",
+          "text",
+          "path",
+          "address",
+          "choice",
+          "list",
+          "map",
+          "options"
+        ]
+      },
+      "SettingsChange": {
+        "type": "object",
+        "description": "New values by key; null unsets an optional setting.",
+        "required": [
+          "values"
+        ],
+        "properties": {
+          "values": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Value"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        },
+        "example": {
+          "values": {
+            "http.query_queue_timeout_secs": 20
+          }
+        }
+      },
+      "SettingsErrors": {
+        "type": "object",
+        "description": "A refused change: nothing was saved.",
+        "required": [
+          "errors"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "field_errors": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Message per setting key.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "SettingsReset": {
+        "type": "object",
+        "required": [
+          "keys"
+        ],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "example": {
+          "keys": [
+            "http.query_queue_timeout_secs"
+          ]
+        }
+      },
+      "SettingsView": {
+        "type": "object",
+        "required": [
+          "sections",
+          "settings",
+          "restart_required",
+          "overrides_file"
+        ],
+        "properties": {
+          "sections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingSection"
+            }
+          },
+          "settings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingEntry"
+            }
+          },
+          "restart_required": {
+            "type": "boolean"
+          },
+          "overrides_file": {
+            "type": "string",
+            "description": "Where changes made here are saved (`<data_dir>/settings.json`)."
+          },
+          "config_file": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "applied": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Keys the last change applied at once."
+          }
+        }
+      },
       "Setup": {
         "type": "object",
         "required": [
@@ -3420,6 +5949,62 @@
           }
         }
       },
+      "StorageTest": {
+        "type": "object",
+        "required": [
+          "ok",
+          "location",
+          "message",
+          "millis"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "location": {
+            "type": "string"
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`s3`, `azure`, `gcs`, `local` or `memory`; null for the node's disk."
+          },
+          "message": {
+            "type": "string",
+            "description": "\"connected: ...\" or what went wrong (\"bucket not found\", \"access denied\", ...)."
+          },
+          "millis": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "Subject": {
+        "type": "object",
+        "description": "Who a rule is for.",
+        "required": [
+          "kind",
+          "name"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/SubjectKind"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "SubjectKind": {
+        "type": "string",
+        "enum": [
+          "user",
+          "group"
+        ]
+      },
       "TimeUnit": {
         "type": "string",
         "enum": [
@@ -3433,6 +6018,90 @@
           "years"
         ]
       },
+      "User": {
+        "type": "object",
+        "description": "A local user (never the password hash).",
+        "required": [
+          "name",
+          "admin",
+          "groups",
+          "disabled",
+          "created"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "1 to 64 of `a-z 0-9 . _ -`."
+          },
+          "admin": {
+            "type": "boolean",
+            "description": "Administrators may do everything the built-in admin can."
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "A disabled user cannot sign in."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since the epoch."
+          }
+        }
+      },
+      "UserList": {
+        "type": "object",
+        "required": [
+          "users"
+        ],
+        "properties": {
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/User"
+            }
+          }
+        }
+      },
+      "UserUpdate": {
+        "type": "object",
+        "description": "Fields left out stay as they are. A new password or disabling ends the\nuser's sessions.",
+        "properties": {
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "admin": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "groups": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "disabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "Value": {},
       "Version": {
         "type": "object",
         "required": [
@@ -3449,7 +6118,7 @@
       "basic": {
         "type": "http",
         "scheme": "basic",
-        "description": "admin and the admin password, or any user name and an API key"
+        "description": "a user name and password (admin or a local user), or any user name and an API key"
       },
       "bearer": {
         "type": "http",
@@ -3469,7 +6138,7 @@
     },
     {
       "name": "security",
-      "description": "Login, admin password and API keys"
+      "description": "Sign-in, passwords, API keys, users, groups, metric access rules and the audit log"
     },
     {
       "name": "jobs",
@@ -3478,6 +6147,10 @@
     {
       "name": "rollups",
       "description": "Queries run on a timer that write their result to another metric"
+    },
+    {
+      "name": "settings",
+      "description": "Server settings, viewable and editable by the admin"
     }
   ]
 }

@@ -3,12 +3,27 @@
 //! Accepted shapes (per metric object, body may be one object or an array):
 //!   {"name": "m", "datapoints": [[ts, value], ...], "tags": {"k": "v"}}
 //!   {"name": "m", "timestamp": ts, "value": v, "tags": {...}}
-//! Both may appear in one object. `type` is accepted and ignored.
+//! Both may appear in one object.
+//!
+//! Values are numbers, booleans or text. A JSON number is a long or a
+//! double; a string that reads as a number is that number, as KairosDB
+//! clients often send numbers as strings; `true` and `false` are booleans;
+//! any other string is text (a string value or a named state, such as
+//! `"RUNNING"`). `"type"` on the metric fixes the type of all its values:
+//! `"string"` keeps numeric strings as text, `"boolean"` reads 0, 1,
+//! `"true"` and `"false"`, `"long"` and `"double"` refuse text. Other types
+//! are ignored, as in KairosDB.
 //!
 //! KairoX extension: a data quality per value, as a third element
 //! `[ts, value, quality]` or a `"quality"` key next to `"value"`. Quality is
 //! `"good"`, `"uncertain"` or `"bad"`, or an OPC UA StatusCode number (its
 //! top two bits give the severity). Without it a value is good.
+//!
+//! KairoX extension: a server timestamp per value, for data that has both
+//! a source timestamp (when it was measured, the point's timestamp) and a
+//! server timestamp (when a server received it), as OPC UA does: a fourth
+//! element `[ts, value, quality, server_ts]` (quality may be `null`) or a
+//! `"server_timestamp"` key next to `"value"`.
 
 use kairox_core::{Point, Quality, Tags, Value, WriteBatch};
 use serde_json::Value as J;
@@ -76,26 +91,46 @@ pub fn parse(body: &J) -> Result<Vec<WriteBatch>, Vec<String>> {
             continue;
         }
 
+        let ty = match obj.get("type").and_then(J::as_str).map(str::to_ascii_lowercase).as_deref() {
+            Some("string" | "text") => Ty::Text,
+            Some("boolean" | "bool") => Ty::Bool,
+            Some("long" | "double" | "number") => Ty::Number,
+            _ => Ty::Auto,
+        };
         let mut points = Vec::new();
         if let Some(dps) = obj.get("datapoints") {
             match dps.as_array() {
                 Some(arr) => {
                     for (j, dp) in arr.iter().enumerate() {
                         match dp.as_array().map(|a| a.as_slice()) {
-                            Some([ts, v, rest @ ..]) if rest.len() <= 1 => {
-                                let q = rest.first().map_or(Some(Quality::Good), quality);
-                                match (ts.as_i64(), num(v), q) {
-                                    (Some(ts), Some(v), Some(q)) => points.push(Point::with_quality(ts, v, q)),
+                            Some([ts, v, rest @ ..]) if rest.len() <= 2 => {
+                                let q = rest.first().filter(|q| !q.is_null()).map_or(Some(Quality::Good), quality);
+                                let st = match rest.get(1) {
+                                    None | Some(J::Null) => None,
+                                    Some(s) => match s.as_i64() {
+                                        Some(s) => Some(s),
+                                        None => {
+                                            errors.push(format!(
+                                                "{ctx}.datapoints[{j}].server timestamp must be a long."
+                                            ));
+                                            continue;
+                                        }
+                                    },
+                                };
+                                match (ts.as_i64(), value(v, ty), q) {
+                                    (Some(ts), Ok(v), Some(q)) => {
+                                        points.push(Point::with_quality(ts, v, q).at_server(st))
+                                    }
                                     (None, _, _) => {
                                         errors.push(format!("{ctx}.datapoints[{j}].timestamp must be a long."))
                                     }
-                                    (_, None, _) => {
-                                        errors.push(format!("{ctx}.datapoints[{j}].value must be a number."))
-                                    }
+                                    (_, Err(e), _) => errors.push(format!("{ctx}.datapoints[{j}].value {e}")),
                                     (_, _, None) => errors.push(format!("{ctx}.datapoints[{j}].{QUALITY_ERR}")),
                                 }
                             }
-                            _ => errors.push(format!("{ctx}.datapoints[{j}] must be [timestamp, value].")),
+                            _ => errors.push(format!(
+                                "{ctx}.datapoints[{j}] must be [timestamp, value], with quality and server timestamp optional."
+                            )),
                         }
                     }
                 }
@@ -104,10 +139,20 @@ pub fn parse(body: &J) -> Result<Vec<WriteBatch>, Vec<String>> {
         }
         if let Some(ts) = obj.get("timestamp") {
             let q = obj.get("quality").map_or(Some(Quality::Good), quality);
-            match (ts.as_i64(), obj.get("value").and_then(num), q) {
-                (Some(ts), Some(v), Some(q)) => points.push(Point::with_quality(ts, v, q)),
+            let st = match obj.get("server_timestamp") {
+                None | Some(J::Null) => None,
+                Some(s) => match s.as_i64() {
+                    Some(s) => Some(s),
+                    None => {
+                        errors.push(format!("{ctx}.server_timestamp must be a long."));
+                        continue;
+                    }
+                },
+            };
+            match (ts.as_i64(), value(obj.get("value").unwrap_or(&J::Null), ty), q) {
+                (Some(ts), Ok(v), Some(q)) => points.push(Point::with_quality(ts, v, q).at_server(st)),
                 (None, _, _) => errors.push(format!("{ctx}.timestamp must be a long.")),
-                (_, None, _) => errors.push(format!("{ctx}.value must be a number.")),
+                (_, Err(e), _) => errors.push(format!("{ctx}.value {e}")),
                 (_, _, None) => errors.push(format!("{ctx}.{QUALITY_ERR}")),
             }
         } else if obj.contains_key("value") {
@@ -144,18 +189,83 @@ fn quality(q: &J) -> Option<Quality> {
     }
 }
 
-pub(crate) fn num(v: &J) -> Option<Value> {
-    match v {
-        J::Number(n) => n.as_i64().map(Value::Long).or_else(|| n.as_f64().map(Value::Double)),
-        // KairosDB clients sometimes send numbers as strings.
-        J::String(s) => crate::parse_number(s),
-        _ => None,
+/// The value type a metric's `"type"` asks for.
+#[derive(Clone, Copy, PartialEq)]
+enum Ty {
+    Auto,
+    Number,
+    Text,
+    Bool,
+}
+
+fn value(v: &J, ty: Ty) -> Result<Value, &'static str> {
+    const NUMBER: &str = "must be a number.";
+    let text = |s: &str| {
+        if s.len() > crate::MAX_TEXT_BYTES { Err("is longer than 65536 bytes.") } else { Ok(Value::text(s)) }
+    };
+    match (ty, v) {
+        (Ty::Text, J::String(s)) => text(s),
+        (Ty::Text, J::Number(n)) => text(&n.to_string()),
+        (Ty::Text, J::Bool(b)) => Ok(Value::text(if *b { "true" } else { "false" })),
+        (Ty::Bool, J::Bool(b)) => Ok(Value::Bool(*b)),
+        (Ty::Bool, J::Number(n)) => n
+            .as_f64()
+            .filter(|x| *x == 0.0 || *x == 1.0)
+            .map(|x| Value::Bool(x == 1.0))
+            .ok_or("must be true, false, 0 or 1."),
+        (Ty::Bool, J::String(s)) => match s.to_ascii_lowercase().as_str() {
+            "true" | "1" => Ok(Value::Bool(true)),
+            "false" | "0" => Ok(Value::Bool(false)),
+            _ => Err("must be true, false, 0 or 1."),
+        },
+        (_, J::Number(n)) => n.as_i64().map(Value::Long).or_else(|| n.as_f64().map(Value::Double)).ok_or(NUMBER),
+        (Ty::Auto, J::Bool(b)) => Ok(Value::Bool(*b)),
+        (Ty::Auto | Ty::Number, J::String(s)) => match crate::parse_number(s) {
+            Some(n) => Ok(n),
+            // "NaN" or "Infinity": a number KairosDB refuses, not text.
+            None if s.trim().parse::<f64>().is_ok() => Err("must be a finite number."),
+            None if ty == Ty::Auto => text(s),
+            None => Err(NUMBER),
+        },
+        (Ty::Auto, _) => Err("must be a number, a boolean or a string."),
+        _ => Err(NUMBER),
     }
 }
 
 #[cfg(test)]
 mod limit_tests {
     use serde_json::json;
+
+    fn values(body: serde_json::Value) -> Result<Vec<kairox_core::Value>, Vec<String>> {
+        Ok(super::parse(&body)?.remove(0).points.into_iter().map(|p| p.value).collect())
+    }
+
+    #[test]
+    fn booleans_text_and_type() {
+        use kairox_core::Value;
+        let auto = values(json!({"name": "m", "tags": {"h": "a"},
+            "datapoints": [[1, true], [2, "RUNNING"], [3, "2.5"], [4, 7], [5, "true"]]}));
+        assert_eq!(
+            auto.unwrap(),
+            vec![Value::Bool(true), Value::text("RUNNING"), Value::Double(2.5), Value::Long(7), Value::text("true")]
+        );
+        let text = values(json!({"name": "m", "type": "string", "tags": {"h": "a"},
+            "datapoints": [[1, "2.5"], [2, 7], [3, false]]}));
+        assert_eq!(text.unwrap(), vec![Value::text("2.5"), Value::text("7"), Value::text("false")]);
+        let b = values(json!({"name": "m", "type": "boolean", "tags": {"h": "a"},
+            "datapoints": [[1, 1], [2, "false"], [3, 0.0], [4, true]]}));
+        assert_eq!(b.unwrap(), vec![Value::Bool(true), Value::Bool(false), Value::Bool(false), Value::Bool(true)]);
+        assert!(values(json!({"name": "m", "type": "boolean", "tags": {"h": "a"}, "datapoints": [[1, 2]]})).is_err());
+        let e = values(json!({"name": "m", "type": "long", "tags": {"h": "a"}, "datapoints": [[1, "on"]]}));
+        assert_eq!(e.unwrap_err(), vec!["metric[0](name=m).datapoints[0].value must be a number.".to_string()]);
+        let e = values(json!({"name": "m", "tags": {"h": "a"}, "datapoints": [[1, null]]})).unwrap_err();
+        assert!(e[0].ends_with("value must be a number, a boolean or a string."), "{e:?}");
+        let long = "x".repeat(crate::MAX_TEXT_BYTES + 1);
+        assert!(values(json!({"name": "m", "tags": {"h": "a"}, "datapoints": [[1, long]]})).is_err());
+        // The single-value form too.
+        let one = values(json!({"name": "m", "tags": {"h": "a"}, "timestamp": 1, "value": "OPEN"}));
+        assert_eq!(one.unwrap(), vec![Value::text("OPEN")]);
+    }
 
     #[test]
     fn rejects_nan_strings_and_oversized_names() {
@@ -164,6 +274,29 @@ mod limit_tests {
         assert!(super::parse(&json!({"name": long, "tags": {"h": "a"}, "datapoints": [[1, 1]]})).is_err());
         assert!(super::parse(&json!({"name": "m", "tags": {"h": long}, "datapoints": [[1, 1]]})).is_err());
         assert!(super::parse(&json!({"name": "m", "tags": {"h": "a"}, "datapoints": [[1, "2.5"]]})).is_ok());
+    }
+
+    #[test]
+    fn server_timestamps() {
+        use kairox_core::{Point, Quality, Value};
+        let b = super::parse(&json!([
+            {"name": "m", "tags": {"h": "a"}, "datapoints": [[1, 1, null, 5], [2, 2, "bad", 6], [3, 3]]},
+            {"name": "n", "tags": {"h": "a"}, "timestamp": 7, "value": 1.5, "server_timestamp": 9}
+        ]))
+        .unwrap();
+        assert_eq!(
+            b[0].points,
+            vec![
+                Point::new(1, Value::Long(1)).at_server(Some(5)),
+                Point::with_quality(2, Value::Long(2), Quality::Bad).at_server(Some(6)),
+                Point::new(3, Value::Long(3)),
+            ]
+        );
+        assert_eq!(b[1].points, vec![Point::new(7, Value::Double(1.5)).at_server(Some(9))]);
+        assert!(super::parse(&json!({"name": "m", "tags": {"h": "a"}, "datapoints": [[1, 1, null, "x"]]})).is_err());
+        assert!(super::parse(&json!({"name": "m", "tags": {"h": "a"}, "datapoints": [[1, 1, null, 2, 3]]})).is_err());
+        let bad = json!({"name": "m", "tags": {"h": "a"}, "timestamp": 1, "value": 1, "server_timestamp": 1.5});
+        assert!(super::parse(&bad).is_err());
     }
 
     #[test]
@@ -186,6 +319,6 @@ mod limit_tests {
         assert_eq!(b[1].points, vec![Point::with_quality(5, Value::Double(5.5), Quality::Uncertain)]);
         let e = super::parse(&json!({"name": "m", "tags": {"h": "a"}, "datapoints": [[1, 1, "meh"]]})).unwrap_err();
         assert!(e[0].contains("quality"), "{e:?}");
-        assert!(super::parse(&json!({"name": "m", "tags": {"h": "a"}, "datapoints": [[1, 1, "bad", 4]]})).is_err());
+        assert!(super::parse(&json!({"name": "m", "tags": {"h": "a"}, "datapoints": [[1, 1, "bad", 4, 5]]})).is_err());
     }
 }

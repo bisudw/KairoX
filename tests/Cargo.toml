@@ -31,6 +31,10 @@ name = "operations"
 path = "api/operations.rs"
 
 [[test]]
+name = "kairosdb_import"
+path = "api/kairosdb_import.rs"
+
+[[test]]
 name = "cassandra_e2e"
 path = "api/cassandra_e2e.rs"
 
@@ -39,8 +43,20 @@ name = "openapi"
 path = "api/openapi.rs"
 
 [[test]]
+name = "access"
+path = "api/access.rs"
+
+[[test]]
 name = "jobs"
 path = "api/jobs.rs"
+
+[[test]]
+name = "connectors"
+path = "api/connectors.rs"
+
+[[test]]
+name = "settings"
+path = "api/settings.rs"
 
 [dependencies]
 axum.workspace = true
@@ -53,6 +69,7 @@ async-trait.workspace = true
 base64.workspace = true
 kairox-api.workspace = true
 kairox-auth.workspace = true
+kairox-connector-sdk.workspace = true
 kairox-jobs.workspace = true
 kairox-core.workspace = true
 kairox-storage.workspace = true
@@ -65,6 +82,8 @@ tokio-rustls.workspace = true
 scylla.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+tonic.workspace = true
 
 [lints]
 workspace = true
+

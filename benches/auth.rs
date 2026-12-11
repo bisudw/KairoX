@@ -28,7 +28,7 @@ fn auth(c: &mut Criterion) {
         let security = Arc::new(Security::in_memory(mode));
         let (header, basic) = rt.block_on(async {
             security.setup(&security.setup_token().unwrap(), PASSWORD).await.unwrap();
-            let (_, key) = security.create_key("bench", Permission::Write).await.unwrap();
+            let (_, key) = security.create_key("bench", Permission::Write, vec![]).await.unwrap();
             (format!("Bearer {key}"), format!("Basic {}", b64(&format!("admin:{PASSWORD}"))))
         });
         let app = router_with(

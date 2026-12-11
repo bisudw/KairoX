@@ -1,38 +1,95 @@
 ---
-title: Access control (ACL)
-description: Per-metric access control rules, planned for phase 2.
+title: Users, groups and metric access
+description: Local users, groups, and rules that say who may read or write which metrics.
 ---
 
-:::note[Planned for phase 2]
-Users, groups and per-metric ACLs are designed and the metric pattern matcher
-is built, but enforcement ships in phase 2. Today, API keys carry a single
-`read`, `write` or `read_write` permission for all metrics.
-:::
+In the web UI everything on this page is under **Security**: Users, Groups
+and Metric access. Administrators only.
+
+## Users
+
+A user signs in to the web UI with a user name and password, or sends them
+with HTTP Basic auth.
+
+- Name: 1 to 64 lowercase letters, digits, `.`, `_` or `-`. `admin` is the
+  built-in account and cannot be used.
+- Password: at least 12 characters, hashed with Argon2id. Users change their
+  own under **Security > Your account**.
+- **Administrator**: may do everything the built-in admin can, including
+  this page. Leave it off for everyone who only works with data.
+- **Disabled**: cannot sign in. Disabling a user, or resetting the password,
+  signs them out at once.
+
+```sh
+curl -u admin:"$ADMIN_PASSWORD" -X POST localhost:8080/api/v1/users \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"jane.doe","password":"a-long-password","groups":["operators"]}'
+```
+
+## Groups
+
+Give a group access once and every member gets it. A user can be in any
+number of groups. Deleting a group deletes its rules and removes it from
+its members.
+
+```sh
+curl -u admin:"$ADMIN_PASSWORD" -X POST localhost:8080/api/v1/groups \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"operators","description":"Line 1 operators"}'
+```
 
 ## Rules
 
-An ACL rule has three parts:
+A rule grants access. It has three parts:
 
 | Part | Values |
 |---|---|
-| Principal | A user, a group or an API key |
-| Metric pattern | Exact (`plant1.boiler.temp`), prefix (`plant1.`) or glob (`plant*.boiler.*`) |
-| Permission | `read`, `write` or `read_write` |
+| Who | A user or a group |
+| Metrics | Exact (`plant1.boiler.temp`), prefix (`plant1.*`) or any pattern with `*` (`plant*.boiler.*`, `*.energy`) |
+| May | `read`, `write` or `read_write` |
 
-In `authenticated` mode access is **denied by default**: a principal can use
-only metrics a rule grants. In `mixed` mode, metrics that no rule protects
-stay open, so legacy clients keep working while sensitive metrics are locked
-down.
+There are no deny rules: what someone may do is everything their own rules
+and their groups' rules allow together.
+
+```sh
+curl -u admin:"$ADMIN_PASSWORD" -X POST localhost:8080/api/v1/acl \
+  -H 'Content-Type: application/json' \
+  -d '{"subject":{"kind":"group","name":"operators"},"pattern":"plant1.*","permission":"read_write"}'
+```
+
+## What the access mode does with rules
+
+| Mode | Effect |
+|---|---|
+| `passwordless` | Rules are kept but not enforced. |
+| `mixed` | A metric is protected as soon as any rule names it; only users the rules allow (and administrators) can use it. Metrics no rule names stay open to everyone, so legacy clients keep working. |
+| `authenticated` | Nothing is allowed until a rule grants it. Administrators and API keys without metric limits reach every metric. |
+
+## Test access
+
+**Security > Metric access > Test access**, or the API, says what a user,
+an API key or an anonymous client may do with one metric, and why:
+
+```sh
+curl -u admin:"$ADMIN_PASSWORD" -X POST localhost:8080/api/v1/acl/check \
+  -H 'Content-Type: application/json' \
+  -d '{"subject":{"kind":"user","name":"jane.doe"},"metric":"plant1.temp"}'
+# {"read":true,"write":true,"reason":"group operators may read and write 'plant1.*'"}
+```
 
 ## How checks run
 
-- A write is checked once per distinct metric in the batch. If any metric is
-  denied, the whole batch is rejected.
-- Queries are checked per metric in the request.
-- Rules are cached on every node, so checks stay off the hot path.
+- A write is refused (403, or 401 when not signed in) if any metric in the
+  batch is not allowed. Nothing in the batch is stored.
+- A query is refused if any metric it reads, or any `save_as` metric it
+  writes, is not allowed.
+- Metric name lists show only the names the caller may read.
+- Exports by a user or key with limited access must name their metrics
+  (no `*` patterns). Imports need unrestricted write access.
+- Rules are cached on every node and reloaded every 30 seconds, so checks
+  stay off the hot path and a change reaches every node within 30 seconds.
 
 ## Later
 
 Phase 4 adds tag conditions to rules (for example, `site=north` only) and
-client-certificate login. Connectors authenticate with API keys and are
-limited by the same ACL.
+client-certificate login.

@@ -1,102 +1,107 @@
-import { IconBriefcase, IconChartLine, IconLogin, IconLogout, IconMoon, IconRefreshDot, IconServer2, IconSettings, IconShieldLock, IconSun } from '@tabler/icons-react'
+import {
+  IconActivityHeartbeat,
+  IconChartLine,
+  IconLayoutDashboard,
+  IconListCheck,
+  IconLogin,
+  IconLogout,
+  IconMoon,
+  IconServer2,
+  IconSettings,
+  IconShieldLock,
+  IconStack2,
+  IconSun,
+} from '@tabler/icons-react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
-import { Container, Nav, Navbar } from 'react-bootstrap'
-import { NavLink, Outlet } from 'react-router'
+import { Link, NavLink, Outlet, useLocation } from 'react-router'
 import { api } from '../api/client.ts'
 import { useAuth } from '../auth.tsx'
-import { LoginCard, SetupCard } from './AuthForms.tsx'
+import { useTheme } from '../theme.ts'
+import { LoginScreen, SetupScreen } from './AuthForms.tsx'
+import Logo from './Logo.tsx'
 
 const NAV = [
-  { to: '/', label: 'Query', icon: IconChartLine, end: true },
-  { to: '/rollups', label: 'Rollups', icon: IconRefreshDot },
-  { to: '/jobs', label: 'Jobs', icon: IconBriefcase },
+  { to: '/', label: 'Overview', icon: IconLayoutDashboard, end: true },
+  { to: '/query', label: 'Query', icon: IconChartLine },
+  { to: '/rollups', label: 'Rollups', icon: IconStack2 },
+  { to: '/jobs', label: 'Jobs', icon: IconListCheck },
   { to: '/cluster', label: 'Cluster', icon: IconServer2 },
+  { to: '/monitor', label: 'Monitor', icon: IconActivityHeartbeat },
   { to: '/security', label: 'Security', icon: IconShieldLock },
   { to: '/settings', label: 'Settings', icon: IconSettings },
 ]
 
-type Theme = 'light' | 'dark'
-
-function useTheme(): [Theme, () => void] {
-  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('kairox-theme') as Theme) ?? 'light')
-  useEffect(() => {
-    document.documentElement.setAttribute('data-bs-theme', theme)
-    localStorage.setItem('kairox-theme', theme)
-  }, [theme])
-  return [theme, () => setTheme((t) => (t === 'light' ? 'dark' : 'light'))]
-}
-
+/** The app shell: a glass top bar over the page, which fills the rest of the window. */
 export default function Layout() {
   const [theme, toggleTheme] = useTheme()
   const version = useQuery({ queryKey: ['version'], queryFn: api.version })
   const auth = useAuth()
-  const [showLogin, setShowLogin] = useState(false)
-  const logout = useMutation({
-    mutationFn: api.logout,
-    onSettled: () => {
-      setShowLogin(false)
-      return auth.refresh()
-    },
-  })
+  const location = useLocation()
+  const logout = useMutation({ mutationFn: api.logout, onSettled: () => auth.refresh() })
 
-  let body = <Outlet />
-  if (auth.loading) body = <></>
-  else if (auth.status?.setup_required) body = <SetupCard />
-  else if (auth.needsLogin) body = <LoginCard reason="This server requires a login or an API key." />
-  else if (showLogin && !auth.isAdmin) body = <LoginCard />
+  if (auth.loading) return <div className="kx-auth" />
+  if (auth.status?.setup_required) return <SetupScreen />
+  if (auth.needsLogin) return <LoginScreen />
+  if (location.pathname === '/login') return <LoginScreen optional={!auth.signedIn} />
 
   return (
-    <div className="page">
-      <Navbar expand="md" className="navbar-expand-md d-print-none" as="header">
-        <Container fluid="xl">
-          <Navbar.Brand as={NavLink} to="/" className="fw-bold">
-            KairoX
-          </Navbar.Brand>
-          <Navbar.Toggle aria-controls="kairox-nav" />
-          <Navbar.Collapse id="kairox-nav">
-            <Nav className="me-auto">
-              {NAV.map(({ to, label, icon: Icon, end }) => (
-                <Nav.Link key={to} as={NavLink} to={to} end={end}>
-                  <Icon size={18} className="me-1" stroke={1.75} />
-                  {label}
-                </Nav.Link>
-              ))}
-            </Nav>
-            <Nav className="align-items-center">
-              <Navbar.Text className="me-3 small text-secondary">
-                {version.data?.version ?? (version.isError ? 'server offline' : '…')}
-              </Navbar.Text>
-              {auth.isAdmin ? (
-                <button type="button" className="btn btn-ghost-secondary me-2" onClick={() => logout.mutate()}>
-                  <IconLogout size={18} className="me-1" />
-                  admin · log out
-                </button>
-              ) : (
-                !auth.status?.setup_required && (
-                  <button type="button" className="btn btn-ghost-secondary me-2" onClick={() => setShowLogin((v) => !v)}>
-                    <IconLogin size={18} className="me-1" />
-                    Log in
-                  </button>
-                )
-              )}
+    <div className="kx-shell">
+      <div aria-hidden="true" className="kx-orb kx-orb-a" />
+      <div aria-hidden="true" className="kx-orb kx-orb-b" />
+      <nav className="kx-top kx-glass" aria-label="Main menu">
+        <Link to="/" className="kx-brand" aria-label="KairoX home" title={version.data?.version}>
+          <Logo />
+          KairoX
+        </Link>
+        <div className="kx-navrow">
+          {NAV.map(({ to, label, icon: Icon, end }) => (
+            <NavLink key={to} to={to} end={end} className="kx-nav">
+              <Icon size={18} stroke={1.9} aria-hidden="true" />
+              {label}
+            </NavLink>
+          ))}
+        </div>
+        <div className="kx-top-end">
+          <button
+            type="button"
+            className="kx-icon-btn"
+            onClick={toggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            title={theme === 'dark' ? 'Light mode' : 'Dark mode'}
+          >
+            {theme === 'dark' ? <IconSun size={18} /> : <IconMoon size={18} />}
+          </button>
+          <span aria-hidden="true" className="kx-vsep" />
+          {auth.signedIn ? (
+            <>
+              <Link
+                to="/security/account"
+                className="kx-avatar text-decoration-none"
+                title={`${auth.userName} · ${auth.isAdmin ? 'Administrator' : 'User'} · your account`}
+                aria-label="Your account"
+              >
+                {(auth.userName ?? '?').charAt(0).toUpperCase()}
+              </Link>
               <button
                 type="button"
-                className="btn btn-ghost-secondary btn-icon"
-                onClick={toggleTheme}
-                aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+                className="kx-icon-btn plain"
+                onClick={() => logout.mutate()}
+                aria-label="Sign out"
+                title="Sign out"
               >
-                {theme === 'light' ? <IconMoon size={18} /> : <IconSun size={18} />}
+                <IconLogout size={18} />
               </button>
-            </Nav>
-          </Navbar.Collapse>
-        </Container>
-      </Navbar>
-      <div className="page-wrapper">
-        <div className="page-body">
-          <Container fluid="xl">{body}</Container>
+            </>
+          ) : (
+            <Link to="/login" className="kx-icon-btn plain" aria-label="Sign in" title="Sign in">
+              <IconLogin size={18} />
+            </Link>
+          )}
         </div>
-      </div>
+      </nav>
+      <main className="kx-main">
+        <Outlet />
+      </main>
     </div>
   )
 }

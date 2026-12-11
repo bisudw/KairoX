@@ -101,6 +101,46 @@ fn aggregators() -> Vec<J> {
             ],
         ),
         r("first", "First", "First value of each bucket."),
+        item(
+            "at_time",
+            "At time",
+            "KairoX: the value at each bucket start, holding the last point before it.",
+            vec![relative_time("sampling", "Sampling", "Time between samples")],
+        ),
+        item(
+            "duration_in_state",
+            "Duration in state",
+            "KairoX: how long the value equalled a state in each bucket; each value holds until the next point.",
+            vec![
+                relative_time("sampling", "Sampling", "Width of the buckets"),
+                field("state", "State", "double", "1", "The value to time, e.g. 1 for running"),
+                choice(
+                    "unit",
+                    "Unit",
+                    &["MILLISECONDS", "SECONDS", "MINUTES", "HOURS", "DAYS"],
+                    "milliseconds",
+                    "Unit of the result",
+                ),
+            ],
+        ),
+        item(
+            "interpolate",
+            "Interpolate",
+            "KairoX: the value at each bucket start, interpolated between the points around it.",
+            vec![
+                relative_time("sampling", "Sampling", "Time between samples"),
+                choice("interpolation", "Interpolation", &["LINEAR", "STEP"], "linear", "Between two points"),
+            ],
+        ),
+        item(
+            "twa",
+            "Time-weighted average",
+            "KairoX: average of each bucket weighted by how long each value lasted.",
+            vec![
+                relative_time("sampling", "Sampling", "Width of the buckets"),
+                choice("interpolation", "Interpolation", &["LINEAR", "STEP"], "linear", "Between two points"),
+            ],
+        ),
         r("gaps", "Gaps", "Adds a null point at the start of every empty bucket."),
         r("last", "Last", "Last value of each bucket."),
         r("least_squares", "Least Squares", "Two points on the line that best fits each bucket."),
@@ -218,7 +258,8 @@ mod tests {
     #[test]
     fn every_aggregator_and_grouper_is_described() {
         let names: Vec<String> = aggregators().iter().map(|a| a["name"].as_str().unwrap().to_string()).collect();
-        let mut want: Vec<String> = kairox_query::agg::NAMES.iter().map(|s| s.to_string()).collect();
+        let mut want: Vec<String> =
+            kairox_query::agg::NAMES.iter().chain(&kairox_query::agg::HISTORIAN).map(|s| s.to_string()).collect();
         want.sort();
         assert_eq!(names, want);
         let g: Vec<&str> = vec!["bin", "tag", "time", "value"];

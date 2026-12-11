@@ -1,0 +1,93 @@
+{
+ "data": "meters_data",
+ "path": "/api/v1/datapoints/query",
+ "query": {
+  "end_absolute": 1708128000000,
+  "metrics": [
+   {
+    "aggregators": [
+     {
+      "align_sampling": true,
+      "align_start_time": true,
+      "name": "max",
+      "sampling": {
+       "unit": "weeks",
+       "value": 1
+      }
+     }
+    ],
+    "group_by": [],
+    "name": "golden.meter.power",
+    "tags": {
+     "feeder": "line-a",
+     "site": "plant2"
+    }
+   }
+  ],
+  "start_absolute": 1703808000000
+ },
+ "response": {
+  "queries": [
+   {
+    "results": [
+     {
+      "group_by": [
+       {
+        "name": "type",
+        "type": "number"
+       }
+      ],
+      "name": "golden.meter.power",
+      "tags": {
+       "feeder": [
+        "line-a"
+       ],
+       "meter": [
+        "EM-08"
+       ],
+       "site": [
+        "plant2"
+       ]
+      },
+      "values": [
+       [
+        1703462400000,
+        123
+       ],
+       [
+        1704067200000,
+        123
+       ],
+       [
+        1704672000000,
+        123
+       ],
+       [
+        1705276800000,
+        123
+       ],
+       [
+        1705881600000,
+        123
+       ],
+       [
+        1706486400000,
+        123
+       ],
+       [
+        1707091200000,
+        123
+       ],
+       [
+        1707696000000,
+        123
+       ]
+      ]
+     }
+    ],
+    "sample_size": 600
+   }
+  ]
+ },
+ "status": 200
+}

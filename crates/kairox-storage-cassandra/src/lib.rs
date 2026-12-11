@@ -38,7 +38,7 @@
 use async_trait::async_trait;
 use futures::{StreamExt, TryStreamExt, stream};
 use kairox_core::{Error, Point, Quality, Result, Tags, Timestamp, Value, WriteBatch};
-use kairox_storage::{MetaStore, PointStore, SeriesData, SeriesIndex, TagFilter};
+use kairox_storage::{MetaStore, PointStore, ScanOptions, SeriesData, SeriesIndex, TagFilter};
 use roaring::RoaringTreemap;
 use scylla::client::execution_profile::{ExecutionProfile, ExecutionProfileHandle};
 use scylla::client::session::Session;
@@ -54,12 +54,16 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
 
+pub mod kairosdb;
 pub mod tls;
 
 /// Partitions of the `series` table per metric.
 pub const SHARDS: i32 = 64;
 /// Width of a `points` partition: 3 weeks, as in KairosDB.
 pub const ROW_WIDTH: i64 = 1_814_400_000;
+
+/// Rows per page when reading points (the driver's default is 5000).
+const POINTS_PAGE_SIZE: i32 = 20_000;
 /// Points per unlogged batch (all in one partition).
 const POINTS_PER_BATCH: usize = 100;
 /// Above this many series ids from the tag index, read whole `series` shards.
@@ -100,6 +104,14 @@ pub struct CassandraConfig {
     /// Requests in flight per write or query call. Default 256.
     #[serde(default = "default_concurrency")]
     pub concurrency: usize,
+    /// Split reads: read each series as `split_slices` time slices side by
+    /// side, then join them in time order. Off by default; a query can turn
+    /// it on or off with `"split_reads": true|false`.
+    #[serde(default)]
+    pub split_reads: bool,
+    /// Slices per series when split reads are on. Default 4, at most 64.
+    #[serde(default = "default_split_slices")]
+    pub split_slices: usize,
     /// Per-request timeout in milliseconds. Default 12,000.
     #[serde(default = "default_timeout")]
     pub request_timeout_ms: u64,
@@ -130,6 +142,9 @@ fn default_concurrency() -> usize {
 fn default_timeout() -> u64 {
     12_000
 }
+fn default_split_slices() -> usize {
+    4
+}
 
 impl CassandraConfig {
     pub fn new(contact_points: Vec<String>) -> Self {
@@ -143,6 +158,8 @@ impl CassandraConfig {
             username: None,
             password: None,
             concurrency: default_concurrency(),
+            split_reads: false,
+            split_slices: default_split_slices(),
             request_timeout_ms: default_timeout(),
             security_keyspace: default_security_keyspace(),
             tls: None,
@@ -152,6 +169,40 @@ impl CassandraConfig {
     fn read_dc(&self) -> &str {
         self.read_datacenter.as_deref().unwrap_or(&self.write_datacenter)
     }
+}
+
+/// Slices narrower than this are not worth a request of their own.
+const MIN_SLICE_MS: i128 = 60_000;
+
+/// The reads for one series: `(row, from, to)` with inclusive bounds, in
+/// time order. Every timestamp of `[start, end]` that lies in one of `rows`
+/// is in exactly one piece. Without splitting there is one piece per row;
+/// with `slices` > 1 the range is cut into equal slices and each row into
+/// the parts of those slices it holds.
+pub fn read_pieces(rows: &[i64], start: Timestamp, end: Timestamp, slices: usize) -> Vec<(i64, i64, i64)> {
+    let mut out = Vec::new();
+    if start > end {
+        return out;
+    }
+    let span = end as i128 - start as i128 + 1;
+    let n = (slices.clamp(1, 64) as i128).min((span / MIN_SLICE_MS).max(1));
+    let width = (span + n - 1) / n;
+    for &row in rows {
+        let row_end = row.saturating_add(ROW_WIDTH - 1);
+        let (lo, hi) = (start.max(row), end.min(row_end));
+        if lo > hi {
+            continue;
+        }
+        // Slices k with any overlap with [lo, hi].
+        let first = (lo as i128 - start as i128) / width;
+        let last = (hi as i128 - start as i128) / width;
+        for k in first..=last {
+            let s_from = (start as i128 + k * width).max(lo as i128);
+            let s_to = (start as i128 + (k + 1) * width - 1).min(hi as i128);
+            out.push((row, s_from as i64, s_to as i64));
+        }
+    }
+    out
 }
 
 /// Row start of a timestamp (works for negative timestamps too).
@@ -177,34 +228,58 @@ fn shard_of(id: i64) -> i32 {
     ((id as u64) % SHARDS as u64) as i32
 }
 
-/// `points.v`: one flags byte then 8 bytes big endian. Flags: bits 0-3 the
-/// kind (0 long, 1 double), bits 4-5 the quality (0 good, 1 uncertain,
-/// 2 bad). Values written before quality codes have 0 there and read as good.
-fn encode_value(v: Value, q: Quality) -> Vec<u8> {
-    let mut b = Vec::with_capacity(9);
-    let q = q.code() << 4;
-    match v {
-        Value::Long(l) => {
-            b.push(q);
-            b.extend_from_slice(&l.to_be_bytes());
-        }
-        Value::Double(d) => {
-            b.push(q | 1);
-            b.extend_from_slice(&d.to_be_bytes());
-        }
+/// `points.v`: one flags byte, the server timestamp when bit 6 is set
+/// (8 bytes big endian), then the value. Flags: bits 0-3 the kind, bits
+/// 4-5 the quality (0 good, 1 uncertain, 2 bad). Values written before
+/// quality codes have 0 there and read as good. Kinds: 0 long and 1 double
+/// (8 bytes big endian), 2 boolean (1 byte), 3 text (UTF-8, the rest).
+fn encode_value(p: &Point) -> Vec<u8> {
+    let kind = match &p.value {
+        Value::Long(_) => 0,
+        Value::Double(_) => 1,
+        Value::Bool(_) => 2,
+        Value::Text(_) => 3,
+    };
+    let st = if p.server_ts.is_some() { SERVER_TS } else { 0 };
+    let mut b = Vec::with_capacity(17);
+    b.push(kind | p.quality.code() << 4 | st);
+    if let Some(t) = p.server_ts {
+        b.extend_from_slice(&t.to_be_bytes());
+    }
+    match &p.value {
+        Value::Long(l) => b.extend_from_slice(&l.to_be_bytes()),
+        Value::Double(d) => b.extend_from_slice(&d.to_be_bytes()),
+        Value::Bool(x) => b.push(u8::from(*x)),
+        Value::Text(t) => b.extend_from_slice(t.as_bytes()),
     }
     b
 }
 
-fn decode_value(b: &[u8]) -> Option<(Value, Quality)> {
-    let (&flags, rest) = b.split_first()?;
-    let raw: [u8; 8] = rest.try_into().ok()?;
-    let q = Quality::from_code(flags >> 4)?;
-    match flags & 0x0f {
-        0 => Some((Value::Long(i64::from_be_bytes(raw)), q)),
-        1 => Some((Value::Double(f64::from_be_bytes(raw)), q)),
-        _ => None,
+/// Flags bit: a server timestamp follows the flags byte.
+const SERVER_TS: u8 = 0x40;
+
+/// The point stored at `ts`.
+fn decode_value(ts: i64, b: &[u8]) -> Option<Point> {
+    let (&flags, mut rest) = b.split_first()?;
+    if flags & 0x80 != 0 {
+        return None;
     }
+    let quality = Quality::from_code(flags >> 4 & 3)?;
+    let server_ts = if flags & SERVER_TS != 0 {
+        let (t, r) = rest.split_first_chunk::<8>()?;
+        rest = r;
+        Some(i64::from_be_bytes(*t))
+    } else {
+        None
+    };
+    let value = match flags & 0x0f {
+        0 => Value::Long(i64::from_be_bytes(rest.try_into().ok()?)),
+        1 => Value::Double(f64::from_be_bytes(rest.try_into().ok()?)),
+        2 if rest.len() == 1 => Value::Bool(rest[0] != 0),
+        3 => Value::text(std::str::from_utf8(rest).ok()?),
+        _ => return None,
+    };
+    Some(Point { ts, value, quality, server_ts })
 }
 
 fn err(e: impl std::fmt::Display) -> Error {
@@ -251,6 +326,30 @@ struct KvStmts {
     del: PreparedStatement,
 }
 
+struct AuditStmts {
+    insert: PreparedStatement,
+    select: PreparedStatement,
+}
+
+/// One row of `kairos_security.audit_log` (the auth crate owns the meaning).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditRow {
+    /// Milliseconds since the epoch.
+    pub time: i64,
+    /// Unique within the millisecond.
+    pub id: String,
+    pub actor: String,
+    pub action: String,
+    pub target: String,
+    pub outcome: String,
+    pub detail: String,
+    pub source: String,
+}
+
+/// Audit rows are partitioned by UTC day (days since the epoch).
+pub fn audit_day(time_ms: i64) -> i64 {
+    time_ms.div_euclid(86_400_000)
+}
 #[derive(Default)]
 struct Caches {
     since: Option<Instant>,
@@ -284,6 +383,8 @@ pub struct CassandraStore {
     jobs: OnceCell<KvStmts>,
     /// KairosDB metadata (`<keyspace>.metadata`), prepared on first use.
     meta: OnceCell<MetaStmts>,
+    /// Audit log (`<security keyspace>.audit_log`), prepared on first use.
+    audit: OnceCell<AuditStmts>,
     caches: Mutex<Caches>,
 }
 
@@ -296,6 +397,7 @@ impl CassandraStore {
             kv: OnceCell::new(),
             jobs: OnceCell::new(),
             meta: OnceCell::new(),
+            audit: OnceCell::new(),
             caches: Mutex::new(Caches::default()),
         }
     }
@@ -412,6 +514,73 @@ impl CassandraStore {
 
     pub async fn kv_delete(&self, key: &str) -> Result<()> {
         self.table_delete(false, key).await
+    }
+
+    async fn audit_stmts<'a>(&'a self, c: &Connected) -> Result<&'a AuditStmts> {
+        let t = format!("{}.audit_log", self.cfg.security_keyspace);
+        self.audit
+            .get_or_try_init(|| async {
+                let prep = |q: String| async {
+                    let mut p = c.session.prepare(q).await.map_err(|e| {
+                        Error::Storage(format!("table {t}: {e} (create it or set create_schema = true)"))
+                    })?;
+                    p.set_execution_profile_handle(Some(c.write.clone()));
+                    Ok::<_, Error>(p)
+                };
+                Ok(AuditStmts {
+                    insert: prep(format!(
+                        "INSERT INTO {t} (day, time, id, actor, action, target, outcome, detail, source) \
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?"
+                    ))
+                    .await?,
+                    select: prep(format!(
+                        "SELECT time, id, actor, action, target, outcome, detail, source FROM {t} \
+                         WHERE day = ? AND time >= ? AND time <= ?"
+                    ))
+                    .await?,
+                })
+            })
+            .await
+    }
+
+    /// Store an audit row; it expires after `ttl_secs` (0: never).
+    pub async fn audit_append(&self, r: &AuditRow, ttl_secs: i32) -> Result<()> {
+        let c = self.conn().await?;
+        let st = &self.audit_stmts(c).await?.insert;
+        let v = (
+            audit_day(r.time),
+            r.time,
+            &r.id,
+            &r.actor,
+            &r.action,
+            &r.target,
+            &r.outcome,
+            &r.detail,
+            &r.source,
+            ttl_secs.max(0),
+        );
+        c.session.execute_unpaged(st, v).await.map_err(unavailable)?;
+        Ok(())
+    }
+
+    /// Audit rows of one day between `from` and `to`, newest first.
+    pub async fn audit_rows(&self, day: i64, from: i64, to: i64) -> Result<Vec<AuditRow>> {
+        let c = self.conn().await?;
+        let st = self.audit_stmts(c).await?.select.clone();
+        type Row = (i64, String, String, String, String, String, String, String);
+        let mut rows = c
+            .session
+            .execute_iter(st, (day, from, to))
+            .await
+            .map_err(unavailable)?
+            .rows_stream::<Row>()
+            .map_err(err)?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next().await {
+            let (time, id, actor, action, target, outcome, detail, source) = r.map_err(unavailable)?;
+            out.push(AuditRow { time, id, actor, action, target, outcome, detail, source });
+        }
+        Ok(out)
     }
 
     /// Every background job record (`<keyspace>.jobs`).
@@ -548,25 +717,42 @@ impl CassandraStore {
         Ok(out)
     }
 
-    async fn read_series(&self, c: &Connected, id: i64, start: Timestamp, end: Timestamp) -> Result<Vec<Point>> {
-        let mut points = Vec::new();
-        for row in self.rows_in_range(c, id, start, end).await? {
-            let mut rows = c
-                .session
-                .execute_iter(c.st.sel_points.clone(), (id, row, start, end))
-                .await
-                .map_err(err)?
-                .rows_stream::<(i64, Vec<u8>)>()
-                .map_err(err)?;
-            while let Some(r) = rows.next().await {
-                let (ts, v) = r.map_err(err)?;
-                match decode_value(&v) {
-                    Some((value, quality)) => points.push(Point { ts, value, quality }),
-                    None => tracing::warn!(series_id = id, ts, "cassandra: skipping undecodable value"),
+    async fn read_series(
+        &self,
+        c: &Connected,
+        id: i64,
+        start: Timestamp,
+        end: Timestamp,
+        split: bool,
+    ) -> Result<Vec<Point>> {
+        // A long range spans several 3-week rows; with split reads each row is
+        // also read as slices. The pieces run side by side and are joined in
+        // time order, so the points are the same either way.
+        let rows = self.rows_in_range(c, id, start, end).await?;
+        let pieces = read_pieces(&rows, start, end, if split { self.cfg.split_slices } else { 1 });
+        let parts: Vec<Vec<Point>> = stream::iter(pieces)
+            .map(|(row, from, to)| async move {
+                let mut points = Vec::new();
+                let mut rows = c
+                    .session
+                    .execute_iter(c.st.sel_points.clone(), (id, row, from, to))
+                    .await
+                    .map_err(err)?
+                    .rows_stream::<(i64, Vec<u8>)>()
+                    .map_err(err)?;
+                while let Some(r) = rows.next().await {
+                    let (ts, v) = r.map_err(err)?;
+                    match decode_value(ts, &v) {
+                        Some(p) => points.push(p),
+                        None => tracing::warn!(series_id = id, ts, "cassandra: skipping undecodable value"),
+                    }
                 }
-            }
-        }
-        Ok(points)
+                Ok::<_, Error>(points)
+            })
+            .buffered(self.cfg.concurrency.max(1))
+            .try_collect()
+            .await?;
+        Ok(parts.concat())
     }
 
     async fn strings(&self, kind: &str) -> Result<Vec<String>> {
@@ -660,11 +846,16 @@ async fn connect(cfg: &CassandraConfig) -> Result<Connected> {
         )
         .await?,
         sel_series_rows_all: prep(format!("SELECT row_time FROM {ks}.series_rows WHERE series_id = ?"), w).await?,
-        sel_points: prep(
-            format!("SELECT ts, v FROM {ks}.points WHERE series_id = ? AND row_time = ? AND ts >= ? AND ts <= ?"),
-            r,
-        )
-        .await?,
+        sel_points: {
+            let mut st = prep(
+                format!("SELECT ts, v FROM {ks}.points WHERE series_id = ? AND row_time = ? AND ts >= ? AND ts <= ?"),
+                r,
+            )
+            .await?;
+            // Points are small; bigger pages mean fewer round trips on long ranges.
+            st.set_page_size(POINTS_PAGE_SIZE);
+            st
+        },
         sel_strings: prep(format!("SELECT value FROM {ks}.string_index WHERE kind = ?"), r).await?,
         del_points_range: prep(
             format!("DELETE FROM {ks}.points WHERE series_id = ? AND row_time = ? AND ts >= ? AND ts <= ?"),
@@ -729,6 +920,11 @@ async fn create_schema(session: &Session, cfg: &CassandraConfig) -> Result<()> {
             repl.join(", ")
         ),
         format!("CREATE TABLE IF NOT EXISTS {sks}.kv (k text PRIMARY KEY, v text)"),
+        format!(
+            "CREATE TABLE IF NOT EXISTS {sks}.audit_log (day bigint, time bigint, id text, actor text, \
+             action text, target text, outcome text, detail text, source text, \
+             PRIMARY KEY ((day), time, id)) WITH CLUSTERING ORDER BY (time DESC, id ASC)"
+        ),
     ];
     for q in ddl {
         session.query_unpaged(q, &[]).await.map_err(err)?;
@@ -795,12 +991,12 @@ impl PointStore for CassandraStore {
                         }
                     }
                 }
-                for &p in &b.points {
+                for p in &b.points {
                     let row = row_time(p.ts);
                     if !caches.rows.contains(&(id, row)) {
                         new_rows.insert((id, row));
                     }
-                    parts.entry((id, row)).or_default().push(p);
+                    parts.entry((id, row)).or_default().push(p.clone());
                 }
             }
         }
@@ -849,8 +1045,8 @@ impl PointStore for CassandraStore {
                 let (id, row) = (*id, *row);
                 writes.push(Box::pin(async move {
                     if chunk.len() == 1 {
-                        let p = chunk[0];
-                        s.execute_unpaged(&st.ins_point, (id, row, p.ts, encode_value(p.value, p.quality)))
+                        let p = &chunk[0];
+                        s.execute_unpaged(&st.ins_point, (id, row, p.ts, encode_value(p)))
                             .await
                             .map_err(unavailable)?;
                     } else {
@@ -859,7 +1055,7 @@ impl PointStore for CassandraStore {
                             batch.append_statement(st.ins_point.clone());
                         }
                         let values: Vec<(i64, i64, i64, Vec<u8>)> =
-                            chunk.iter().map(|p| (id, row, p.ts, encode_value(p.value, p.quality))).collect();
+                            chunk.iter().map(|p| (id, row, p.ts, encode_value(p))).collect();
                         s.batch(&batch, values).await.map_err(unavailable)?;
                     }
                     Ok(())
@@ -877,15 +1073,27 @@ impl PointStore for CassandraStore {
         end: Timestamp,
         filter: &TagFilter,
     ) -> Result<Vec<SeriesData>> {
+        self.scan_with(metric, start, end, filter, ScanOptions::default()).await
+    }
+
+    async fn scan_with(
+        &self,
+        metric: &str,
+        start: Timestamp,
+        end: Timestamp,
+        filter: &TagFilter,
+        opts: ScanOptions,
+    ) -> Result<Vec<SeriesData>> {
         if start > end {
             return Ok(Vec::new());
         }
+        let split = opts.split_reads.unwrap_or(self.cfg.split_reads);
         let c = self.conn().await?;
         let series = self.resolve(c, metric, filter).await?;
         let futs: Vec<_> = series
             .into_iter()
             .map(|(id, tags)| async move {
-                let points = self.read_series(c, id, start, end).await?;
+                let points = self.read_series(c, id, start, end, split).await?;
                 Ok::<_, Error>((!points.is_empty()).then_some(SeriesData { tags, points }))
             })
             .collect();
@@ -1028,6 +1236,48 @@ impl MetaStore for CassandraStore {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn read_pieces_cover_the_range_once_in_order() {
+        use super::{ROW_WIDTH, read_pieces, row_time};
+        let w = ROW_WIDTH;
+        let cases: &[(i64, i64)] = &[
+            (0, 0),
+            (5, 5),
+            (0, w - 1),
+            (0, w),
+            (w - 1, w),
+            (123_456_789, 5 * w + 17),
+            (-3 * w - 5, 2 * w + 9),
+            (1_793_471_400_000, 1_796_063_399_999),
+            (1000, 1000 + 59_999),
+            (0, 7 * 60_000 - 1),
+        ];
+        for &(start, end) in cases {
+            let rows: Vec<i64> = (row_time(start)..=row_time(end)).step_by(w as usize).collect();
+            for slices in [1, 2, 3, 4, 7, 8, 64, 1000] {
+                let p = read_pieces(&rows, start, end, slices);
+                // Contiguous from start to end: no gap, no overlap, in order.
+                assert_eq!(p.first().unwrap().1, start, "{start}..{end} x{slices}");
+                assert_eq!(p.last().unwrap().2, end, "{start}..{end} x{slices}");
+                for pair in p.windows(2) {
+                    assert_eq!(pair[0].2 + 1, pair[1].1, "{start}..{end} x{slices}: {pair:?}");
+                }
+                for &(row, from, to) in &p {
+                    assert!(from <= to && row <= from && to < row + w, "piece {row} {from} {to} outside its row");
+                }
+                if slices == 1 {
+                    assert_eq!(p.len(), rows.len(), "one piece per row without splitting");
+                }
+            }
+        }
+        // Rows the series has no data in are skipped; pieces stay in their rows.
+        let p = read_pieces(&[0, 2 * w], 10, 3 * w - 1, 4);
+        assert!(p.iter().all(|&(row, from, to)| row == 0 || row == 2 * w && from >= 2 * w && to < 3 * w));
+        assert!(read_pieces(&[0], 10, 5, 4).is_empty());
+        // Short ranges are not cut into slices under a minute.
+        assert_eq!(read_pieces(&[0], 0, 90_000, 8).len(), 1);
+    }
+
     use super::*;
 
     #[test]
@@ -1046,16 +1296,32 @@ mod tests {
 
     #[test]
     fn value_codec() {
-        for v in [Value::Long(i64::MIN), Value::Long(7), Value::Double(-0.5), Value::Double(f64::MAX)] {
+        for v in [
+            Value::Long(i64::MIN),
+            Value::Long(7),
+            Value::Double(-0.5),
+            Value::Double(f64::MAX),
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::text(""),
+            Value::text("RUNNING ✓"),
+        ] {
             for q in [Quality::Good, Quality::Uncertain, Quality::Bad] {
-                assert_eq!(decode_value(&encode_value(v, q)), Some((v, q)));
+                for st in [None, Some(1_700_000_000_123), Some(-5)] {
+                    let p = Point::with_quality(42, v.clone(), q).at_server(st);
+                    assert_eq!(decode_value(42, &encode_value(&p)), Some(p));
+                }
             }
         }
+        let p = |v: Value, q: Quality| Some(Point::with_quality(9, v, q));
         // Written before quality codes existed: reads as good.
-        assert_eq!(decode_value(&[1, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0]), Some((Value::Double(1.0), Quality::Good)));
-        assert_eq!(decode_value(&[3, 0, 0, 0, 0, 0, 0, 0, 0]), None);
-        assert_eq!(decode_value(&[0x30, 0, 0, 0, 0, 0, 0, 0, 0]), None);
-        assert_eq!(decode_value(&[0, 1]), None);
+        assert_eq!(decode_value(9, &[1, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0]), p(Value::Double(1.0), Quality::Good));
+        assert_eq!(decode_value(9, &[4, 0, 0, 0, 0, 0, 0, 0, 0]), None);
+        assert_eq!(decode_value(9, &[2, 1, 0]), None, "a boolean is one byte");
+        assert_eq!(decode_value(9, &[3, 0xff]), None, "text is UTF-8");
+        assert_eq!(decode_value(9, &[0x30, 0, 0, 0, 0, 0, 0, 0, 0]), None);
+        assert_eq!(decode_value(9, &[0, 1]), None);
+        assert_eq!(decode_value(9, &[0x40, 0, 0]), None, "server timestamp cut short");
     }
 
     #[test]

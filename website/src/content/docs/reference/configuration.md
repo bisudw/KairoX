@@ -26,6 +26,8 @@ In phase 2 every setting will also be editable in the web UI.
 | `admin_listen` | not set | Separate address for the web UI and the login, password and API key endpoints, e.g. `"127.0.0.1:8081"`. When set, `listen` serves only the data API and `/metrics` |
 | `max_concurrent_queries` | 2 × CPUs | Queries running at once; writes never wait for a slot |
 | `query_queue_timeout_secs` | `10` | How long a query waits for a slot before it gets 503 |
+| `query_cache_points` | `2000000` | Points the query cache (`cache_time`) holds in all, about 50 MB; oldest entries go first. `0` turns the cache off |
+| `stamp_server_time` | `false` | Give every value written over HTTP without a server timestamp the time KairoX received it. Costs 8 bytes per stored value |
 | `max_clock_drift_secs` | `300` | Points further ahead of the server clock are counted (`kairox_future_points_total`) and logged once a minute |
 
 ### `[http.tls]`
@@ -56,6 +58,8 @@ kairox`) after renewing the files. See [TLS](../../security/tls/).
 | `create_schema` | `true` | Create keyspaces and tables at start |
 | `username`, `password` | | Cassandra credentials |
 | `concurrency` | `256` | Concurrent requests per node |
+| `split_reads` | `false` | Read each series as `split_slices` time slices side by side, then join them in time order. Cassandra reads one partition on one thread, so this helps long ranges over few series. A query can override it with `"split_reads"`. |
+| `split_slices` | `4` | Slices per series when split reads are on (at most 64; never under a minute each) |
 | `request_timeout_ms` | `12000` | Per-request timeout |
 | `security_keyspace` | `"kairos_security"` | Admin password hash and API key records |
 
@@ -97,6 +101,8 @@ Background jobs: [export, import and backup](../../api/jobs/).
 | Key | Default | Meaning |
 |---|---|---|
 | `access_mode` | `"passwordless"` | `passwordless`, `mixed` or `authenticated`. See [Security model](../../security/overview/). |
+| `audit_retention_days` | `365` | Days [audit events](../../security/audit/) are kept in Cassandra. |
+| `audit_file_mb` | `64` | Memory backend: size of `audit.jsonl` before it is rotated. |
 
 ## Production example
 

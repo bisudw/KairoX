@@ -13,6 +13,7 @@ base64.workspace = true
 futures.workspace = true
 jiff.workspace = true
 kairox-auth.workspace = true
+kairox-connector-sdk.workspace = true
 kairox-core.workspace = true
 kairox-ingest.workspace = true
 kairox-jobs.workspace = true
@@ -21,11 +22,17 @@ kairox-storage.workspace = true
 serde.workspace = true
 rustls.workspace = true
 serde_json.workspace = true
+sysinfo.workspace = true
 tokio.workspace = true
+tokio-stream.workspace = true
+tonic.workspace = true
 tower.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 utoipa.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

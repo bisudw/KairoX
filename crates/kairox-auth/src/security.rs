@@ -1,20 +1,23 @@
-//! Authentication and authorization for one node (ADR 0006, phase 1).
+//! Authentication and authorization for one node (ADR 0006, ADR 0014).
 //!
 //! - The admin password is mandatory. Until it is set, a one-time setup
 //!   token is generated at start and written to the log; `setup` exchanges
 //!   it for the password. Passwords are hashed with Argon2id.
+//! - Local users sign in with a password (HTTP Basic, or a session cookie
+//!   for the UI, valid 12 hours). A user is either an administrator (may do
+//!   everything, like `admin`) or a regular user whose metric access comes
+//!   from ACL rules for the user and its groups.
 //! - API keys are 32 random bytes (`kx_` + base64url), shown once and stored
-//!   as SHA-256. Each key is limited to read, write or read_write.
-//! - The UI logs in with the admin password and gets a session token
-//!   (HttpOnly cookie), valid for 12 hours.
-//! - Access modes: `passwordless` and `mixed` let anonymous clients read and
-//!   write data (KairosDB behaviour; per-metric ACLs for `mixed` come in
-//!   phase 2); `authenticated` needs an API key or the admin for everything
-//!   except version and health. Admin APIs always need the admin.
+//!   as SHA-256. Each key is limited to read, write or read_write, and
+//!   optionally to metrics matching a list of patterns.
+//! - Access modes ([`AccessMode`]): what anonymous clients may do, and
+//!   which metrics ACL rules protect.
 //!
 //! Records are cached in memory and reloaded from the store every
 //! [`RELOAD_EVERY`], so all nodes sharing a store converge.
 
+use crate::acl::{AclRule, Subject, pattern_matches};
+use crate::audit::{AuditEvent, AuditQuery, AuditStore, MemoryAuditStore};
 use crate::store::SecretStore;
 use crate::{AccessMode, Permission};
 use argon2::password_hash::rand_core::{OsRng, RngCore};
@@ -24,8 +27,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use kairox_core::{Error, Result};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
@@ -38,15 +40,47 @@ pub const RELOAD_EVERY: Duration = Duration::from_secs(30);
 /// on every request.
 const BASIC_CACHE_TTL: Duration = Duration::from_secs(300);
 
-const KEY_ADMIN: &str = "admin";
-const KEY_APIKEY: &str = "apikey/";
+pub(crate) const KEY_ADMIN: &str = "admin";
+pub(crate) const KEY_APIKEY: &str = "apikey/";
+pub(crate) const KEY_USER: &str = "user/";
+pub(crate) const KEY_GROUP: &str = "group/";
+pub(crate) const KEY_ACL: &str = "acl/";
 
 /// Who is making a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Principal {
     Anonymous,
+    /// The built-in `admin` account.
     Admin,
-    ApiKey { id: String, permission: Permission },
+    /// A local user; `admin` users may do everything.
+    User {
+        name: String,
+        admin: bool,
+    },
+    /// An API key; `metrics` empty means every metric.
+    ApiKey {
+        id: String,
+        permission: Permission,
+        metrics: Vec<String>,
+    },
+}
+
+impl Principal {
+    /// The built-in admin or an administrator user.
+    pub fn is_admin(&self) -> bool {
+        matches!(self, Principal::Admin | Principal::User { admin: true, .. })
+    }
+
+    /// The label stored on jobs and audit events: `admin`, `user:<name>`,
+    /// `api_key:<id>` or `anonymous`.
+    pub fn label(&self) -> String {
+        match self {
+            Principal::Admin => "admin".into(),
+            Principal::User { name, .. } => format!("user:{name}"),
+            Principal::ApiKey { id, .. } => format!("api_key:{id}"),
+            Principal::Anonymous => "anonymous".into(),
+        }
+    }
 }
 
 /// What a request needs.
@@ -73,6 +107,9 @@ pub struct ApiKey {
     pub id: String,
     pub name: String,
     pub permission: Permission,
+    /// Metric patterns the key is limited to; empty means every metric.
+    #[serde(default)]
+    pub metrics: Vec<String>,
     /// Milliseconds since the epoch.
     pub created: i64,
     /// Hex SHA-256 of the full key.
@@ -85,42 +122,101 @@ struct AdminRecord {
     hash: String,
 }
 
-#[derive(Default)]
-struct Cache {
-    admin_hash: Option<String>,
-    /// SHA-256 of the key -> key.
-    keys: HashMap<[u8; 32], ApiKey>,
-    /// Records were read from the store at least once.
-    loaded: bool,
+/// A local user as listed (never the password hash).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct User {
+    pub name: String,
+    /// Administrators may do everything the built-in admin can.
+    #[serde(default)]
+    pub admin: bool,
+    #[serde(default)]
+    pub groups: Vec<String>,
+    /// A disabled user cannot sign in; its sessions end at once.
+    #[serde(default)]
+    pub disabled: bool,
+    /// Milliseconds since the epoch.
+    pub created: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct UserRecord {
+    #[serde(flatten)]
+    pub user: User,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Group {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Milliseconds since the epoch.
+    pub created: i64,
+}
+
+#[derive(Default)]
+pub(crate) struct Cache {
+    pub admin_hash: Option<String>,
+    /// SHA-256 of the key -> key.
+    pub keys: HashMap<[u8; 32], ApiKey>,
+    pub users: BTreeMap<String, UserRecord>,
+    pub groups: BTreeMap<String, Group>,
+    pub rules: Vec<AclRule>,
+    /// Records were read from the store at least once.
+    pub loaded: bool,
+}
+
+impl Cache {
+    /// Some rule names this metric (it is protected in mixed mode).
+    fn protected(&self, metric: &str) -> bool {
+        self.rules.iter().any(|r| r.matches(metric))
+    }
+
+    /// A rule for the user or one of its groups grants `perm` on `metric`.
+    pub(crate) fn rule_grants(&self, user: &str, metric: &str, perm: Permission) -> Option<&AclRule> {
+        let groups: &[String] = self.users.get(user).map(|u| u.user.groups.as_slice()).unwrap_or(&[]);
+        self.rules.iter().find(|r| {
+            let mine = match &r.subject {
+                Subject::User(n) => n == user,
+                Subject::Group(g) => groups.contains(g),
+            };
+            mine && r.permission.allows(perm) && r.matches(metric)
+        })
+    }
+}
+
+/// Session or Basic login: whose and since when.
+type Logins = HashMap<[u8; 32], (String, Instant)>;
+
 pub struct Security {
-    mode: AccessMode,
-    store: Arc<dyn SecretStore>,
-    cache: RwLock<Cache>,
+    pub(crate) mode: AccessMode,
+    pub(crate) store: Arc<dyn SecretStore>,
+    pub(crate) cache: RwLock<Cache>,
     /// Last reload attempt, successful or not.
     attempted: Mutex<Option<Instant>>,
     setup_token: Mutex<Option<String>>,
-    sessions: Mutex<HashMap<[u8; 32], Instant>>,
-    basic_ok: Mutex<HashMap<[u8; 32], Instant>>,
+    pub(crate) sessions: Mutex<Logins>,
+    pub(crate) basic_ok: Mutex<Logins>,
     argon: Argon2<'static>,
     argon_slots: tokio::sync::Semaphore,
+    audit: Arc<dyn AuditStore>,
 }
 
 /// Concurrent Argon2 computations (19 MiB each).
 const ARGON_PARALLEL: usize = 4;
 
-fn random_token(bytes: usize) -> String {
+pub(crate) fn random_token(bytes: usize) -> String {
     let mut b = vec![0u8; bytes];
     OsRng.fill_bytes(&mut b);
     URL_SAFE_NO_PAD.encode(b)
 }
 
-fn sha(data: &[u8]) -> [u8; 32] {
+pub(crate) fn sha(data: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
     Sha256::digest(data).into()
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
@@ -135,8 +231,16 @@ fn unhex(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(k: &str, v: &str) -> Option<T> {
+    serde_json::from_str(v).map_err(|e| tracing::error!(key = %k, error = %e, "security: bad record")).ok()
 }
 
 impl Security {
@@ -154,6 +258,7 @@ impl Security {
             basic_ok: Mutex::new(HashMap::new()),
             argon: Argon2::new(Algorithm::Argon2id, Version::V0x13, params),
             argon_slots: tokio::sync::Semaphore::new(ARGON_PARALLEL),
+            audit: Arc::new(MemoryAuditStore::default()),
         }
     }
 
@@ -163,7 +268,7 @@ impl Security {
             setup_token = %token,
             "no admin password is set: open the web UI, or POST /api/v1/auth/setup with this token, to set it"
         );
-        *self.setup_token.lock().unwrap_or_else(|e| e.into_inner()) = Some(token);
+        *lock(&self.setup_token) = Some(token);
     }
 
     /// Load records from `store`. If no admin password is set yet, a setup
@@ -173,7 +278,7 @@ impl Security {
     /// allows it) work, and no setup token is issued.
     pub async fn open(mode: AccessMode, store: Arc<dyn SecretStore>) -> Self {
         let s = Self::build(mode, store);
-        *s.attempted.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        *lock(&s.attempted) = Some(Instant::now());
         if let Err(e) = s.reload().await {
             tracing::warn!(error = %e, "security records cannot be read yet; retrying");
         }
@@ -184,27 +289,41 @@ impl Security {
     pub fn in_memory(mode: AccessMode) -> Self {
         let s = Self::build(mode, Arc::new(crate::store::MemorySecretStore::default()));
         s.cache.write().unwrap_or_else(|e| e.into_inner()).loaded = true;
-        *s.attempted.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        *lock(&s.attempted) = Some(Instant::now());
         s.new_setup_token();
         s
+    }
+
+    /// Where audit events go (default: the newest 10,000 in memory).
+    pub fn with_audit(mut self, audit: Arc<dyn AuditStore>) -> Self {
+        self.audit = audit;
+        self
     }
 
     pub fn mode(&self) -> AccessMode {
         self.mode
     }
 
+    pub(crate) fn read(&self) -> std::sync::RwLockReadGuard<'_, Cache> {
+        self.cache.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn write(&self) -> std::sync::RwLockWriteGuard<'_, Cache> {
+        self.cache.write().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Records have been read from the store at least once.
     pub fn ready(&self) -> bool {
-        self.cache.read().unwrap_or_else(|e| e.into_inner()).loaded
+        self.read().loaded
     }
 
     pub fn admin_set(&self) -> bool {
-        self.cache.read().unwrap_or_else(|e| e.into_inner()).admin_hash.is_some()
+        self.read().admin_hash.is_some()
     }
 
     /// The pending setup token, if the admin password is not set (tests and CLI).
     pub fn setup_token(&self) -> Option<String> {
-        self.setup_token.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        lock(&self.setup_token).clone()
     }
 
     /// Reload every record from the store.
@@ -212,27 +331,38 @@ impl Security {
         let mut cache = Cache { loaded: true, ..Default::default() };
         for (k, v) in self.store.list().await? {
             if k == KEY_ADMIN {
-                match serde_json::from_str::<AdminRecord>(&v) {
-                    Ok(a) => cache.admin_hash = Some(a.hash),
-                    Err(e) => tracing::error!(error = %e, "security: bad admin record"),
+                if let Some(a) = parse::<AdminRecord>(&k, &v) {
+                    cache.admin_hash = Some(a.hash);
                 }
             } else if k.starts_with(KEY_APIKEY) {
-                match serde_json::from_str::<ApiKey>(&v) {
-                    Ok(key) => match unhex(&key.sha256) {
+                if let Some(key) = parse::<ApiKey>(&k, &v) {
+                    match unhex(&key.sha256) {
                         Some(h) => {
                             cache.keys.insert(h, key);
                         }
                         None => tracing::error!(key = %k, "security: bad api key hash"),
-                    },
-                    Err(e) => tracing::error!(key = %k, error = %e, "security: bad api key record"),
+                    }
                 }
+            } else if k.starts_with(KEY_USER) {
+                if let Some(u) = parse::<UserRecord>(&k, &v) {
+                    cache.users.insert(u.user.name.clone(), u);
+                }
+            } else if k.starts_with(KEY_GROUP) {
+                if let Some(g) = parse::<Group>(&k, &v) {
+                    cache.groups.insert(g.name.clone(), g);
+                }
+            } else if k.starts_with(KEY_ACL)
+                && let Some(r) = parse::<AclRule>(&k, &v)
+            {
+                cache.rules.push(r);
             }
         }
+        cache.rules.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
         let admin_now_set = cache.admin_hash.is_some();
-        *self.cache.write().unwrap_or_else(|e| e.into_inner()) = cache;
+        *self.write() = cache;
         if admin_now_set {
             // Possibly set on another node.
-            self.setup_token.lock().unwrap_or_else(|e| e.into_inner()).take();
+            lock(&self.setup_token).take();
         } else if self.setup_token().is_none() {
             self.new_setup_token();
         }
@@ -243,7 +373,7 @@ impl Security {
     /// caller reloads; the others keep using the cached records.
     pub async fn reload_if_stale(&self) {
         {
-            let mut a = self.attempted.lock().unwrap_or_else(|e| e.into_inner());
+            let mut a = lock(&self.attempted);
             if a.is_some_and(|t| t.elapsed() < RELOAD_EVERY) {
                 return;
             }
@@ -266,7 +396,7 @@ impl Security {
         }
     }
 
-    async fn hash_password(&self, password: &str) -> Result<String> {
+    pub(crate) async fn hash_password(&self, password: &str) -> Result<String> {
         let password = password.to_string();
         self.argon(move |a| {
             let salt = SaltString::generate(&mut OsRng);
@@ -276,8 +406,11 @@ impl Security {
         .map_err(|e| Error::Storage(format!("argon2: {e}")))
     }
 
-    async fn verify_admin(&self, password: &str) -> bool {
-        let Some(hash) = self.cache.read().unwrap_or_else(|e| e.into_inner()).admin_hash.clone() else {
+    async fn verify_hash(&self, hash: Option<String>, password: &str) -> bool {
+        let Some(hash) = hash else {
+            // Same work as a real check, so timing does not reveal whether
+            // the user exists.
+            let _ = self.hash_password(password).await;
             return false;
         };
         let password = password.to_string();
@@ -288,7 +421,27 @@ impl Security {
         .await
     }
 
-    fn check_new_password(password: &str) -> std::result::Result<(), String> {
+    /// The stored hash of an account that may sign in now.
+    fn hash_of(&self, user: &str) -> Option<String> {
+        let c = self.read();
+        if user == ADMIN_USER {
+            c.admin_hash.clone()
+        } else {
+            c.users.get(user).filter(|u| !u.user.disabled).map(|u| u.hash.clone())
+        }
+    }
+
+    /// The principal of an account that may sign in now.
+    pub(crate) fn account(&self, user: &str) -> Option<Principal> {
+        if user == ADMIN_USER {
+            return self.admin_set().then_some(Principal::Admin);
+        }
+        let c = self.read();
+        let u = c.users.get(user).filter(|u| !u.user.disabled)?;
+        Some(Principal::User { name: u.user.name.clone(), admin: u.user.admin })
+    }
+
+    pub(crate) fn check_new_password(password: &str) -> std::result::Result<(), String> {
         if password.chars().count() < MIN_PASSWORD_LEN {
             return Err(format!("password must be at least {MIN_PASSWORD_LEN} characters"));
         }
@@ -298,9 +451,15 @@ impl Security {
     async fn save_admin(&self, password: &str) -> Result<()> {
         let rec = AdminRecord { hash: self.hash_password(password).await? };
         self.store.put(KEY_ADMIN, &serde_json::to_string(&rec).map_err(|e| Error::Storage(e.to_string()))?).await?;
-        self.cache.write().unwrap_or_else(|e| e.into_inner()).admin_hash = Some(rec.hash);
-        self.basic_ok.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.write().admin_hash = Some(rec.hash);
+        lock(&self.basic_ok).clear();
         Ok(())
+    }
+
+    /// End every session and remembered Basic login of `user`.
+    pub(crate) fn end_logins(&self, user: &str) {
+        lock(&self.sessions).retain(|_, (u, _)| u != user);
+        lock(&self.basic_ok).retain(|_, (u, _)| u != user);
     }
 
     /// First start: set the admin password with the setup token.
@@ -317,85 +476,124 @@ impl Security {
         }
         Self::check_new_password(password).map_err(AuthError::Forbidden)?;
         self.save_admin(password).await.map_err(|e| AuthError::Forbidden(e.to_string()))?;
-        self.setup_token.lock().unwrap_or_else(|e| e.into_inner()).take();
+        lock(&self.setup_token).take();
         tracing::info!("admin password set");
         Ok(())
     }
 
-    /// Change the admin password (needs the current one).
-    pub async fn change_password(&self, current: &str, new: &str) -> std::result::Result<(), AuthError> {
-        if !self.verify_admin(current).await {
+    /// Change your own password (needs the current one). Ends your other
+    /// sessions.
+    pub async fn change_password(
+        &self,
+        who: &Principal,
+        current: &str,
+        new: &str,
+    ) -> std::result::Result<(), AuthError> {
+        let name = match who {
+            Principal::Admin => ADMIN_USER.to_string(),
+            Principal::User { name, .. } => name.clone(),
+            _ => return Err(AuthError::Forbidden("sign in with a user name and password first".into())),
+        };
+        if !self.verify_hash(self.hash_of(&name), current).await {
             tokio::time::sleep(Duration::from_millis(500)).await;
             return Err(AuthError::Unauthenticated("current password is wrong".into()));
         }
         Self::check_new_password(new).map_err(AuthError::Forbidden)?;
-        self.save_admin(new).await.map_err(|e| AuthError::Forbidden(e.to_string()))?;
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        tracing::info!("admin password changed; sessions ended");
+        if name == ADMIN_USER {
+            self.save_admin(new).await.map_err(|e| AuthError::Forbidden(e.to_string()))?;
+        } else {
+            self.set_user_password(&name, new).await.map_err(|e| AuthError::Forbidden(e.to_string()))?;
+        }
+        self.end_logins(&name);
+        tracing::info!(user = %name, "password changed; sessions ended");
         Ok(())
     }
 
-    /// Log in as admin; returns a session token for the cookie.
+    /// Sign in; returns a session token for the cookie.
     pub async fn login(&self, user: &str, password: &str) -> std::result::Result<String, AuthError> {
         self.reload_if_stale().await;
-        if user != ADMIN_USER || !self.verify_admin(password).await {
+        if !self.verify_hash(self.hash_of(user), password).await {
             tokio::time::sleep(Duration::from_millis(500)).await;
             return Err(AuthError::Unauthenticated("invalid user name or password".into()));
         }
         let token = random_token(32);
-        let mut s = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        s.retain(|_, t| t.elapsed() < SESSION_TTL);
-        s.insert(sha(token.as_bytes()), Instant::now());
+        let mut s = lock(&self.sessions);
+        s.retain(|_, (_, t)| t.elapsed() < SESSION_TTL);
+        s.insert(sha(token.as_bytes()), (user.to_string(), Instant::now()));
         Ok(token)
     }
 
     pub fn logout(&self, session: &str) {
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(&sha(session.as_bytes()));
+        lock(&self.sessions).remove(&sha(session.as_bytes()));
     }
 
-    /// Create an API key. Returns the record and the secret (shown once).
-    pub async fn create_key(&self, name: &str, permission: Permission) -> Result<(ApiKey, String)> {
+    /// Create an API key, optionally limited to metrics matching `metrics`.
+    /// Returns the record and the secret (shown once).
+    pub async fn create_key(
+        &self,
+        name: &str,
+        permission: Permission,
+        metrics: Vec<String>,
+    ) -> Result<(ApiKey, String)> {
         let secret = format!("kx_{}", random_token(32));
         let h = sha(secret.as_bytes());
-        let key = ApiKey { id: hex(&h[..6]), name: name.to_string(), permission, created: now_ms(), sha256: hex(&h) };
+        let key = ApiKey {
+            id: hex(&h[..6]),
+            name: name.to_string(),
+            permission,
+            metrics,
+            created: now_ms(),
+            sha256: hex(&h),
+        };
         let rec = serde_json::to_string(&key).map_err(|e| Error::Storage(e.to_string()))?;
         self.store.put(&format!("{KEY_APIKEY}{}", key.id), &rec).await?;
-        self.cache.write().unwrap_or_else(|e| e.into_inner()).keys.insert(h, key.clone());
+        self.write().keys.insert(h, key.clone());
         Ok((ApiKey { sha256: String::new(), ..key }, secret))
     }
 
     pub fn list_keys(&self) -> Vec<ApiKey> {
-        let mut v: Vec<ApiKey> = self
-            .cache
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .keys
-            .values()
-            .map(|k| ApiKey { sha256: String::new(), ..k.clone() })
-            .collect();
+        let mut v: Vec<ApiKey> =
+            self.read().keys.values().map(|k| ApiKey { sha256: String::new(), ..k.clone() }).collect();
         v.sort_by(|a, b| (a.created, &a.name, &a.id).cmp(&(b.created, &b.name, &b.id)));
         v
     }
 
     /// Revoke a key by id. `Ok(false)` if there is no such key.
     pub async fn revoke_key(&self, id: &str) -> Result<bool> {
-        let found = self.cache.read().unwrap_or_else(|e| e.into_inner()).keys.values().any(|k| k.id == id);
+        let found = self.read().keys.values().any(|k| k.id == id);
         if !found {
             return Ok(false);
         }
         self.store.delete(&format!("{KEY_APIKEY}{id}")).await?;
-        self.cache.write().unwrap_or_else(|e| e.into_inner()).keys.retain(|_, k| k.id != id);
+        self.write().keys.retain(|_, k| k.id != id);
         Ok(true)
     }
 
     fn key_principal(&self, secret: &str) -> Option<Principal> {
         let h = sha(secret.as_bytes());
-        self.cache
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .keys
-            .get(&h)
-            .map(|k| Principal::ApiKey { id: k.id.clone(), permission: k.permission })
+        self.read().keys.get(&h).map(|k| Principal::ApiKey {
+            id: k.id.clone(),
+            permission: k.permission,
+            metrics: k.metrics.clone(),
+        })
+    }
+
+    /// The principal of an API key by id (for the access check tool).
+    pub fn key_by_id(&self, id: &str) -> Option<Principal> {
+        self.read().keys.values().find(|k| k.id == id).map(|k| Principal::ApiKey {
+            id: k.id.clone(),
+            permission: k.permission,
+            metrics: k.metrics.clone(),
+        })
+    }
+
+    /// The principal of a user by name, even when disabled (for the access
+    /// check tool).
+    pub fn user_principal(&self, name: &str) -> Option<Principal> {
+        if name == ADMIN_USER {
+            return Some(Principal::Admin);
+        }
+        self.read().users.get(name).map(|u| Principal::User { name: u.user.name.clone(), admin: u.user.admin })
     }
 
     /// Identify a request from its `Authorization` header and session cookie.
@@ -423,18 +621,18 @@ impl Security {
                         .ok_or_else(|| AuthError::Unauthenticated("invalid api key".into()));
                 }
                 let fp = sha(format!("{user}\0{pass}").as_bytes());
-                let cached = self
-                    .basic_ok
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
+                let cached = lock(&self.basic_ok)
                     .get(&fp)
-                    .is_some_and(|t| t.elapsed() < BASIC_CACHE_TTL);
-                if cached {
-                    return Ok(Principal::Admin);
+                    .filter(|(_, t)| t.elapsed() < BASIC_CACHE_TTL)
+                    .map(|(u, _)| u.clone());
+                if let Some(p) = cached.and_then(|u| self.account(&u)) {
+                    return Ok(p);
                 }
-                if user == ADMIN_USER && self.verify_admin(pass).await {
-                    self.basic_ok.lock().unwrap_or_else(|e| e.into_inner()).insert(fp, Instant::now());
-                    return Ok(Principal::Admin);
+                if self.verify_hash(self.hash_of(user), pass).await
+                    && let Some(p) = self.account(user)
+                {
+                    lock(&self.basic_ok).insert(fp, (user.to_string(), Instant::now()));
+                    return Ok(p);
                 }
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 return Err(AuthError::Unauthenticated("invalid user name or password".into()));
@@ -442,23 +640,25 @@ impl Security {
             return Err(AuthError::Unauthenticated(format!("unsupported authorization scheme '{scheme}'")));
         }
         if let Some(s) = session {
-            let ok = self
-                .sessions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+            let user = lock(&self.sessions)
                 .get(&sha(s.as_bytes()))
-                .is_some_and(|t| t.elapsed() < SESSION_TTL);
-            if ok {
-                return Ok(Principal::Admin);
+                .filter(|(_, t)| t.elapsed() < SESSION_TTL)
+                .map(|(u, _)| u.clone());
+            // A deleted or disabled account's session no longer works.
+            if let Some(p) = user.and_then(|u| self.account(&u)) {
+                return Ok(p);
             }
         }
         Ok(Principal::Anonymous)
     }
 
-    /// May `p` do something that needs `need`?
+    /// May `p` do something that needs `need`? Metric-level rules are
+    /// checked separately ([`Security::check_metrics`]).
     pub fn authorize(&self, p: &Principal, need: Need) -> std::result::Result<(), AuthError> {
         let allowed = match (p, need) {
             (_, Need::Nothing) | (Principal::Admin, _) => true,
+            (Principal::User { admin, .. }, Need::Admin) => *admin,
+            (Principal::User { .. }, _) => true,
             (Principal::ApiKey { .. }, Need::Admin) => false,
             (Principal::ApiKey { permission, .. }, Need::Read) => permission.allows(Permission::Read),
             (Principal::ApiKey { permission, .. }, Need::Write) => permission.allows(Permission::Write),
@@ -469,9 +669,150 @@ impl Security {
             Ok(())
         } else if *p == Principal::Anonymous {
             Err(AuthError::Unauthenticated("authentication required".into()))
+        } else if need == Need::Admin {
+            Err(AuthError::Forbidden("this needs an administrator".into()))
         } else {
             Err(AuthError::Forbidden(format!("{need:?} access denied")))
         }
+    }
+
+    /// `p` may `perm` every metric, whatever its name (no per-metric check
+    /// needed).
+    pub fn unrestricted(&self, p: &Principal, perm: Permission) -> bool {
+        let c = self.read();
+        match p {
+            Principal::Admin | Principal::User { admin: true, .. } => true,
+            Principal::ApiKey { permission, metrics, .. } => {
+                permission.allows(perm) && (metrics.is_empty() || metrics.iter().any(|m| m == "*"))
+            }
+            Principal::Anonymous => match self.mode {
+                AccessMode::Passwordless => true,
+                AccessMode::Mixed => c.rules.is_empty(),
+                AccessMode::Authenticated => false,
+            },
+            Principal::User { name, .. } => match self.mode {
+                AccessMode::Passwordless => true,
+                AccessMode::Mixed if c.rules.is_empty() => true,
+                _ => c.rule_grants(name, "*", perm).is_some_and(|r| r.pattern == "*"),
+            },
+        }
+    }
+
+    fn metric_allowed(&self, c: &Cache, p: &Principal, metric: &str, perm: Permission) -> bool {
+        match p {
+            Principal::Admin | Principal::User { admin: true, .. } => true,
+            Principal::ApiKey { permission, metrics, .. } => {
+                permission.allows(perm) && (metrics.is_empty() || metrics.iter().any(|m| pattern_matches(m, metric)))
+            }
+            Principal::Anonymous => match self.mode {
+                AccessMode::Passwordless => true,
+                AccessMode::Mixed => !c.protected(metric),
+                AccessMode::Authenticated => false,
+            },
+            Principal::User { name, .. } => {
+                let open = match self.mode {
+                    AccessMode::Passwordless => true,
+                    AccessMode::Mixed => !c.protected(metric),
+                    AccessMode::Authenticated => false,
+                };
+                open || c.rule_grants(name, metric, perm).is_some()
+            }
+        }
+    }
+
+    /// May `p` `perm` every one of `metrics`? The error names the first
+    /// metric refused.
+    pub fn check_metrics<'a>(
+        &self,
+        p: &Principal,
+        metrics: impl IntoIterator<Item = &'a str>,
+        perm: Permission,
+    ) -> std::result::Result<(), AuthError> {
+        if self.unrestricted(p, perm) {
+            return Ok(());
+        }
+        let c = self.read();
+        let mut seen = std::collections::HashSet::new();
+        for m in metrics {
+            if seen.insert(m) && !self.metric_allowed(&c, p, m, perm) {
+                let what = if perm == Permission::Write { "write to" } else { "read" };
+                return Err(if *p == Principal::Anonymous {
+                    AuthError::Unauthenticated(format!("metric '{m}' is protected: sign in to {what} it"))
+                } else {
+                    AuthError::Forbidden(format!("no permission to {what} metric '{m}'"))
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The metrics of `names` that `p` may read.
+    pub fn readable(&self, p: &Principal, mut names: Vec<String>) -> Vec<String> {
+        if !self.unrestricted(p, Permission::Read) {
+            let c = self.read();
+            names.retain(|m| self.metric_allowed(&c, p, m, Permission::Read));
+        }
+        names
+    }
+
+    /// Explain what `p` may do with `metric`: `(read, write, why)`.
+    pub fn explain(&self, p: &Principal, metric: &str) -> (bool, bool, String) {
+        let c = self.read();
+        let read = self.metric_allowed(&c, p, metric, Permission::Read);
+        let write = self.metric_allowed(&c, p, metric, Permission::Write);
+        let rule = |perm| match p {
+            Principal::User { name, .. } => c
+                .rule_grants(name, metric, perm)
+                .map(|r| format!("rule '{}' for {} ({:?})", r.pattern, r.subject, r.permission).to_lowercase()),
+            _ => None,
+        };
+        let open = match self.mode {
+            AccessMode::Passwordless => "the access mode is passwordless, so every metric is open".to_string(),
+            AccessMode::Mixed if !c.protected(metric) => {
+                "no rule names this metric, so in mixed mode it is open to everyone".to_string()
+            }
+            AccessMode::Mixed => "rules name this metric, so it is protected".to_string(),
+            AccessMode::Authenticated => "authenticated mode: only rules grant access".to_string(),
+        };
+        let why = match p {
+            Principal::Admin => "the built-in admin may do everything".to_string(),
+            Principal::User { admin: true, .. } => "administrators may do everything".to_string(),
+            Principal::ApiKey { permission, metrics, .. } => {
+                let scope = if metrics.is_empty() {
+                    "every metric".to_string()
+                } else {
+                    format!("metrics matching {}", metrics.join(", "))
+                };
+                format!("the key allows {permission:?} on {scope}").to_lowercase()
+            }
+            Principal::Anonymous => open,
+            Principal::User { .. } => match (rule(Permission::Read), rule(Permission::Write)) {
+                (Some(r), Some(w)) if r == w => format!("granted by {r}"),
+                (Some(r), Some(w)) => format!("read granted by {r}; write granted by {w}"),
+                (Some(r), None) => format!("read granted by {r}; {open}"),
+                (None, Some(w)) => format!("write granted by {w}; {open}"),
+                (None, None) => format!("no rule for this user or its groups matches; {open}"),
+            },
+        };
+        (read, write, why)
+    }
+
+    /// Record an audit event (also logged under the `audit` target). A
+    /// failure to store it is logged, never returned.
+    pub async fn audit(&self, e: AuditEvent) {
+        tracing::info!(
+            target: "audit",
+            actor = %e.actor, action = %e.action, target_name = %e.target,
+            outcome = e.outcome.as_str(), detail = %e.detail, source = %e.source,
+            "audit"
+        );
+        if let Err(err) = self.audit.append(&e).await {
+            tracing::error!(error = %err, action = %e.action, "audit event could not be stored");
+        }
+    }
+
+    pub async fn audit_events(&self, q: &AuditQuery) -> Result<Vec<AuditEvent>> {
+        self.audit.query(q).await
     }
 }
 
@@ -501,7 +842,7 @@ mod tests {
         let basic = format!("Basic {}", STANDARD.encode("admin:correct horse battery"));
         assert_eq!(s.authenticate(Some(&basic), None).await.unwrap(), Principal::Admin);
 
-        s.change_password("correct horse battery", "another long password").await.unwrap();
+        s.change_password(&Principal::Admin, "correct horse battery", "another long password").await.unwrap();
         assert_eq!(s.authenticate(None, Some(&session)).await.unwrap(), Principal::Anonymous, "sessions ended");
         assert!(s.authenticate(Some(&basic), None).await.is_err(), "basic cache cleared");
         s.logout(&session);
@@ -517,8 +858,8 @@ mod tests {
         assert!(matches!(s.authorize(&Principal::Anonymous, Need::Read), Err(AuthError::Unauthenticated(_))));
         assert!(s.authorize(&Principal::Anonymous, Need::Nothing).is_ok());
 
-        let (ro, ro_secret) = s.create_key("dashboards", Permission::Read).await.unwrap();
-        let (_, rw_secret) = s.create_key("collector", Permission::ReadWrite).await.unwrap();
+        let (ro, ro_secret) = s.create_key("dashboards", Permission::Read, vec![]).await.unwrap();
+        let (_, rw_secret) = s.create_key("collector", Permission::ReadWrite, vec![]).await.unwrap();
         assert!(ro.sha256.is_empty(), "hash not returned");
         let p = s.authenticate(Some(&format!("Bearer {ro_secret}")), None).await.unwrap();
         assert!(s.authorize(&p, Need::Read).is_ok());
@@ -536,13 +877,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn key_limited_to_patterns() {
+        let s = sec(AccessMode::Authenticated).await;
+        let (_, secret) = s.create_key("line 1", Permission::Write, vec!["plant1.line1.*".into()]).await.unwrap();
+        let p = s.authenticate(Some(&format!("Bearer {secret}")), None).await.unwrap();
+        assert!(!s.unrestricted(&p, Permission::Write));
+        assert!(s.check_metrics(&p, ["plant1.line1.temp", "plant1.line1.speed"], Permission::Write).is_ok());
+        let e = s.check_metrics(&p, ["plant1.line1.temp", "plant1.line2.temp"], Permission::Write).unwrap_err();
+        assert_eq!(e, AuthError::Forbidden("no permission to write to metric 'plant1.line2.temp'".into()));
+        assert!(s.check_metrics(&p, ["plant1.line1.temp"], Permission::Read).is_err(), "write-only key");
+    }
+
+    #[tokio::test]
     async fn records_survive_reopen() {
         let store: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
         let s = Security::open(AccessMode::Authenticated, store.clone()).await;
         s.setup(&s.setup_token().unwrap(), "correct horse battery").await.unwrap();
-        s.create_key("k", Permission::Write).await.unwrap();
+        s.create_key("k", Permission::Write, vec!["a.*".into()]).await.unwrap();
         let s2 = Security::open(AccessMode::Authenticated, store).await;
         assert!(s2.admin_set() && s2.setup_token().is_none());
         assert!(s2.login("admin", "correct horse battery").await.is_ok());
+        assert_eq!(s2.list_keys()[0].metrics, vec!["a.*".to_string()]);
     }
 }

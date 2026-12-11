@@ -12,6 +12,8 @@ pub mod json;
 /// longer strings would be rejected by the backend after the write was
 /// acknowledged.
 pub const MAX_NAME_BYTES: usize = 4096;
+/// Longest text value, in bytes.
+pub const MAX_TEXT_BYTES: usize = 65_536;
 /// Most tags on one series.
 pub const MAX_TAGS: usize = 256;
 

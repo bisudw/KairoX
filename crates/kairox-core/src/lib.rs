@@ -3,6 +3,7 @@
 //! Nothing in here knows about HTTP, Cassandra or the network. Keep it small
 //! and dependency-light so every other crate can depend on it.
 
+pub mod settings;
 pub mod time;
 
 use serde::{Deserialize, Serialize};
@@ -18,21 +19,36 @@ pub type Timestamp = i64;
 
 /// A data point value.
 ///
-/// Phase 1 keeps KairosDB's numeric types. Strings, booleans and states
-/// (historian feature, phase 2) will be added here.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// KairosDB's numeric types plus, for historian data, booleans and text
+/// (strings and named states). Text is shared (`Arc<str>`), so cloning a
+/// value never copies the string.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Value {
     Long(i64),
     Double(f64),
+    Bool(bool),
+    Text(std::sync::Arc<str>),
 }
 
 impl Value {
-    pub fn as_f64(self) -> f64 {
+    /// The number this value stands for: booleans are 0 or 1, text is NaN.
+    pub fn as_f64(&self) -> f64 {
         match self {
-            Value::Long(v) => v as f64,
-            Value::Double(v) => v,
+            Value::Long(v) => *v as f64,
+            Value::Double(v) => *v,
+            Value::Bool(b) => f64::from(u8::from(*b)),
+            Value::Text(_) => f64::NAN,
         }
+    }
+
+    /// Long, double or boolean: usable by numeric aggregators.
+    pub fn is_numeric(&self) -> bool {
+        !matches!(self, Value::Text(_))
+    }
+
+    pub fn text(s: &str) -> Value {
+        Value::Text(s.into())
     }
 }
 
@@ -78,21 +94,31 @@ impl Quality {
 }
 
 /// One point of one series.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Point {
+    /// The source timestamp: when the value was measured. Series are
+    /// ordered and queried by it.
     pub ts: Timestamp,
     pub value: Value,
     pub quality: Quality,
+    /// The server timestamp, when known: when a server (an OPC UA server,
+    /// a connector or KairoX itself) received the value. Stored as given.
+    pub server_ts: Option<Timestamp>,
 }
 
 impl Point {
     /// A point with good quality.
     pub fn new(ts: Timestamp, value: Value) -> Point {
-        Point { ts, value, quality: Quality::Good }
+        Point { ts, value, quality: Quality::Good, server_ts: None }
     }
 
     pub fn with_quality(ts: Timestamp, value: Value, quality: Quality) -> Point {
-        Point { ts, value, quality }
+        Point { ts, value, quality, server_ts: None }
+    }
+
+    pub fn at_server(mut self, server_ts: Option<Timestamp>) -> Point {
+        self.server_ts = server_ts;
+        self
     }
 }
 

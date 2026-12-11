@@ -6,8 +6,106 @@ All notable changes to KairoX are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A query with a time, value or bin grouper that matches no data returns no
+  results, as KairosDB does (it returned one empty result).
+
 ### Added
 
+- Annotations: notes on a moment or span, on one metric or all, with labels
+  and series tags (`/api/v1/annotations`); the Explorer draws them on the
+  chart, has a Note button, and its table shows text and boolean values.
+- Corrections that keep originals: `POST /api/v1/datapoints/corrections`
+  replaces values and records the old ones with who, when and why;
+  `.../corrections/query` reads the history.
+- Source and server timestamps: a value can carry a server timestamp
+  (fourth element or `server_timestamp`), optionally stamped with the receive
+  time (`stamp_server_time`); `include_server_time` returns it; exports keep it.
+- String, boolean and state values: write `true`/`false` or text such as
+  `"RUNNING"`; `"type": "string"` keeps numeric strings as text. Stored in
+  the WAL, memory and Cassandra; exports keep the type; the Explorer plots
+  states as steps.
+- Historian aggregates: `twa` (time-weighted average), `interpolate`,
+  `at_time` and `duration_in_state`, with linear or step interpolation.
+- Users and groups: local accounts (administrator or user) that sign in to
+  the UI or use HTTP Basic, managed under Security > Users and Groups.
+- Metric access rules: a user or group may read, write or both on metrics
+  matching an exact name, `prefix.*` or a glob. Mixed mode protects only
+  metrics a rule names; authenticated mode allows only what rules grant.
+  `POST /api/v1/acl/check` (and Test access in the UI) explains an answer.
+- API keys can be limited to metric patterns.
+- Audit log: changes, sign-ins, failed sign-ins and refused requests, in
+  `kairos_security.audit_log` (`audit_retention_days`, default 365) or a
+  rotated file on the memory backend; `GET /api/v1/audit` and Security >
+  Audit log with filters and CSV download.
+- Security is a section with a side menu, one sub-page per part.
+- Settings page and API: every server setting can be viewed and changed in
+  the web UI (admin only), one side-menu page per group, with search, plain
+  help text, defaults, "changed" badges, reset to default, validation with
+  per-field messages and a "restart required" banner. `GET /api/v1/settings`
+  serves the schema and current values (secrets masked), `PATCH` checks and
+  saves (all or nothing), `POST /api/v1/settings/reset` restores defaults,
+  `POST /api/v1/settings/actions/{id}` runs a section button such as
+  "Test connection" for job storage with unsaved values. Changes are saved
+  per node in `<data_dir>/settings.json`; precedence is defaults < config
+  file < UI changes < environment variables. Query slots, the query wait
+  limit and the clock drift threshold apply at once; the rest on restart.
+- Job files in object storage: set `[jobs] storage` to `s3://bucket/folder`,
+  `az://container/folder`, `gs://bucket/folder` or a directory, with
+  credentials in `[jobs.storage_options]` or the provider's environment
+  variables (`KAIROX_JOBS_STORAGE` overrides the location). Finished files
+  are uploaded there, downloads stream from there and expiry deletes them.
+  `GET /api/v1/jobs/storage/test` (admin) writes, reads and deletes a test
+  file and says what is wrong in plain words (bucket not found, access
+  denied, cannot reach the service). Jobs show their `location`.
+- Encrypted exports: give an export (or an export schedule) a `passphrase`
+  and its files are encrypted (`.kxenc`, AES-256-GCM in 64 KiB chunks under
+  an Argon2id key). Imports recognise encrypted files and take the
+  passphrase in the `X-Passphrase` header; a missing or wrong passphrase is
+  refused with a clear message. An `import` job can read a file straight
+  from job storage (`{"type": "import", "source": "<job id>/<file>"}`).
+- Connector API: a gRPC endpoint (`kairox.connector.v1`, `proto/`) for
+  out-of-process connectors, off by default (`[connectors] enabled`, listen
+  `127.0.0.1:8090`, optional TLS). Connectors authenticate with an API key
+  with write permission; batches are acknowledged one by one (OK, RETRY when
+  storage is unavailable, REJECTED when invalid) and go through the same
+  ingest path as `POST /api/v1/datapoints`. `kairox-connector-sdk` is the
+  Rust client: connect, send, flush; batching, backpressure, retries and
+  reconnect; a `random_walk` example. `kairox_connector_*` metrics.
+  Connectors send boolean and text values and server timestamps, and metric
+  access rules apply to them as to REST writes.
+- Import from KairosDB: an `import_kairosdb` job copies a KairosDB 1.x
+  keyspace (same or another Cassandra cluster) into KairoX, with prefix and
+  time filters, renaming and a dry run; also on the Jobs page.
+- Query cache: `cache_time` works as in KairosDB. Reads are cached per metric,
+  range as written, time zone and tags, in memory up to `query_cache_points`
+  (default 2 million). Deletes drop the metric's entries.
+- Kill query: `GET /api/v1/queries` lists running queries and
+  `DELETE /api/v1/queries/{id}` cancels one (admin). Cache counters in `/metrics`.
+- One query reads at most 16 of its metrics at once.
+- Split reads (opt-in): `split_reads = true` under `[storage.cassandra]`, or
+  `"split_reads": true` in a query, reads each series as `split_slices` time
+  slices side by side and joins them in order before aggregating. All golden
+  cases give the same answers on Cassandra with it off and on.
+- 128 more golden cases recorded from KairosDB 1.3: ten meters on two sites
+  and three feeders, with tag filters, group by (tag, several tags, time,
+  value, bin, tag + time) and aggregators in combination, partial ranges, a
+  time zone and a three-metric query. `energy_meter.py --meters 10` makes a
+  ten-meter month for benchmarks.
+- Query replies are built without copying every value array twice (the same
+  bytes as before, measured on 17 queries); less CPU and memory on big replies.
+- Queries read the metrics of one query, and the 3-week rows of one series,
+  side by side, with 20,000-row pages. A month of 5 metrics went from about
+  1.6 s to 0.23 s on the test server. `tests/bench/compare_kairosdb.py` times
+  KairoX against KairosDB 1.3 on the same Cassandra.
+- A new web UI design (docs/design-spec.md): a glass theme in lavender, pink-red and
+  orange with dark and light modes, a top menu, a full-screen sign-in page, and
+  pages that fit the window. A new Overview page shows ingest and query load and
+  the host's CPU, memory and disk, from the new `GET /api/v1/stats`. The query
+  explorer moved to `/query` with a collapsible query panel, searchable pickers,
+  repeatable Group by (tag, time, value), Aggregators and Tags rows, an
+  aggregator picker and a time-range menu.
 - Background jobs (`kairox-jobs`, ADR 0011) with a Jobs page in the UI:
   exports to JSON lines (KairosDB's export format), CSV or Parquet with
   zstd or gzip and a checksum manifest; imports of those files, KairosDB

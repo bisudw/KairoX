@@ -1,0 +1,84 @@
+# Test server: three containers, cassandra (Cassandra 5), kairox (this
+# checkout, port 8080) and kairosdb (KairosDB 1.3 on the same Cassandra,
+# port 18080) for side-by-side comparisons. Not a production setup: Cassandra has no
+# authentication, so keep the server on a private network.
+#
+#   echo HOST_IP=<the server's address> > .env
+#   docker compose up -d --build
+#
+# Cassandra uses the host network and announces HOST_IP, because the
+# driver connects to the address Cassandra announces, not the container's.
+# Tests: KAIROX_TEST_CASSANDRA=<host>:9042
+# Benchmark: python3 tests/bench/compare_kairosdb.py <energy csv>
+services:
+  cassandra:
+    # Stock cassandra:5.0.7 plus the settings in Dockerfile.cassandra
+    # (CASSANDRA-TUNING.md). To undo, replace build/image with
+    # `image: cassandra:5.0.7` and recreate the container.
+    build:
+      context: .
+      dockerfile: Dockerfile.cassandra
+    image: cassandra:5.0.7-tuned
+    container_name: cassandra
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      CASSANDRA_LISTEN_ADDRESS: ${HOST_IP:?set HOST_IP in .env}
+      CASSANDRA_BROADCAST_RPC_ADDRESS: ${HOST_IP}
+      CASSANDRA_RPC_ADDRESS: 0.0.0.0
+      CASSANDRA_CLUSTER_NAME: kairox-test
+      CASSANDRA_DC: dc_write
+      CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
+      MAX_HEAP_SIZE: 2G
+      HEAP_NEWSIZE: 400M
+    volumes:
+      # CASSANDRA_DATA in .env puts the data on a host folder (an SSD, say).
+      - ${CASSANDRA_DATA:-cassandra-data}:/var/lib/cassandra
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh $$CASSANDRA_LISTEN_ADDRESS -e 'describe keyspaces' || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+
+  # KairosDB 1.3 storing in the same Cassandra (keyspace kairosdb), on
+  # port 18080, to compare with KairoX on the same data. Golden cases are
+  # recorded against a throwaway H2 KairosDB instead: tests/golden/README.md.
+  kairosdb:
+    build:
+      context: .
+      dockerfile: Dockerfile.kairosdb
+    image: kairosdb:1.3.0
+    container_name: kairosdb
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      CASSANDRA_HOST: ${HOST_IP}
+    depends_on:
+      cassandra:
+        condition: service_healthy
+
+  # KairoX itself, built from this checkout, on port 8080. Passwordless
+  # (the sample config): anyone who can reach it reads and writes. Set the
+  # admin password with the setup token from `docker compose logs kairox`.
+  kairox:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: kairox:test
+    container_name: kairox
+    restart: unless-stopped
+    # Host network like kairosdb, so benchmarks reach both the same way.
+    network_mode: host
+    environment:
+      RUST_LOG: info
+      KAIROX_CASSANDRA: ${HOST_IP}:9042
+      KAIROX_LISTEN: 0.0.0.0:8080
+    volumes:
+      - kairox-data:/var/lib/kairox
+    depends_on:
+      cassandra:
+        condition: service_healthy
+
+volumes:
+  cassandra-data:
+  kairox-data:

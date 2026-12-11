@@ -43,6 +43,10 @@ real KairosDB 1.3.0 check that the answers match.
 | `trim` | point | `trim` | Drops the first, last or both points |
 | `gaps` | other | `sampling`, `trim` | Points unchanged, plus a `null` at the start of each empty bucket |
 | `save_as` | other | `metric_name`, `tags`, `add_saved_from` | Points unchanged; also writes them to another metric |
+| `twa` | historian | `sampling`, `interpolation` | Time-weighted average of the bucket |
+| `interpolate` | historian | `sampling`, `interpolation` | The value at each bucket start |
+| `at_time` | historian | `sampling` | The last value at or before each bucket start |
+| `duration_in_state` | historian | `sampling`, `state`, `unit` | Time the value equalled `state` in the bucket |
 
 ## Range aggregators
 
@@ -190,9 +194,38 @@ data is kept according to the keyspace retention.
 { "name": "save_as", "metric_name": "boiler.temp.hourly" }
 ```
 
-## Coming in phase 2
+## Historian aggregates (KairoX)
 
-- Historian aggregates: time-weighted average (`twa`), `interpolate`,
-  `at_time` and `duration_in_state`, for process data where the time a value
-  was held matters more than how many samples were taken
-- Aggregators for string, boolean and state values
+For process data, the time a value was held matters more than how many
+samples were taken: a sensor that reports every second while a pump runs
+and every minute while it is idle makes `avg` lean toward the running
+value. These four weigh by time instead. All need a `sampling`; results
+are stamped with the bucket start, and buckets follow the same rules as
+the range aggregators.
+
+| Aggregator | Result per bucket |
+|---|---|
+| `twa` | Area under the line divided by the time the data covers in the bucket. A bucket edge between two points uses the value interpolated there |
+| `interpolate` | The value at the bucket start, from the points before and after it |
+| `at_time` | The value at the bucket start, holding the last point at or before it; keeps the value's type, so it works for states |
+| `duration_in_state` | How long the value equalled `state` (a number, boolean or state name) in the bucket, in `unit` (default milliseconds). Each value holds until the next point; the last one until the query end |
+
+`interpolation` is `linear` (default) or `step` (a value holds until the
+next point: right for set points and on/off signals).
+
+Nothing is extrapolated, and only points inside the query range are used:
+start the query a little earlier when the value just before the first
+bucket matters. Points with bad quality are left out first, as for every
+aggregator.
+
+```json
+{ "name": "duration_in_state", "state": 1, "unit": "minutes",
+  "sampling": { "value": 1, "unit": "days" } }
+```
+
+## Strings, booleans and states
+
+Numeric aggregators count booleans as 0 and 1 and skip text values.
+`count`, `first`, `last`, `gaps`, `trim`, `save_as`, `at_time` and
+`duration_in_state` take text as it is; `duration_in_state` matches
+`"state": "RUNNING"` against text and `"state": true` against booleans.

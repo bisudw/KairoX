@@ -1,7 +1,9 @@
 # KairoX node configuration. Installed as /etc/kairox/kairox.toml.
 # Environment variables override: KAIROX_LISTEN, KAIROX_ADMIN_LISTEN,
 # KAIROX_DATA_DIR, KAIROX_CASSANDRA (comma-separated contact points; selects
-# the cassandra backend), KAIROX_ACCESS_MODE, KAIROX_UI_DIR.
+# the cassandra backend), KAIROX_ACCESS_MODE, KAIROX_UI_DIR, KAIROX_JOBS_STORAGE.
+# Changes made on the web UI's Settings page are saved in <data_dir>/settings.json
+# and win over this file; environment variables win over both.
 
 [node]
 # ingest | query | coordinator | all
@@ -24,6 +26,8 @@ listen = "0.0.0.0:8080"
 # Log a warning and count points timestamped more than this many seconds
 # ahead of the server clock (kairox_future_points_total).
 # max_clock_drift_secs = 300
+# query_cache_points = 2000000        # cache_time cache size; 0 turns it off
+# stamp_server_time = false          # give values without a server timestamp the receive time
 
 # HTTPS. PEM files; the certificate file holds the chain. Send SIGHUP to
 # reload after renewing (systemctl reload kairox).
@@ -45,6 +49,8 @@ backend = "memory"
 # username = "kairox"
 # password = "..."
 # concurrency = 256
+# split_reads = false                # read long ranges as parallel time slices
+# split_slices = 4
 # request_timeout_ms = 12000
 # security_keyspace = "kairos_security"   # admin password and API key hashes
 # [storage.cassandra.tls]
@@ -70,11 +76,33 @@ points_per_sec = 500000               # per job, so jobs never crowd out ingest 
 retention_days = 7                    # finished jobs and their files are deleted after this
 run_schedules = true                  # with several nodes, true on one node only
 run_rollups = true                    # roll-up tasks; with several nodes, true on one node only
+# Keep finished job files in object storage instead of dir (any node can then serve them):
+# storage = "s3://bucket/folder"      # or az://container/folder, gs://bucket/folder, /mnt/share/kairox
+# [jobs.storage_options]              # else AWS_*, AZURE_STORAGE_*, GOOGLE_* env vars or the machine's role
+# region = "eu-west-1"
+# access_key_id = "..."
+# secret_access_key = "..."
+# endpoint = "http://minio:9000"      # S3-compatible storage; add allow_http = "true" for plain http
+# account_name = "..."                # Azure
+# account_key = "..."                 # Azure
+# service_account_key = "..."         # GCS, the JSON key
 
 [security]
 # passwordless: anyone who can reach the port reads and writes (KairosDB behaviour)
-# mixed:        same as passwordless until per-metric ACLs arrive (phase 2)
-# authenticated: every data request needs an API key or the admin password
+# mixed:        open, except metrics named by an access rule (Security > Metric access)
+# authenticated: every data request needs a user or API key; rules grant access
 # The admin password is always required for admin pages and APIs. On first
 # start a setup token is written to the log; enter it in the web UI.
 access_mode = "passwordless"
+# Days audit events are kept in Cassandra.
+audit_retention_days = 365
+# Memory backend: size of audit.jsonl in data_dir before it is rotated.
+audit_file_mb = 64
+
+# gRPC endpoint for connectors (OPC UA, MQTT, ...; docs/connectors.md).
+# Connectors authenticate with an API key that has write permission.
+[connectors]
+enabled = false
+listen = "127.0.0.1:8090"             # this host only; 0.0.0.0:8090 for connectors elsewhere
+# tls = { cert_file = "/etc/kairox/tls/server.pem", key_file = "/etc/kairox/tls/server.key" }
+max_batch_points = 50000              # most points in one write batch

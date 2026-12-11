@@ -6,6 +6,9 @@
 //! | Point  | `diff` `div` `filter` `rate` `sampler` `scale` `score` `sma` `trim`          |
 //! | Other  | `gaps` (null markers for empty buckets), `save_as` (writes the result to a new metric) |
 //!
+//! KairoX adds the historian aggregates `twa`, `interpolate`, `at_time` and
+//! `duration_in_state` (see [`crate::historian`]).
+//!
 //! A gap marker is a `Double(NaN)`, which serializes as JSON `null`;
 //! ingestion never stores NaN, so it cannot be confused with data.
 //!
@@ -22,6 +25,7 @@
 //! GUESS markers below are behaviours to confirm with the golden tests
 //! against KairosDB 1.3.
 
+use crate::historian::{self, Interp};
 use crate::time::{Buckets, CalUnit, Step, Tz, anchor_unit, floor_to, parse_tz};
 use kairox_core::{RelTime, TimeUnit, Value};
 use serde::Deserialize;
@@ -76,6 +80,10 @@ pub struct AggregatorSpec {
     pub ttl: Option<i64>,
     /// `save_as`: add a `saved_from` tag (default true).
     pub add_saved_from: Option<bool>,
+    /// `twa` and `interpolate`: `linear` (default) or `step`.
+    pub interpolation: Option<String>,
+    /// `duration_in_state`: the state value to time.
+    pub state: Option<J>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -175,7 +183,27 @@ pub enum Aggregator {
         first: bool,
         last: bool,
     },
+    /// Historian aggregates: `twa`, `interpolate` / `at_time`, `duration_in_state`.
+    Historian {
+        kind: Historian,
+        step: Step,
+        anchor: CalUnit,
+        tz: Tz,
+    },
 }
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Historian {
+    Twa(Interp),
+    Interpolate(Interp),
+    /// The last value at or before each bucket start, of any type.
+    AtTime,
+    /// State value, unit in ms.
+    DurationInState(Value, f64),
+}
+
+/// KairoX's historian aggregates.
+pub const HISTORIAN: [&str; 4] = ["at_time", "duration_in_state", "interpolate", "twa"];
 
 /// The aggregators that cut the series into buckets.
 pub const RANGE: [&str; 10] =
@@ -313,6 +341,37 @@ impl Aggregator {
                     add_saved_from: spec.add_saved_from.unwrap_or(true),
                 }));
             }
+            "twa" | "interpolate" | "at_time" | "duration_in_state" => {
+                let interp = match spec.interpolation.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    None | Some("linear") => Interp::Linear,
+                    Some("step") => Interp::Step,
+                    Some(o) => return Err(format!("interpolation must be linear or step, not '{o}'")),
+                };
+                let kind = match spec.name.as_str() {
+                    "twa" => Historian::Twa(interp),
+                    "interpolate" => Historian::Interpolate(interp),
+                    "at_time" => Historian::AtTime,
+                    _ => {
+                        let state = match &spec.state {
+                            Some(J::String(s)) => Value::text(s),
+                            Some(J::Bool(b)) => Value::Bool(*b),
+                            Some(n @ J::Number(_)) => Value::Double(number(n).unwrap_or(f64::NAN)),
+                            _ => return Err("state must be a number, a boolean or a string".into()),
+                        };
+                        Historian::DurationInState(state, spec.unit.map_or(1.0, |u| u.millis() as f64))
+                    }
+                };
+                let sampling = spec.sampling.ok_or_else(|| format!("{} needs a sampling", spec.name))?;
+                if sampling.value <= 0 {
+                    return Err("sampling value must be greater than 0".into());
+                }
+                return Ok(Aggregator::Historian {
+                    kind,
+                    step: Step::new(sampling, &tz)?,
+                    anchor: anchor_unit(sampling.unit),
+                    tz,
+                });
+            }
             "gaps" => {
                 let sampling = spec.sampling.unwrap_or(RelTime { value: 1, unit: TimeUnit::Milliseconds });
                 return Ok(Aggregator::Gaps {
@@ -351,13 +410,40 @@ impl Aggregator {
     pub fn marker_estimate(&self, start: i64, end: i64) -> i64 {
         match self {
             Aggregator::Gaps { step, .. } => (end - start) / step.approx_ms().max(1),
+            // One output per bucket even without data in it.
+            Aggregator::Historian {
+                kind: Historian::Interpolate(_) | Historian::AtTime | Historian::DurationInState(..),
+                step,
+                ..
+            } => (end - start) / step.approx_ms().max(1),
             _ => 0,
         }
+    }
+
+    /// Whether the aggregator takes text values as they are. The others
+    /// work on numbers (booleans count as 0 and 1) and skip text points.
+    pub fn takes_text(&self) -> bool {
+        matches!(
+            self,
+            Aggregator::Range { kind: RangeKind::Count | RangeKind::First | RangeKind::Last, .. }
+                | Aggregator::Gaps { .. }
+                | Aggregator::SaveAs(_)
+                | Aggregator::Trim { .. }
+                | Aggregator::Historian { kind: Historian::AtTime | Historian::DurationInState(..), .. }
+        )
     }
 
     /// Apply to points sorted by timestamp; output is sorted too. `gaps`
     /// marks buckets up to `query_end`.
     pub fn apply(&self, points: &[(i64, Value)], query_start: i64, query_end: i64) -> Vec<(i64, Value)> {
+        if !self.takes_text() && points.iter().any(|p| !p.1.is_numeric()) {
+            let numeric: Vec<(i64, Value)> = points.iter().filter(|p| p.1.is_numeric()).cloned().collect();
+            return self.apply_to(&numeric, query_start, query_end);
+        }
+        self.apply_to(points, query_start, query_end)
+    }
+
+    fn apply_to(&self, points: &[(i64, Value)], query_start: i64, query_end: i64) -> Vec<(i64, Value)> {
         match self {
             Aggregator::Range { kind, step, anchor, tz, align_start, align_end } => {
                 let origin = floor_to(*anchor, tz, query_start);
@@ -366,8 +452,8 @@ impl Aggregator {
             Aggregator::Diff => {
                 points.windows(2).map(|w| (w[1].0, Value::Double(w[1].1.as_f64() - w[0].1.as_f64()))).collect()
             }
-            Aggregator::Div(d) => points.iter().map(|&(t, v)| (t, Value::Double(v.as_f64() / *d))).collect(),
-            Aggregator::Scale(f) => points.iter().map(|&(t, v)| (t, Value::Double(v.as_f64() * *f))).collect(),
+            Aggregator::Div(d) => points.iter().map(|(t, v)| (*t, Value::Double(v.as_f64() / *d))).collect(),
+            Aggregator::Scale(f) => points.iter().map(|(t, v)| (*t, Value::Double(v.as_f64() * *f))).collect(),
             // GUESS: pairs with equal timestamps are skipped (no infinite rates).
             Aggregator::Rate(per) => points
                 .windows(2)
@@ -382,12 +468,12 @@ impl Aggregator {
                 .filter(|w| w[1].0 != w[0].0)
                 .map(|w| (w[1].0, Value::Double(w[1].1.as_f64() * *per / (w[1].0 - w[0].0) as f64)))
                 .collect(),
-            Aggregator::Filter(op, t) => points.iter().filter(|p| !op.matches(p.1.as_f64(), *t)).copied().collect(),
+            Aggregator::Filter(op, t) => points.iter().filter(|p| !op.matches(p.1.as_f64(), *t)).cloned().collect(),
             Aggregator::SaveAs(_) => points.to_vec(),
             Aggregator::Score { thresholds, descending } => points
                 .iter()
-                .map(|&(t, v)| {
-                    let x = v.as_f64();
+                .map(|(t, v)| {
+                    let (t, x) = (*t, v.as_f64());
                     let n = thresholds.iter().filter(|(th, inf)| if *inf { x >= *th } else { x > *th }).count();
                     let s = if *descending { thresholds.len() - n } else { n };
                     (t, Value::Double(s as f64))
@@ -396,7 +482,8 @@ impl Aggregator {
             Aggregator::Sma(size) => {
                 let mut out = Vec::with_capacity(points.len());
                 let mut sum = 0.0;
-                for (i, &(t, v)) in points.iter().enumerate() {
+                for (i, (t, v)) in points.iter().enumerate() {
+                    let t = *t;
                     sum += v.as_f64();
                     if i >= *size {
                         sum -= points[i - size].1.as_f64();
@@ -418,6 +505,17 @@ impl Aggregator {
                 let from = usize::from(*first).min(points.len());
                 let to = points.len().saturating_sub(usize::from(*last)).max(from);
                 points[from..to].to_vec()
+            }
+            Aggregator::Historian { kind, step, anchor, tz } => {
+                let b = Buckets::new(step.clone(), floor_to(*anchor, tz, query_start));
+                match kind {
+                    Historian::Twa(i) => historian::twa(points, &b, *i),
+                    Historian::Interpolate(i) => historian::interpolate(points, &b, *i, query_end),
+                    Historian::AtTime => historian::at_time(points, &b, query_end),
+                    Historian::DurationInState(state, per) => {
+                        historian::duration_in_state(points, &b, state, *per, query_end)
+                    }
+                }
             }
             Aggregator::Gaps { step, anchor, tz, trim } => {
                 let b = Buckets::new(step.clone(), floor_to(*anchor, tz, query_start));
@@ -493,8 +591,8 @@ fn reduce(bucket: &[(i64, Value)], kind: RangeKind, ts: i64, out: &mut Vec<(i64,
         RangeKind::Min => Value::Double(vals().fold(f64::INFINITY, f64::min)),
         RangeKind::Max => Value::Double(vals().fold(f64::NEG_INFINITY, f64::max)),
         RangeKind::Count => Value::Long(bucket.len() as i64),
-        RangeKind::First => bucket[0].1,
-        RangeKind::Last => bucket[bucket.len() - 1].1,
+        RangeKind::First => bucket[0].1.clone(),
+        RangeKind::Last => bucket[bucket.len() - 1].1.clone(),
         // Sample standard deviation (Welford). GUESS: 0 for a single point.
         RangeKind::Dev => {
             let (mut mean, mut m2, mut k) = (0.0f64, 0.0f64, 0.0f64);
@@ -543,8 +641,8 @@ impl Regression {
     fn fit(points: &[(i64, Value)]) -> Regression {
         let mut r = Regression { n: 0.0, sum_x: 0.0, sum_y: 0.0, sum_xx: 0.0, sum_xy: 0.0 };
         let (mut xbar, mut ybar) = (0.0f64, 0.0f64);
-        for &(t, v) in points {
-            let (x, y) = (t as f64, v.as_f64());
+        for (t, v) in points {
+            let (x, y) = (*t as f64, v.as_f64());
             if r.n == 0.0 {
                 xbar = x;
                 ybar = y;

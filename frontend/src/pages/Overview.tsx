@@ -1,0 +1,339 @@
+import { useQuery } from '@tanstack/react-query'
+import { useId, useMemo, useState } from 'react'
+import { Link, Navigate, useSearchParams } from 'react-router'
+import { api, type StatsSample } from '../api/client.ts'
+import TimeChart, { type SeriesStyle } from '../components/TimeChart.tsx'
+import { palette, useThemeName } from '../theme.ts'
+
+const RANGES = ['15m', '1h', '6h', '24h', '7d'] as const
+type Range = (typeof RANGES)[number]
+
+const fmt = (n: number) =>
+  n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : n >= 10 ? n.toFixed(0) : n.toFixed(1)
+const gb = (b: number) => (b >= 1e12 ? `${(b / 1e12).toFixed(1)} TB` : `${(b / 1e9).toFixed(1)} GB`)
+const uptime = (s: number) => {
+  const d = Math.floor(s / 86400)
+  const h = Math.floor((s % 86400) / 3600)
+  return d ? `${d}d ${h}h` : `${h}h ${Math.floor((s % 3600) / 60)}m`
+}
+
+function Ring({ pct, label }: { pct: number; label: string }) {
+  const id = useId()
+  const C = 2 * Math.PI * 32
+  const p = Math.max(0, Math.min(100, pct))
+  return (
+    <svg role="img" aria-label={`${label} ${Math.round(p)} percent used`} width="84" height="84" viewBox="0 0 84 84" className="flex-none">
+      <defs>
+        <linearGradient id={id} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#FF5C8A" />
+          <stop offset="1" stopColor="#FFB054" />
+        </linearGradient>
+      </defs>
+      <circle cx="42" cy="42" r="32" fill="none" stroke="var(--kx-track)" strokeWidth="9" />
+      <circle
+        cx="42"
+        cy="42"
+        r="32"
+        fill="none"
+        stroke={`url(#${id})`}
+        strokeWidth="9"
+        strokeLinecap="round"
+        strokeDasharray={`${((p / 100) * C).toFixed(1)} ${C.toFixed(1)}`}
+        transform="rotate(-90 42 42)"
+      />
+      <text x="42" y="47" textAnchor="middle" fontFamily="Space Grotesk, sans-serif" fontSize="18" fontWeight="700" fill="var(--kx-text)">
+        {Math.round(p)}%
+      </text>
+    </svg>
+  )
+}
+
+function Spark({ values, color }: { values: number[]; color: string }) {
+  if (values.length < 2) return <div className="kx-spark" />
+  const d =
+    'M' +
+    values
+      .map((v, i) => `${((i * 200) / (values.length - 1)).toFixed(1)} ${(40 - (Math.max(0, Math.min(100, v)) / 100) * 40).toFixed(1)}`)
+      .join(' L')
+  return (
+    <svg aria-hidden="true" viewBox="0 0 200 40" preserveAspectRatio="none" className="kx-spark">
+      <path d={d} fill="none" stroke={color} strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function Bar({ label, pct, color }: { label: string; pct: number; color: string }) {
+  return (
+    <div className="kx-bar">
+      <span className="kx-bar-label">{label}</span>
+      <span className="kx-bar-track">
+        <span style={{ width: `${Math.max(0, Math.min(100, pct))}%`, background: `linear-gradient(90deg, #8B7CF6, ${color})` }} />
+      </span>
+      <span className="kx-bar-val kx-num">{Math.round(pct)}%</span>
+    </div>
+  )
+}
+
+/** Status lines from /health/status, such as "WAL: OK (backlog 0 records, ...)". */
+function parseStatus(line: string) {
+  const [name, rest = ''] = line.split(/:\s(.*)/s)
+  const ok = rest.startsWith('OK')
+  const detail = rest.replace(/^\w+\s*/, '').replace(/^\(|\)$/g, '')
+  return { name: name.replace('Datastore-Query', 'Storage'), ok, state: rest.split(/\s/)[0] || 'unknown', detail }
+}
+
+export default function Overview() {
+  const [params] = useSearchParams()
+  const [range, setRange] = useState<Range>('1h')
+  const theme = useThemeName()
+  const p = palette(theme)
+  const stats = useQuery({ queryKey: ['stats', range], queryFn: () => api.stats(range), refetchInterval: 10_000 })
+  const metrics = useQuery({ queryKey: ['server-metrics'], queryFn: api.serverMetrics, refetchInterval: 10_000 })
+  const names = useQuery({ queryKey: ['metricnames'], queryFn: api.metricNames })
+  const health = useQuery({ queryKey: ['health-status'], queryFn: api.healthStatus, refetchInterval: 15_000 })
+  const version = useQuery({ queryKey: ['version'], queryFn: api.version })
+
+  const samples = useMemo<StatsSample[]>(() => stats.data?.samples ?? [], [stats.data])
+  const chart = useMemo(
+    () =>
+      [samples.map((s) => s.t / 1000), samples.map((s) => s.ingest), samples.map((s) => s.queries)] as [
+        number[],
+        number[],
+        number[],
+      ],
+    [samples],
+  )
+  const series = useMemo<SeriesStyle[]>(
+    () => [
+      { label: 'Ingest (points/s)', area: true },
+      { label: 'Queries (per s)', dash: true, right: true },
+    ],
+    [],
+  )
+  const format = useMemo<[(v: number) => string, (v: number) => string]>(() => [fmt, fmt], [])
+
+  // Old bookmarks of the query explorer pointed at / with ?q=.
+  if (params.get('q')) return <Navigate to={`/query?${params.toString()}`} replace />
+
+  const last = samples.at(-1)
+  const host = stats.data?.host
+  const m = metrics.data ?? {}
+  const lines = (health.data ?? []).map(parseStatus)
+  const okCount = lines.filter((l) => l.ok).length
+  const backlog = m.kairox_wal_backlog_records ?? 0
+  const latency = (() => {
+    const q = samples.reduce((n, s) => n + s.queries, 0)
+    return q > 0 ? samples.reduce((n, s) => n + s.latency_ms * s.queries, 0) / q : 0
+  })()
+  const memPct = host?.memory_total ? (host.memory_used / host.memory_total) * 100 : 0
+  const diskPct = host?.disk_total ? (host.disk_used / host.disk_total) * 100 : 0
+  const peakCpu = samples.reduce((n, s) => Math.max(n, s.cpu), 0)
+
+  const kpis = [
+    {
+      label: 'Ingest rate',
+      value: fmt(last?.ingest ?? 0),
+      unit: 'points/s',
+      note: `${fmt(m.kairox_points_received_total ?? 0)} points since start`,
+      color: p.series[0],
+    },
+    {
+      label: 'Query rate',
+      value: fmt(last?.queries ?? 0),
+      unit: 'queries/s',
+      note: latency ? `Mean query time ${latency.toFixed(0)} ms` : 'No queries in this range',
+      color: p.series[1],
+    },
+    {
+      label: 'Metrics',
+      value: names.data ? names.data.length.toLocaleString() : '…',
+      unit: names.data?.length === 1 ? 'name' : 'names',
+      note: `${fmt(m.kairox_flushed_points_total ?? 0)} points written to storage`,
+      color: p.series[2],
+    },
+    {
+      label: 'Write buffer',
+      value: backlog.toLocaleString(),
+      unit: 'records waiting',
+      note: m.kairox_backend_up === 0 ? 'Storage is not accepting writes' : 'Storage reachable',
+      color: m.kairox_backend_up === 0 ? 'var(--kx-bad)' : p.ok,
+    },
+  ]
+
+  const resources = [
+    {
+      label: 'CPU',
+      pct: host?.cpu ?? 0,
+      big: host?.cpus ? `${host.cpus} cores` : '…',
+      sub: samples.length ? `Peak ${peakCpu.toFixed(0)}% in this range` : 'Collecting…',
+      spark: samples.map((s) => s.cpu),
+      color: p.series[0],
+    },
+    {
+      label: 'Memory',
+      pct: memPct,
+      big: host?.memory_total ? `${gb(host.memory_used)} of ${gb(host.memory_total)}` : '…',
+      sub: 'Host memory in use',
+      spark: samples.map((s) => s.memory),
+      color: '#8B7CF6',
+    },
+    {
+      label: 'Disk',
+      pct: diskPct,
+      big: host?.disk_total ? `${gb(host.disk_used)} of ${gb(host.disk_total)}` : 'Unknown',
+      sub: 'Disk of the data directory',
+      spark: [] as number[],
+      color: p.series[1],
+    },
+  ]
+
+  return (
+    <div className="kx-overview">
+      <header className="kx-header">
+        <div className="d-flex flex-column gap-1 me-auto">
+          <h1 className="kx-title">Overview</h1>
+          <span className="kx-sub">
+            {version.data?.version ?? 'KairoX'}
+            {host ? ` · host up ${uptime(host.uptime_secs)}` : ''} · load is kept in memory since the server started
+          </span>
+        </div>
+        <div role="group" aria-label="Time range" className="kx-pills kx-glass">
+          {RANGES.map((r) => (
+            <button key={r} type="button" className={`kx-pill${r === range ? ' on' : ''}`} onClick={() => setRange(r)}>
+              {r}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      <div className="kx-kpis">
+        {kpis.map((k) => (
+          <div key={k.label} className="kx-glass kx-kpi">
+            <div className="kx-kpi-label">
+              <span aria-hidden="true" style={{ width: 10, height: 10, borderRadius: 3, background: k.color }} />
+              {k.label}
+            </div>
+            <div className="d-flex align-items-baseline gap-2">
+              <span className="kx-kpi-value kx-num">{k.value}</span>
+              <span className="kx-sub">{k.unit}</span>
+            </div>
+            <div className="kx-kpi-note">{k.note}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="kx-ov-grid">
+        <section className="kx-glass kx-panel kx-ov-load" aria-label="Ingest and query rate">
+          <div className="d-flex flex-wrap align-items-center gap-3">
+            <h2 className="kx-panel-title me-auto">Load · ingest and query rate</h2>
+            {stats.isError && <span className="kx-sub">Could not load: {stats.error.message}</span>}
+          </div>
+          {samples.length > 1 ? (
+            <TimeChart data={chart} series={series} format={format} />
+          ) : (
+            <div className="kx-empty">
+              <div className="fw-semibold" style={{ color: 'var(--kx-text)' }}>
+                Collecting load data
+              </div>
+              <div className="small">The server records its load every 10 seconds. The chart fills in shortly.</div>
+            </div>
+          )}
+        </section>
+
+        <section className="kx-glass kx-panel kx-ov-nodes" aria-label="Node health">
+          <div className="d-flex align-items-center px-1">
+            <h2 className="kx-panel-title me-auto">Node health</h2>
+            <Link to="/cluster" className="fw-semibold text-decoration-none" style={{ fontSize: 13 }}>
+              Open Cluster
+            </Link>
+          </div>
+          <div className="kx-health-counts">
+            <div className="kx-chip">
+              <div className="kx-count" style={{ color: 'var(--kx-ok)' }}>
+                {okCount}
+              </div>
+              <div className="kx-sub">Healthy</div>
+            </div>
+            <div className="kx-chip">
+              <div className="kx-count" style={{ color: 'var(--kx-warn)' }}>
+                {lines.length - okCount}
+              </div>
+              <div className="kx-sub">Warning</div>
+            </div>
+            <div className="kx-chip">
+              <div className="kx-count">{health.isError ? 1 : 0}</div>
+              <div className="kx-sub">Down</div>
+            </div>
+          </div>
+          <ul className="kx-node-list">
+            <li className="kx-chip kx-node">
+              <div className="d-flex align-items-center gap-2">
+                <span
+                  className="kx-dot"
+                  style={{
+                    background: health.isError ? 'var(--kx-bad)' : 'var(--kx-ok)',
+                    boxShadow: '0 0 0 3px rgba(61,220,151,.2)',
+                  }}
+                />
+                <span className="fw-semibold">This node</span>
+                <span className="kx-role">KairoX</span>
+                <span className="ms-auto fw-semibold" style={{ fontSize: 12, color: health.isError ? 'var(--kx-bad)' : 'var(--kx-ok)' }}>
+                  {health.isError ? 'Unreachable' : 'Running'}
+                </span>
+              </div>
+              <div className="d-flex gap-3">
+                <Bar label="CPU" pct={host?.cpu ?? 0} color={p.series[0]} />
+                <Bar label="RAM" pct={memPct} color={p.series[1]} />
+              </div>
+            </li>
+            {lines.map((l) => (
+              <li key={l.name} className="kx-chip kx-node">
+                <div className="d-flex align-items-center gap-2">
+                  <span
+                    className="kx-dot"
+                    style={{
+                      background: l.ok ? 'var(--kx-ok)' : 'var(--kx-warn)',
+                      boxShadow: l.ok ? '0 0 0 3px rgba(61,220,151,.2)' : '0 0 0 3px rgba(255,194,102,.25)',
+                    }}
+                  />
+                  <span className="fw-semibold">{l.name}</span>
+                  <span className="ms-auto fw-semibold" style={{ fontSize: 12, color: l.ok ? 'var(--kx-ok)' : 'var(--kx-warn)' }}>
+                    {l.ok ? 'Healthy' : l.state}
+                  </span>
+                </div>
+                {l.detail && <div className="kx-sub" style={{ fontSize: 12 }}>{l.detail}</div>}
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <div className="kx-ov-res">
+          {resources.map((g) => (
+            <section key={g.label} className="kx-glass kx-panel kx-res" aria-label={g.label}>
+              <div className="d-flex align-items-center">
+                <h2 className="kx-panel-title me-auto" style={{ fontSize: 15 }}>
+                  {g.label}
+                </h2>
+                <span className="kx-sub" style={{ fontSize: 12 }}>
+                  this host
+                </span>
+              </div>
+              <div className="d-flex align-items-center gap-3">
+                <Ring pct={g.pct} label={g.label} />
+                <div className="d-flex flex-column gap-1 min-w-0">
+                  <span className="fw-bold" style={{ fontSize: 15 }}>
+                    {g.big}
+                  </span>
+                  <span className="kx-sub" style={{ fontSize: 12.5 }}>
+                    {g.sub}
+                  </span>
+                </div>
+              </div>
+              <Spark values={g.spark} color={g.color} />
+            </section>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}

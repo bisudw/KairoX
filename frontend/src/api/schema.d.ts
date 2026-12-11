@@ -4,6 +4,109 @@
  */
 
 export interface paths {
+    "/api/v1/acl": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Metric access rules. */
+        get: operations["list_rules"];
+        put?: never;
+        /** Grant a user or group read and/or write on metrics matching a pattern. */
+        post: operations["create_rule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/acl/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** What a user, API key or anonymous client may do with one metric, and why. */
+        post: operations["check_access"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/acl/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a rule. */
+        delete: operations["delete_rule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/annotations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add an annotation. Needs write access. */
+        post: operations["create_annotation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/annotations/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Annotations that overlap a time range, by start time. */
+        post: operations["query_annotations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/annotations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete an annotation. Needs write access. */
+        delete: operations["delete_annotation"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/apikeys": {
         parameters: {
             query?: never;
@@ -39,6 +142,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Audit events, newest first (administrators only). Defaults: the last 7
+         *     days, 500 events (at most 5000).
+         */
+        get: operations["audit_log"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -48,7 +171,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Log in as admin; returns the `kairox_session` cookie. */
+        /** Sign in as admin or a local user; returns the `kairox_session` cookie. */
         post: operations["auth_login"];
         delete?: never;
         options?: never;
@@ -82,7 +205,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Change the admin password (ends every session). */
+        /** Change your own password (admin or a local user); ends your other sessions. */
         post: operations["auth_password"];
         delete?: never;
         options?: never;
@@ -152,6 +275,43 @@ export interface paths {
         put?: never;
         /** Write data points (JSON, optionally gzip). One metric object or an array. */
         post: operations["write"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datapoints/corrections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Correct values and keep the originals. The new values replace the old
+         *     ones for every query; the old ones go to the history. Needs write access.
+         */
+        post: operations["correct"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datapoints/corrections/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The correction history of a metric's series in a time range. */
+        post: operations["correction_history"];
         delete?: never;
         options?: never;
         head?: never;
@@ -243,6 +403,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Groups with their members. */
+        get: operations["list_groups"];
+        put?: never;
+        /** Create a group. */
+        post: operations["create_group"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/groups/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Change a group's description. */
+        put: operations["update_group"];
+        post?: never;
+        /** Delete a group, its rules and its memberships. */
+        delete: operations["delete_group"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/health/check": {
         parameters: {
             query?: never;
@@ -287,7 +483,7 @@ export interface paths {
         /** Your jobs, newest first (an admin sees every job). */
         get: operations["list_jobs"];
         put?: never;
-        /** Start an export or a configuration backup. */
+        /** Start an export, an import from job storage, or a configuration backup. */
         post: operations["submit_job"];
         delete?: never;
         options?: never;
@@ -304,8 +500,32 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Upload a file and import it (needs write access). The body is the file. */
+        /**
+         * Upload a file and import it (needs write access). The body is the file.
+         *     An encrypted file (from an encrypted export) needs its passphrase in the
+         *     `X-Passphrase` header; a missing or wrong one gives 400.
+         */
         post: operations["import_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/storage/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Check the job storage location (admin): write, read back and delete a
+         *     small test file. `ok` is false with a plain-words `message` when it fails.
+         */
+        get: operations["test_job_storage"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -454,6 +674,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/queries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Queries running on this node now (KairoX extension, admin): query,
+         *     query/tags and delete requests, oldest first.
+         */
+        get: operations["list_queries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/queries/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Cancel a running query (KairoX extension, admin). Its storage reads stop
+         *     and its client gets 409 "query cancelled".
+         */
+        delete: operations["kill_query"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/rollups": {
         parameters: {
             query?: never;
@@ -577,6 +837,82 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every setting with its description and current value (admin). */
+        get: operations["get_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Change settings (admin). All values are checked first; on any error nothing is saved. */
+        patch: operations["update_settings"];
+        trace?: never;
+    };
+    "/api/v1/settings/actions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run a section action (e.g. test the job storage) with unsaved values;
+         *     nothing is saved (admin). The result depends on the action.
+         */
+        post: operations["settings_action"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Put settings back to their built-in defaults (admin). */
+        post: operations["reset_settings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Load history for the web UI's Overview page (KairoX extension): ingest and
+         *     query rates and host CPU and memory every 10 seconds, kept in memory for 7
+         *     days since the node started, averaged into at most 120 buckets.
+         */
+        get: operations["stats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tagnames": {
         parameters: {
             query?: never;
@@ -606,6 +942,43 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Local users (administrators only). */
+        get: operations["list_users"];
+        put?: never;
+        /** Create a local user. */
+        post: operations["create_user"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One user. */
+        get: operations["get_user"];
+        /** Change a user: reset the password, groups, administrator, disabled. */
+        put: operations["update_user"];
+        post?: never;
+        /** Delete a user and its rules. */
+        delete: operations["delete_user"];
         options?: never;
         head?: never;
         patch?: never;
@@ -649,8 +1022,35 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AccessCheck: {
+            subject: components["schemas"]["CheckSubject"];
+            metric: string;
+        };
+        AccessCheckResult: {
+            read: boolean;
+            write: boolean;
+            /** @description Why, in plain words. */
+            reason: string;
+        };
         /** @enum {string} */
         AccessMode: "passwordless" | "mixed" | "authenticated";
+        /**
+         * @description A grant: the subject may read and/or write the metrics matching the
+         *     pattern. In mixed mode a metric named by any rule is protected; in
+         *     authenticated mode users get only what rules grant.
+         */
+        AclRule: {
+            id: string;
+            subject: components["schemas"]["Subject"];
+            /** @description Exact name, `prefix.*` or a glob with `*`. */
+            pattern: string;
+            permission: components["schemas"]["Permission"];
+            /**
+             * Format: int64
+             * @description Milliseconds since the epoch.
+             */
+            created: number;
+        };
         /**
          * @description One step of the aggregator chain; fields beyond `name` depend on the
          *     aggregator (see the aggregator reference).
@@ -709,17 +1109,84 @@ export interface components {
             ttl?: number | null;
             /** @description `save_as`: add a `saved_from` tag naming the source metric (default true). */
             add_saved_from?: boolean | null;
+            /** @description `twa` and `interpolate`: `linear` (default) or `step`. */
+            interpolation?: string | null;
+            /** @description `duration_in_state`: the state to time: a number, boolean or string. */
+            state: Record<string, never>;
+        };
+        Annotation: {
+            /** @description Needed to delete it. */
+            id: string;
+            /** @description `*` for every metric. */
+            metric: string;
+            /** Format: int64 */
+            start: number;
+            /** Format: int64 */
+            end?: number | null;
+            text: string;
+            labels: string[];
+            tags: {
+                [key: string]: string;
+            };
+            /** @description `admin`, `api_key:<id>` or `anonymous`. */
+            by: string;
+            /** Format: int64 */
+            created: number;
+        };
+        AnnotationList: {
+            annotations: components["schemas"]["Annotation"][];
+        };
+        AnnotationQuery: {
+            /** @description Annotations on every metric are always included. */
+            metrics?: string[] | null;
+            /** Format: int64 */
+            start_absolute?: number | null;
+            /**
+             * Format: int64
+             * @description Default now.
+             */
+            end_absolute?: number | null;
+            /** @description Only annotations carrying all of these. */
+            labels?: string[] | null;
+            /** @description Leave out annotations about other series. */
+            tags?: {
+                [key: string]: string;
+            } | null;
         };
         ApiKey: {
             id: string;
             name: string;
             permission: components["schemas"]["Permission"];
+            /** @description Metric patterns the key is limited to; empty means every metric. */
+            metrics: string[];
             /**
              * Format: int64
              * @description Milliseconds since the epoch.
              */
             created: number;
         };
+        /** @description One audit event. */
+        AuditEvent: {
+            /**
+             * Format: int64
+             * @description Milliseconds since the epoch.
+             */
+            time: number;
+            /** @description `admin`, `user:<name>`, `api_key:<id>` or `anonymous`. */
+            actor: string;
+            /** @description `auth.login`, `user.create`, `acl.delete`, `metric.delete`, `access.denied`, ... */
+            action: string;
+            target: string;
+            outcome: components["schemas"]["AuditOutcome"];
+            detail: string;
+            /** @description Client IP address. */
+            source: string;
+        };
+        AuditList: {
+            events: components["schemas"]["AuditEvent"][];
+        };
+        /** @enum {string} */
+        AuditOutcome: "ok" | "denied" | "failed";
         AuthStatus: {
             access_mode: components["schemas"]["AccessMode"];
             /** @description True until the admin password is set. */
@@ -728,6 +1195,98 @@ export interface components {
             ready: boolean;
             principal: components["schemas"]["Principal"];
         };
+        /** @enum {string} */
+        CheckKind: "user" | "api_key" | "anonymous";
+        /** @description Whose access to test: a user, an API key (by id) or anonymous clients. */
+        CheckSubject: {
+            kind: components["schemas"]["CheckKind"];
+            /** @description User name or key id; leave out for anonymous. */
+            name?: string | null;
+        };
+        Corrected: {
+            /** Format: int64 */
+            corrected: number;
+        };
+        /**
+         * @description Values to correct in one series, in the write format, plus a reason.
+         * @example {
+         *       "datapoints": [
+         *         [
+         *           1700000000000,
+         *           12
+         *         ]
+         *       ],
+         *       "name": "flow",
+         *       "reason": "meter recalibrated",
+         *       "tags": {
+         *         "line": "1"
+         *       }
+         *     }
+         */
+        Correction: {
+            name: string;
+            /** @description The series' full tag set. */
+            tags: {
+                [key: string]: string;
+            };
+            datapoints: components["schemas"]["DataPoint"][];
+            /** @description Why; kept in the history. At most 4,096 bytes. */
+            reason?: string | null;
+        };
+        /**
+         * @description Per series, per corrected timestamp, every correction oldest first:
+         *     `{"at", "by", "reason", "before", "after"}`; `before` of the first is the
+         *     original (`null` if the correction added the value).
+         * @example {
+         *       "metric": "flow",
+         *       "results": [
+         *         {
+         *           "corrections": [
+         *             {
+         *               "history": [
+         *                 {
+         *                   "after": {
+         *                     "quality": "good",
+         *                     "value": 12
+         *                   },
+         *                   "at": 1700000100000,
+         *                   "before": {
+         *                     "quality": "bad",
+         *                     "value": 12.5
+         *                   },
+         *                   "by": "admin",
+         *                   "reason": "meter recalibrated"
+         *                 }
+         *               ],
+         *               "timestamp": 1700000000000
+         *             }
+         *           ],
+         *           "tags": {
+         *             "line": "1"
+         *           }
+         *         }
+         *       ]
+         *     }
+         */
+        CorrectionHistory: {
+            metric: string;
+            results: Record<string, never>[];
+        };
+        CorrectionQuery: {
+            metric: string;
+            /** @description Tag filter: each tag maps to one value or a list of accepted values. */
+            tags: Record<string, never>;
+            /**
+             * Format: int64
+             * @description Default 0.
+             */
+            start_absolute?: number | null;
+            /**
+             * Format: int64
+             * @description Default now.
+             */
+            end_absolute?: number | null;
+        };
         CreatedKey: {
             key: components["schemas"]["ApiKey"];
             /** @description Shown once; only its hash is stored. */
@@ -735,7 +1294,9 @@ export interface components {
         };
         /**
          * @description `[timestamp_ms, value]` or `[timestamp_ms, value, quality]`. The value is a
-         *     number (or a numeric string); quality may also be an OPC UA StatusCode.
+         *     number (or a numeric string), a boolean or text (any other string, such
+         *     as a state name); quality may also be an OPC UA StatusCode. A fourth
+         *     element is the server timestamp (quality may then be `null`).
          * @example [
          *       1700000000000,
          *       42.5
@@ -749,6 +1310,17 @@ export interface components {
         ExportCompression: "zstd" | "gzip" | "none";
         /** @enum {string} */
         ExportFormat: "jsonl" | "csv" | "parquet";
+        Group: {
+            name: string;
+            description: string;
+            /**
+             * Format: int64
+             * @description Milliseconds since the epoch.
+             */
+            created: number;
+            /** @description User names (only in lists). */
+            members?: string[] | null;
+        };
         GroupBy: {
             /** @description `tag`, `time`, `value` or `bin`. */
             name: string;
@@ -763,6 +1335,12 @@ export interface components {
             group_count?: number | null;
             /** @description `bin`: bin boundaries; a point's bin is how many are at or below its value. */
             bins?: number[] | null;
+        };
+        GroupList: {
+            groups: components["schemas"]["Group"][];
+        };
+        GroupUpdate: {
+            description: string;
         };
         /** @enum {string} */
         ImportFormat: "auto" | "jsonl" | "json" | "csv" | "parquet";
@@ -789,6 +1367,11 @@ export interface components {
             expires?: number | null;
             progress: components["schemas"]["JobProgress"];
             files: components["schemas"]["JobFile"][];
+            /**
+             * @description The object storage location holding the files (under `<location>/<id>/`),
+             *     or null when they are on the node's disk.
+             */
+            location?: string | null;
             error?: string | null;
             /**
              * @description Export: metrics, points, missing names. Import: points, metrics,
@@ -858,10 +1441,19 @@ export interface components {
              * @description Milliseconds since the epoch (single-point form).
              */
             timestamp?: number | null;
-            /** Format: double */
-            value?: number | null;
+            /** @description A number, a boolean or text. */
+            value: Record<string, never>;
             quality?: components["schemas"]["Quality"] | null;
-            /** @description Accepted and ignored (KairosDB custom types). */
+            /**
+             * Format: int64
+             * @description Server timestamp of the single-point form, in ms.
+             */
+            server_timestamp?: number | null;
+            /**
+             * @description Fixes the type of every value: `string` (numeric strings stay text),
+             *     `boolean` (also 0, 1, "true", "false"), `long` or `double` (no text).
+             *     Other types are ignored.
+             */
             type?: string | null;
         };
         MetricQuery: {
@@ -876,6 +1468,11 @@ export interface components {
             order?: string | null;
             /** @description KairoX extension, raw queries only: values as `[timestamp, value, quality]`. */
             include_quality?: boolean | null;
+            /**
+             * @description KairoX extension, raw queries only: values as
+             *     `[timestamp, value, quality, server_timestamp]` (`null` when unknown).
+             */
+            include_server_time?: boolean | null;
         };
         MetricResult: {
             /**
@@ -885,7 +1482,48 @@ export interface components {
             sample_size: number;
             results: components["schemas"]["SeriesResult"][];
         };
-        /** @description A job to start. `export` needs read access; `config_backup` needs admin. */
+        /**
+         * @description A note on a moment or a span (at most 31 days), on one metric or all.
+         * @example {
+         *       "end": 1700003600000,
+         *       "labels": [
+         *         "maintenance"
+         *       ],
+         *       "metric": "flow",
+         *       "start": 1700000000000,
+         *       "tags": {
+         *         "pump": "P3"
+         *       },
+         *       "text": "pump P3 replaced"
+         *     }
+         */
+        NewAnnotation: {
+            /** @description Leave out for every metric. */
+            metric?: string | null;
+            /** Format: int64 */
+            start: number;
+            /**
+             * Format: int64
+             * @description Leave out for a moment.
+             */
+            end?: number | null;
+            /** @description 1 to 4,096 bytes. */
+            text: string;
+            /** @description Up to 32 labels to filter on. */
+            labels?: string[] | null;
+            /** @description The series it is about; empty: every series. */
+            tags?: {
+                [key: string]: string;
+            } | null;
+        };
+        NewGroup: {
+            name: string;
+            description?: string | null;
+        };
+        /**
+         * @description A job to start. `export` needs read access; `import_kairosdb` and
+         *     `config_backup` need admin.
+         */
         NewJob: {
             /** @description Metric names or `*` patterns. */
             metrics: string[];
@@ -905,8 +1543,43 @@ export interface components {
             end?: number | null;
             format?: components["schemas"]["ExportFormat"] | null;
             compression?: components["schemas"]["ExportCompression"] | null;
+            /**
+             * @description Encrypt the files (`.kxenc`) with this passphrase, at least 12
+             *     characters. Never stored or returned; an import needs it again.
+             */
+            passphrase?: string | null;
             /** @enum {string} */
             type: "export";
+        } | {
+            /** @description File name relative to the location, e.g. `<job id>/data.jsonl.zst`. */
+            source: string;
+            format?: components["schemas"]["ImportFormat"] | null;
+            dry_run?: boolean | null;
+            /** @description For encrypted files. Never stored or returned. */
+            passphrase?: string | null;
+            /** @enum {string} */
+            type: "import";
+        } | {
+            /** @description Default `kairosdb`. */
+            keyspace?: string | null;
+            /** @description `host:port` of the KairosDB cluster; default: KairoX's own. */
+            contact_points?: string[] | null;
+            /** @description Metric names; default: every metric. */
+            metrics?: string[] | null;
+            metric_prefix?: string | null;
+            /**
+             * Format: int64
+             * @description Milliseconds since the epoch, inclusive; default: everything.
+             */
+            start?: number | null;
+            /** Format: int64 */
+            end?: number | null;
+            /** @description Put in front of every metric name in KairoX, e.g. `old.`. */
+            rename_prefix?: string | null;
+            /** @description Read and count, write nothing. */
+            dry_run?: boolean | null;
+            /** @enum {string} */
+            type: "import_kairosdb";
         } | {
             /** @description At least 12 characters. Never stored or returned. */
             passphrase: string;
@@ -917,6 +1590,16 @@ export interface components {
         };
         NewKey: {
             name: string;
+            permission: components["schemas"]["Permission"];
+            /**
+             * @description Limit the key to metrics matching these patterns (`plant1.*`); leave
+             *     out for every metric.
+             */
+            metrics?: string[] | null;
+        };
+        NewRule: {
+            subject: components["schemas"]["Subject"];
+            pattern: string;
             permission: components["schemas"]["Permission"];
         };
         NewSchedule: {
@@ -933,6 +1616,13 @@ export interface components {
             first_run?: number | null;
             job: components["schemas"]["ScheduledJob"];
         };
+        NewUser: {
+            name: string;
+            /** @description At least 12 characters. */
+            password: string;
+            admin?: boolean | null;
+            groups?: string[] | null;
+        };
         PasswordChange: {
             current: string;
             new: string;
@@ -946,8 +1636,15 @@ export interface components {
             /** @enum {string} */
             kind: "admin";
         } | {
+            name: string;
+            admin: boolean;
+            groups: string[];
+            /** @enum {string} */
+            kind: "user";
+        } | {
             id: string;
             permission: components["schemas"]["Permission"];
+            metrics: string[];
             /** @enum {string} */
             kind: "api_key";
         };
@@ -990,9 +1687,15 @@ export interface components {
             time_zone?: string | null;
             /**
              * Format: int64
-             * @description Accepted for compatibility.
+             * @description Seconds a cached read of the same metric, range, time zone and tags
+             *     may be reused (KairosDB's query cache). `0` refreshes the entry.
              */
             cache_time?: number | null;
+            /**
+             * @description KairoX extension: split reads on (`true`) or off (`false`) for this
+             *     query, overriding the `split_reads` setting. Results are the same.
+             */
+            split_reads?: boolean | null;
             metrics: components["schemas"]["MetricQuery"][];
         };
         QueryResponse: {
@@ -1072,6 +1775,9 @@ export interface components {
             execution_interval: components["schemas"]["RelativeTime"];
             rollups: components["schemas"]["Rollup"][];
         };
+        RuleList: {
+            rules: components["schemas"]["AclRule"][];
+        };
         Schedule: {
             id: string;
             name: string;
@@ -1105,6 +1811,13 @@ export interface components {
             lookback_hours: number;
             format?: components["schemas"]["ExportFormat"] | null;
             compression?: components["schemas"]["ExportCompression"] | null;
+            /**
+             * @description Encrypt each export. Stored with the security records for
+             *     unattended runs; never returned.
+             */
+            passphrase?: string | null;
+            /** @description True when the exports are encrypted. */
+            readonly encrypted?: boolean | null;
             /** @enum {string} */
             type: "export";
         } | {
@@ -1131,13 +1844,174 @@ export interface components {
             group_by: Record<string, never>[];
             values: components["schemas"]["DataPoint"][];
         };
+        /** @description A section button, e.g. "Test connection". */
+        SettingAction: {
+            id: string;
+            label: string;
+            help: string;
+        };
+        /** @description One allowed value of a `choice` setting. */
+        SettingChoice: {
+            value: string;
+            label: string;
+            help: string;
+        };
+        /** @description One setting: its description and current value. */
+        SettingEntry: {
+            /** @description Dotted key as in kairox.toml, e.g. `http.listen`. */
+            key: string;
+            /** @description Id of its section. */
+            section: string;
+            label: string;
+            help: string;
+            type: components["schemas"]["SettingType"];
+            /**
+             * Format: int64
+             * @description `integer` only.
+             */
+            min?: number | null;
+            /**
+             * Format: int64
+             * @description `integer` only.
+             */
+            max?: number | null;
+            /** @description `choice` only. */
+            options?: components["schemas"]["SettingChoice"][] | null;
+            /** @description `options` only: the usual names. */
+            suggested?: string[] | null;
+            /** @description `options` only: names whose values are never sent back (null; send null to keep them). */
+            secret_keys?: string[] | null;
+            /** @description Built-in default; null when unset by default. */
+            default: components["schemas"]["Value"];
+            default_text?: string | null;
+            unit?: string | null;
+            optional: boolean;
+            /** @description A change applies only after a restart. */
+            restart: boolean;
+            /** @description The value is never sent back (see `is_set`). */
+            secret: boolean;
+            /** @description Change it in the config file only. */
+            read_only: boolean;
+            /** @description Environment variable that overrides it. */
+            env?: string | null;
+            placeholder?: string | null;
+            advanced: boolean;
+            /** @description Value in effect (null for secrets and unset values). */
+            value: components["schemas"]["Value"];
+            source: components["schemas"]["SettingSource"];
+            /** @description Differs from the default. */
+            modified: boolean;
+            is_set: boolean;
+            /** @description Changed since start; needs a restart. */
+            pending_restart: boolean;
+            file_value?: components["schemas"]["Value"] | null;
+        };
+        /** @description A group of settings (one sub-page of the Settings page). */
+        SettingSection: {
+            id: string;
+            title: string;
+            help: string;
+            /** @description Buttons for the section (run with `POST /api/v1/settings/actions/{id}`). */
+            actions: components["schemas"]["SettingAction"][];
+        };
+        /** @enum {string} */
+        SettingSource: "default" | "file" | "ui" | "env";
+        /** @enum {string} */
+        SettingType: "bool" | "integer" | "text" | "path" | "address" | "choice" | "list" | "map" | "options";
+        /**
+         * @description New values by key; null unsets an optional setting.
+         * @example {
+         *       "values": {
+         *         "http.query_queue_timeout_secs": 20
+         *       }
+         *     }
+         */
+        SettingsChange: {
+            values: {
+                [key: string]: components["schemas"]["Value"];
+            };
+        };
+        /** @description A refused change: nothing was saved. */
+        SettingsErrors: {
+            errors: string[];
+            /** @description Message per setting key. */
+            field_errors?: {
+                [key: string]: string;
+            } | null;
+        };
+        /**
+         * @example {
+         *       "keys": [
+         *         "http.query_queue_timeout_secs"
+         *       ]
+         *     }
+         */
+        SettingsReset: {
+            keys: string[];
+        };
+        SettingsView: {
+            sections: components["schemas"]["SettingSection"][];
+            settings: components["schemas"]["SettingEntry"][];
+            restart_required: boolean;
+            /** @description Where changes made here are saved (`<data_dir>/settings.json`). */
+            overrides_file: string;
+            config_file?: string | null;
+            /** @description Keys the last change applied at once. */
+            applied?: string[] | null;
+        };
         Setup: {
             /** @description The one-time token from the server log. */
             token: string;
             password: string;
         };
+        StorageTest: {
+            ok: boolean;
+            location: string;
+            /** @description `s3`, `azure`, `gcs`, `local` or `memory`; null for the node's disk. */
+            provider?: string | null;
+            /** @description "connected: ..." or what went wrong ("bucket not found", "access denied", ...). */
+            message: string;
+            /** Format: int64 */
+            millis: number;
+        };
+        /** @description Who a rule is for. */
+        Subject: {
+            kind: components["schemas"]["SubjectKind"];
+            name: string;
+        };
+        /** @enum {string} */
+        SubjectKind: "user" | "group";
         /** @enum {string} */
         TimeUnit: "milliseconds" | "seconds" | "minutes" | "hours" | "days" | "weeks" | "months" | "years";
+        /** @description A local user (never the password hash). */
+        User: {
+            /** @description 1 to 64 of `a-z 0-9 . _ -`. */
+            name: string;
+            /** @description Administrators may do everything the built-in admin can. */
+            admin: boolean;
+            groups: string[];
+            /** @description A disabled user cannot sign in. */
+            disabled: boolean;
+            /**
+             * Format: int64
+             * @description Milliseconds since the epoch.
+             */
+            created: number;
+        };
+        UserList: {
+            users: components["schemas"]["User"][];
+        };
+        /**
+         * @description Fields left out stay as they are. A new password or disabling ends the
+         *     user's sessions.
+         */
+        UserUpdate: {
+            password?: string | null;
+            admin?: boolean | null;
+            groups?: string[] | null;
+            disabled?: boolean | null;
+        };
+        Value: unknown;
         Version: {
             version: string;
         };
@@ -1150,6 +2024,224 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_rules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleList"];
+                };
+            };
+        };
+    };
+    create_rule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewRule"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AclRule"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    check_access: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccessCheck"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessCheckResult"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    delete_rule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    create_annotation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewAnnotation"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Annotation"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    query_annotations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnnotationQuery"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnnotationList"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    delete_annotation: {
+        parameters: {
+            query?: {
+                /** @description The annotated metric; leave out for annotations on every metric */
+                metric?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
     list_keys: {
         parameters: {
             query?: never;
@@ -1220,6 +2312,44 @@ export interface operations {
                 content?: never;
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    audit_log: {
+        parameters: {
+            query?: {
+                /** @description Milliseconds since the epoch */
+                from?: number;
+                /** @description Milliseconds since the epoch; default now */
+                to?: number;
+                limit?: number;
+                /** @description Exact actor, e.g. user:bob */
+                actor?: string;
+                /** @description Action prefix, e.g. user. or auth.login */
+                action?: string;
+                outcome?: components["schemas"]["AuditOutcome"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditList"];
+                };
+            };
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1451,6 +2581,76 @@ export interface operations {
             };
         };
     };
+    correct: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Correction"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Corrected"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    correction_history: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectionQuery"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectionHistory"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
     delete_points: {
         parameters: {
             query?: never;
@@ -1504,6 +2704,15 @@ export interface operations {
             };
             /** @description Invalid query */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            /** @description Cancelled with DELETE /api/v1/queries/{id} */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1590,6 +2799,117 @@ export interface operations {
                 content: {
                     "application/json": Record<string, never>[];
                 };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    list_groups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupList"];
+                };
+            };
+        };
+    };
+    create_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewGroup"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Group"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    update_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupUpdate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Group"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    delete_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             404: {
                 headers: {
@@ -1713,7 +3033,10 @@ export interface operations {
                 /** @description Shown on the job */
                 file_name?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Passphrase of an encrypted file */
+                "X-Passphrase"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -1737,6 +3060,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Errors"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    test_job_storage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageTest"];
                 };
             };
             403: {
@@ -2040,6 +3390,102 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Results"];
+                };
+            };
+        };
+    };
+    list_queries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Running queries */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "queries": [
+                     *         {
+                     *           "id": 7,
+                     *           "kind": "query",
+                     *           "metrics": [
+                     *             "energy.meter.voltage"
+                     *           ],
+                     *           "principal": "api_key:3f2a",
+                     *           "started": 1796918400000
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": Record<string, never>;
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    kill_query: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cancelled */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            /** @description Not running */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
                 };
             };
         };
@@ -2365,6 +3811,184 @@ export interface operations {
             };
         };
     };
+    get_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsView"];
+                };
+            };
+        };
+    };
+    update_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsErrors"];
+                };
+            };
+        };
+    };
+    settings_action: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsErrors"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    reset_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsReset"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsErrors"];
+                };
+            };
+        };
+    };
+    stats: {
+        parameters: {
+            query?: {
+                /** @description How far back: 15m, 1h, 6h, 24h or 7d (default 1h) */
+                range?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Host resources now and the load history */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "host": {
+                     *         "cpu": 12.5,
+                     *         "cpus": 8,
+                     *         "disk_total": 28000000000,
+                     *         "disk_used": 17000000000,
+                     *         "memory_total": 8000000000,
+                     *         "memory_used": 3000000000,
+                     *         "uptime_secs": 86400
+                     *       },
+                     *       "interval_secs": 10,
+                     *       "samples": [
+                     *         {
+                     *           "cpu": 12.5,
+                     *           "ingest": 1200,
+                     *           "latency_ms": 40,
+                     *           "memory": 37.5,
+                     *           "queries": 0.5,
+                     *           "t": 1796918400000
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description Bad range */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
     tag_names: {
         parameters: {
             query?: never;
@@ -2399,6 +4023,154 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Results"];
+                };
+            };
+        };
+    };
+    list_users: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserList"];
+                };
+            };
+        };
+    };
+    create_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewUser"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    get_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    update_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserUpdate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    delete_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
                 };
             };
         };

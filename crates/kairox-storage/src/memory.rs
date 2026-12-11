@@ -4,14 +4,14 @@
 
 use crate::{MetaStore, PointStore, SeriesData, SeriesIndex, TagFilter};
 use async_trait::async_trait;
-use kairox_core::{Point, Quality, Result, Tags, Timestamp, Value, WriteBatch};
+use kairox_core::{Point, Result, Tags, Timestamp, Value, WriteBatch};
 use kairox_wal::{Wal, WalConfig, codec};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::RwLock;
 
-/// One series: timestamp -> (value, quality).
-type Series = BTreeMap<Timestamp, (Value, Quality)>;
+/// One series: timestamp -> point.
+type Series = BTreeMap<Timestamp, Point>;
 
 #[derive(Default)]
 struct Index {
@@ -31,12 +31,7 @@ impl Index {
                 self.tag_values.insert(v.clone());
             }
         }
-        self.metrics
-            .entry(name)
-            .or_default()
-            .entry(tags)
-            .or_default()
-            .extend(points.into_iter().map(|p| (p.ts, (p.value, p.quality))));
+        self.metrics.entry(name).or_default().entry(tags).or_default().extend(points.into_iter().map(|p| (p.ts, p)));
     }
 }
 
@@ -247,7 +242,7 @@ impl PointStore for MemoryStore {
             .filter(|(tags, _)| filter.matches(tags))
             .map(|(tags, pts)| SeriesData {
                 tags: tags.clone(),
-                points: pts.range(start..=end).map(|(&ts, &(value, quality))| Point { ts, value, quality }).collect(),
+                points: pts.range(start..=end).map(|(_, p)| p.clone()).collect(),
             })
             .filter(|s| !s.points.is_empty())
             .collect())

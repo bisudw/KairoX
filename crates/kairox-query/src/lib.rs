@@ -5,20 +5,28 @@
 //! Data quality (KairoX extension): values with bad quality are left out
 //! before aggregators run, as OPC UA aggregates do; raw queries return every
 //! value. `"include_quality": true` on a raw metric query returns values as
-//! `[timestamp, value, quality]`.
+//! `[timestamp, value, quality]`; `"include_server_time": true` as
+//! `[timestamp, value, quality, server_timestamp]` (`null` when the value
+//! has none). The timestamp is always the source timestamp.
 
 pub mod agg;
+pub mod annotations;
+pub mod cache;
+pub mod corrections;
 pub mod group;
+pub mod historian;
 pub mod rollup;
 pub mod time;
 
 use agg::{Aggregator, AggregatorSpec, is_gap};
+use futures::{StreamExt, TryStreamExt};
 use group::Grouper;
 use kairox_core::{Point, Quality, RelTime, Tags, Value, WriteBatch};
-use kairox_storage::{Storage, TagFilter};
+use kairox_storage::{ScanOptions, SeriesData, Storage, TagFilter};
 use serde::Deserialize;
 use serde_json::{Map, Value as J, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Why a query failed.
 #[derive(Debug)]
@@ -43,10 +51,14 @@ pub struct QueryRequest {
     pub end_relative: Option<RelTime>,
     #[serde(default)]
     pub metrics: Vec<MetricQuery>,
-    /// Accepted for compatibility; the query cache arrives in phase 2.
-    #[allow(dead_code)]
+    /// Seconds a cached read of the same metric, range and tags may be
+    /// reused (see [`cache`]). Unset: no cache.
     pub cache_time: Option<i64>,
     pub time_zone: Option<String>,
+    /// KairoX extension: split reads on or off for this query (see the
+    /// `[cassandra] split_reads` setting). Results are the same either way.
+    #[serde(default)]
+    pub split_reads: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -63,6 +75,9 @@ pub struct MetricQuery {
     /// KairoX extension: `[timestamp, value, quality]` triples (raw queries only).
     #[serde(default)]
     pub include_quality: bool,
+    /// KairoX extension: `[timestamp, value, quality, server_timestamp]` (raw queries only).
+    #[serde(default)]
+    pub include_server_time: bool,
 }
 
 #[derive(Deserialize)]
@@ -176,6 +191,9 @@ fn plan(req: &QueryRequest, now: i64, check_aggregators: bool) -> Result<Plan<'_
                     "query.metric[{i}].include_quality needs a query without aggregators (aggregates leave out bad values)"
                 ));
             }
+            if m.include_server_time && !m.aggregators.is_empty() {
+                errors.push(format!("query.metric[{i}].include_server_time needs a query without aggregators"));
+            }
             if let Some(o) = m.order.as_deref().filter(|o| *o != "asc" && *o != "desc") {
                 errors.push(format!("query.metric[{i}].order must be 'asc' or 'desc', not '{o}'"));
             }
@@ -190,12 +208,63 @@ fn plan(req: &QueryRequest, now: i64, check_aggregators: bool) -> Result<Plan<'_
 
 /// Run a query. `now` is the current time in ms (passed in for testability).
 pub async fn execute<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: i64) -> Result<J, QueryError> {
+    execute_with(store, req, now, QueryEnv::default()).await
+}
+
+/// Node services a query may use.
+#[derive(Default, Clone, Copy)]
+pub struct QueryEnv<'a> {
+    /// The query cache, for queries that set `cache_time`.
+    pub cache: Option<&'a cache::QueryCache>,
+}
+
+/// Metrics of one query read at once. Each runs its own series reads side
+/// by side, so this bounds what one large query asks of the storage at once.
+pub const METRICS_AT_ONCE: usize = 16;
+
+/// How the metrics of one query read their points.
+struct Read<'a> {
+    opts: ScanOptions,
+    /// Cache, `range` part of the key, `cache_time` in ms.
+    cache: Option<(&'a cache::QueryCache, String, i64)>,
+    now: i64,
+}
+
+/// [`execute`] with node services.
+pub async fn execute_with<S: Storage + ?Sized>(
+    store: &S,
+    req: QueryRequest,
+    now: i64,
+    env: QueryEnv<'_>,
+) -> Result<J, QueryError> {
     let p = plan(&req, now, true)?;
-    let mut queries = Vec::new();
-    for (m, filter, aggs, groupers) in &p.metrics {
-        queries.push(run_metric(store, m, filter, aggs, groupers, p.start, p.end).await?);
-    }
-    Ok(json!({ "queries": queries }))
+    let read = Read {
+        opts: ScanOptions { split_reads: req.split_reads },
+        cache: match (env.cache, req.cache_time) {
+            (Some(c), Some(secs)) => Some((c, range_key(&req), secs.max(0).saturating_mul(1000))),
+            _ => None,
+        },
+        now,
+    };
+    // The metrics of one query are independent: read them side by side, as
+    // KairosDB does, at most METRICS_AT_ONCE at a time, answers in order.
+    // (Futures collected first: a stream with a borrowing closure in it is
+    // not provably Send, which spawned callers such as roll-ups need.)
+    let reads: Vec<_> = p
+        .metrics
+        .iter()
+        .map(|(m, filter, aggs, groupers)| run_metric(store, m, filter, aggs, groupers, p.start, p.end, &read))
+        .collect();
+    let queries: Vec<J> = futures::stream::iter(reads).buffered(METRICS_AT_ONCE).try_collect().await?;
+    Ok(object([("queries", J::Array(queries))]))
+}
+
+/// The time range as written in the query (cache key part).
+fn range_key(req: &QueryRequest) -> String {
+    format!(
+        "{:?}|{:?}|{:?}|{:?}|{:?}",
+        req.start_absolute, req.start_relative, req.end_absolute, req.end_relative, req.time_zone
+    )
 }
 
 /// `POST /api/v1/datapoints/query/tags`: the tags of matching series, one
@@ -219,9 +288,22 @@ pub async fn query_tags<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: 
 /// `POST /api/v1/datapoints/delete`: delete the points the query matches.
 /// Aggregators, group_by and limit are ignored, as in KairosDB.
 pub async fn delete<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: i64) -> Result<(), QueryError> {
+    delete_with(store, req, now, QueryEnv::default()).await
+}
+
+/// [`delete`]; also drops the cached reads of the metrics it touches.
+pub async fn delete_with<S: Storage + ?Sized>(
+    store: &S,
+    req: QueryRequest,
+    now: i64,
+    env: QueryEnv<'_>,
+) -> Result<(), QueryError> {
     let p = plan(&req, now, false)?;
     for (m, filter, _, _) in &p.metrics {
         store.delete_range(&m.name, p.start, p.end, filter).await?;
+        if let Some(c) = env.cache {
+            c.invalidate(&m.name);
+        }
     }
     Ok(())
 }
@@ -231,10 +313,11 @@ struct Group {
     tags: BTreeMap<String, BTreeSet<String>>,
     /// (timestamp, series rank, value). Points with equal timestamps keep
     /// series (tag) order; KairosDB leaves that order undefined (heap merge).
-    points: Vec<(i64, usize, Value, Quality)>,
+    points: Vec<group::Pt>,
     series: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_metric<S: Storage + ?Sized>(
     store: &S,
     m: &MetricQuery,
@@ -243,13 +326,28 @@ async fn run_metric<S: Storage + ?Sized>(
     groupers: &[Grouper],
     start: i64,
     end: i64,
+    read: &Read<'_>,
 ) -> Result<J, QueryError> {
     let group_tags: Vec<String> =
         m.group_by.iter().filter(|g| g.name == "tag").flat_map(|g| g.tags.iter().cloned()).collect();
 
     let mut groups: BTreeMap<Vec<Option<String>>, Group> = BTreeMap::new();
     let mut sample_size = 0usize;
-    for sd in store.scan(&m.name, start, end, filter).await? {
+    let data: Arc<Vec<SeriesData>> = match &read.cache {
+        Some((c, range, max_age)) => {
+            let key = cache::CacheKey { metric: m.name.clone(), range: range.clone(), filter: filter.clone() };
+            match c.get(&key, read.now, *max_age) {
+                Some(d) => d,
+                None => {
+                    let d = Arc::new(store.scan_with(&m.name, start, end, filter, read.opts).await?);
+                    c.put(key, read.now, d.clone());
+                    d
+                }
+            }
+        }
+        None => Arc::new(store.scan_with(&m.name, start, end, filter, read.opts).await?),
+    };
+    for sd in data.iter() {
         let tags = &sd.tags;
         let key: Vec<Option<String>> = group_tags.iter().map(|g| tags.get(g).cloned()).collect();
         let g = groups.entry(key).or_insert_with(|| Group {
@@ -263,13 +361,14 @@ async fn run_metric<S: Storage + ?Sized>(
         }
         let rank = g.series;
         g.series += 1;
-        g.points.extend(sd.points.into_iter().map(|p| (p.ts, rank, p.value, p.quality)));
+        g.points.extend(sd.points.iter().map(|p| (p.ts, rank, p.value.clone(), p.quality, p.server_ts)));
     }
 
     let desc = m.order.as_deref() == Some("desc");
     let mut results = Vec::new();
-    if groups.is_empty() {
-        // KairosDB returns one empty result for an unknown or empty metric.
+    if groups.is_empty() && groupers.is_empty() {
+        // KairosDB returns one empty result for an unknown or empty metric,
+        // and none at all when a time, value or bin grouper has nothing to split.
         results.push(json!({
             "name": m.name,
             "tags": {},
@@ -301,18 +400,24 @@ async fn run_metric<S: Storage + ?Sized>(
                 group_by.push(json!({"name": "tag", "tags": group_tags, "group": g.key}));
             }
             group_by.push(json!({"name": "type", "type": "number"}));
-            results.push(json!({
-                "name": m.name,
-                "group_by": group_by,
-                "tags": tags,
-                "values": values,
-            }));
+            // Built by moving, not with json!: json! copies every value array it is given.
+            results.push(object([
+                ("name", J::String(m.name.clone())),
+                ("group_by", J::Array(group_by)),
+                ("tags", J::Object(tags.clone())),
+                ("values", J::Array(values)),
+            ]));
         }
     }
     if !saves.is_empty() {
         store.write(saves).await?;
     }
-    Ok(json!({ "sample_size": sample_size, "results": results }))
+    Ok(object([("sample_size", J::from(sample_size)), ("results", J::Array(results))]))
+}
+
+/// A JSON object from owned values (no copies, unlike `json!`).
+fn object<const N: usize>(fields: [(&str, J); N]) -> J {
+    J::Object(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
 /// Run the aggregator chain on one group's points (collecting `save_as`
@@ -322,7 +427,7 @@ fn render(
     m: &MetricQuery,
     aggs: &[Aggregator],
     group_key: &BTreeMap<String, String>,
-    points: Vec<(i64, usize, Value, Quality)>,
+    points: Vec<group::Pt>,
     start: i64,
     end: i64,
     desc: bool,
@@ -331,7 +436,15 @@ fn render(
     if aggs.is_empty() {
         let mut out: Vec<J> = points
             .into_iter()
-            .map(|(t, _, v, q)| if m.include_quality { json!([t, v, q.as_str()]) } else { json!([t, v]) })
+            .map(|(t, _, v, q, st)| {
+                if m.include_server_time {
+                    json!([t, v, q.as_str(), st])
+                } else if m.include_quality {
+                    json!([t, v, q.as_str()])
+                } else {
+                    json!([t, v])
+                }
+            })
             .collect();
         if desc {
             out.reverse();
@@ -348,7 +461,8 @@ fn render(
             if s.add_saved_from {
                 tags.insert("saved_from".into(), m.name.clone());
             }
-            let points: Vec<Point> = values.iter().filter(|p| !is_gap(&p.1)).map(|&(t, v)| Point::new(t, v)).collect();
+            let points: Vec<Point> =
+                values.iter().filter(|p| !is_gap(&p.1)).map(|(t, v)| Point::new(*t, v.clone())).collect();
             if !points.is_empty() {
                 saves.push(WriteBatch { name: s.metric.clone(), tags, points });
             }

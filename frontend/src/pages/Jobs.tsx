@@ -12,7 +12,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Alert, Badge, Button, Card, Col, Form, ProgressBar, Row, Table } from 'react-bootstrap'
 import { api, type ImportFormat, type Job, type NewSchedule, type RestoreReport } from '../api/client.ts'
-import { useAuth } from '../auth.tsx'
+import { useNavigate } from 'react-router'
+import { SubPageHeader } from '../components/SectionLayout.tsx'
 import { bytes, describeJob, fileBase64, parseMetrics, parseTags, percent } from '../jobs/util.ts'
 
 const STATUS_BG: Record<Job['status'], string> = {
@@ -39,6 +40,12 @@ function Summary({ job }: { job: Job }) {
     <div className="small text-secondary">
       {s.dry_run === true && <span>Dry run: nothing was written. </span>}
       {Number(s.rejected) > 0 && <span className="text-warning">{Number(s.rejected)} invalid records skipped. </span>}
+      {Number(s.skipped_rows) > 0 && (
+        <span className="text-warning">
+          {Number(s.skipped_rows)} series rows of unsupported types skipped (
+          {((s.skipped_types as string[] | undefined) ?? []).join(', ')}).{' '}
+        </span>
+      )}
       {((s.missing as string[] | undefined) ?? []).length > 0 && (
         <span>Not found: {(s.missing as string[]).join(', ')}. </span>
       )}
@@ -74,7 +81,7 @@ function JobList() {
       </Card.Header>
       {jobs.isError && <Alert variant="danger" className="m-3">{jobs.error.message}</Alert>}
       {list.length === 0 ? (
-        <Card.Body className="text-secondary">No jobs yet. Start an export, an import or a backup below.</Card.Body>
+        <Card.Body className="text-secondary">No jobs yet. Start an export, an import or a backup from the menu on the left.</Card.Body>
       ) : (
         <Table responsive className="card-table table-vcenter mb-0">
           <thead>
@@ -157,12 +164,17 @@ const localInput = (ms: number) => new Date(ms - new Date().getTimezoneOffset() 
 
 function ExportForm() {
   const invalidate = useInvalidate()
+  const navigate = useNavigate()
   const [metrics, setMetrics] = useState('')
   const [tags, setTags] = useState('')
   const [start, setStart] = useState(() => localInput(Date.now() - DAY))
   const [end, setEnd] = useState('')
   const [format, setFormat] = useState<'jsonl' | 'csv' | 'parquet'>('jsonl')
   const [compression, setCompression] = useState<'zstd' | 'gzip' | 'none'>('zstd')
+  const [encrypt, setEncrypt] = useState(false)
+  const [pass, setPass] = useState('')
+  const [pass2, setPass2] = useState('')
+  const passOk = !encrypt || (pass.length >= 12 && pass === pass2)
   const start_ = useMutation({
     mutationFn: () =>
       api.startJob({
@@ -173,8 +185,12 @@ function ExportForm() {
         end: end ? new Date(end).getTime() : undefined,
         format,
         compression: format === 'parquet' ? 'none' : compression,
+        passphrase: encrypt ? pass : undefined,
       }),
-    onSuccess: invalidate,
+    onSuccess: () => {
+      invalidate()
+      navigate('/jobs')
+    },
   })
   return (
     <Card className="mb-3">
@@ -237,8 +253,42 @@ function ExportForm() {
               </Form.Select>
             </Col>
           </Row>
+          <Form.Check
+            id="export-encrypt"
+            className="mb-2"
+            label="Encrypt the file with a passphrase"
+            checked={encrypt}
+            onChange={(e) => setEncrypt(e.target.checked)}
+          />
+          {encrypt && (
+            <Row className="g-2 mb-3">
+              <Col sm={6}>
+                <Form.Control
+                  type="password"
+                  placeholder="Passphrase (12+ characters)"
+                  value={pass}
+                  minLength={12}
+                  onChange={(e) => setPass(e.target.value)}
+                  autoComplete="new-password"
+                  required
+                />
+              </Col>
+              <Col sm={6}>
+                <Form.Control
+                  type="password"
+                  placeholder="Repeat the passphrase"
+                  value={pass2}
+                  onChange={(e) => setPass2(e.target.value)}
+                  isInvalid={pass2.length > 0 && pass2 !== pass}
+                  autoComplete="new-password"
+                  required
+                />
+              </Col>
+              <Form.Text>KairoX does not keep the passphrase. Without it the file cannot be read.</Form.Text>
+            </Row>
+          )}
           {start_.isError && <Alert variant="danger">{start_.error.message}</Alert>}
-          <Button type="submit" disabled={start_.isPending}>
+          <Button type="submit" disabled={start_.isPending || !passOk}>
             Start export
           </Button>
         </Form>
@@ -252,7 +302,16 @@ function ImportForm() {
   const [file, setFile] = useState<File | null>(null)
   const [format, setFormat] = useState<ImportFormat>('auto')
   const [dryRun, setDryRun] = useState(true)
-  const upload = useMutation({ mutationFn: () => api.importFile(file!, format, dryRun), onSuccess: invalidate })
+  const [pass, setPass] = useState('')
+  const encrypted = file?.name.endsWith('.kxenc') ?? false
+  const navigate = useNavigate()
+  const upload = useMutation({
+    mutationFn: () => api.importFile(file!, format, dryRun, encrypted ? pass : undefined),
+    onSuccess: () => {
+      invalidate()
+      navigate('/jobs')
+    },
+  })
   return (
     <Card className="mb-3">
       <Card.Header>
@@ -263,7 +322,7 @@ function ImportForm() {
       </Card.Header>
       <Card.Body>
         <p className="text-secondary small">
-          KairoX exports, KairosDB export files and write bodies, CSV and Parquet, plain or compressed. A point with the
+          KairoX exports (also encrypted ones), KairosDB export files and write bodies, CSV and Parquet, plain or compressed. A point with the
           same series and timestamp replaces the stored one.
         </p>
         <Form
@@ -294,9 +353,100 @@ function ImportForm() {
               />
             </Col>
           </Row>
+          {encrypted && (
+            <Form.Group className="mb-2">
+              <Form.Label>Passphrase</Form.Label>
+              <Form.Control
+                type="password"
+                value={pass}
+                onChange={(e) => setPass(e.target.value)}
+                placeholder="The passphrase used for the export"
+                autoComplete="off"
+                required
+              />
+              <Form.Text>This file is encrypted.</Form.Text>
+            </Form.Group>
+          )}
           {upload.isError && <Alert variant="danger">{upload.error.message}</Alert>}
-          <Button type="submit" disabled={!file || upload.isPending}>
+          <Button type="submit" disabled={!file || (encrypted && !pass) || upload.isPending}>
             {upload.isPending ? 'Uploading…' : dryRun ? 'Upload and check' : 'Upload and import'}
+          </Button>
+        </Form>
+      </Card.Body>
+    </Card>
+  )
+}
+
+function KairosDbImport() {
+  const invalidate = useInvalidate()
+  const navigate = useNavigate()
+  const [keyspace, setKeyspace] = useState('kairosdb')
+  const [hosts, setHosts] = useState('')
+  const [prefix, setPrefix] = useState('')
+  const [rename, setRename] = useState('')
+  const [dryRun, setDryRun] = useState(true)
+  const start_ = useMutation({
+    mutationFn: () =>
+      api.startJob({
+        type: 'import_kairosdb',
+        keyspace,
+        contact_points: hosts.split(/[\s,]+/).filter(Boolean),
+        metric_prefix: prefix || null,
+        rename_prefix: rename || null,
+        dry_run: dryRun,
+      }),
+    onSuccess: () => {
+      invalidate()
+      navigate('/jobs')
+    },
+  })
+  return (
+    <Card className="mb-3">
+      <Card.Header>
+        <Card.Title>
+          <IconDatabaseImport size={18} className="me-1" />
+          Import from KairosDB
+        </Card.Title>
+      </Card.Header>
+      <Card.Body>
+        <p className="text-secondary small">
+          Copies a KairosDB 1.x keyspace from Cassandra. Long and double values are copied; importing again overwrites,
+          never duplicates.
+        </p>
+        <Form
+          onSubmit={(e) => {
+            e.preventDefault()
+            start_.mutate()
+          }}
+        >
+          <Row className="g-2 mb-2">
+            <Col sm={6}>
+              <Form.Label className="small">Keyspace</Form.Label>
+              <Form.Control value={keyspace} onChange={(e) => setKeyspace(e.target.value)} required />
+            </Col>
+            <Col sm={6}>
+              <Form.Label className="small">Cassandra nodes (blank: KairoX's own)</Form.Label>
+              <Form.Control placeholder="10.0.0.5:9042" value={hosts} onChange={(e) => setHosts(e.target.value)} />
+            </Col>
+            <Col sm={6}>
+              <Form.Label className="small">Only metrics starting with</Form.Label>
+              <Form.Control placeholder="all metrics" value={prefix} onChange={(e) => setPrefix(e.target.value)} />
+            </Col>
+            <Col sm={6}>
+              <Form.Label className="small">Rename: add in front</Form.Label>
+              <Form.Control placeholder="keep names" value={rename} onChange={(e) => setRename(e.target.value)} />
+            </Col>
+          </Row>
+          <Form.Check
+            className="mb-2"
+            id="kdb-dry-run"
+            label="Dry run: read and count, write nothing"
+            checked={dryRun}
+            onChange={(e) => setDryRun(e.target.checked)}
+          />
+          {start_.isError && <Alert variant="danger">{start_.error.message}</Alert>}
+          <Button type="submit" disabled={start_.isPending}>
+            {dryRun ? 'Check keyspace' : 'Start import'}
           </Button>
         </Form>
       </Card.Body>
@@ -309,11 +459,13 @@ function Backup() {
   const [pass, setPass] = useState('')
   const [pass2, setPass2] = useState('')
   const [includeConfig, setIncludeConfig] = useState(true)
+  const navigate = useNavigate()
   const backup = useMutation({
     mutationFn: () => api.startJob({ type: 'config_backup', passphrase: pass, include_config: includeConfig }),
     onSuccess: () => {
       setPass('')
       setPass2('')
+      navigate('/jobs')
       return invalidate()
     },
   })
@@ -625,28 +777,60 @@ function Schedules() {
   )
 }
 
-export default function Jobs() {
-  const auth = useAuth()
+/** Sub-pages of the Jobs section; App.tsx mounts them under SectionLayout. */
+export function JobsPage() {
   return (
     <>
-      <div className="page-header mb-3">
-        <h2 className="page-title">Jobs</h2>
-        <div className="text-secondary">
-          Exports, imports and backups run in the background at low priority. Leave this page and come back later;
-          finished files can be downloaded for 7 days.
-        </div>
-      </div>
+      <SubPageHeader title="Jobs">
+        Exports, imports and backups run in the background at low priority. Leave this page and come back later;
+        finished files can be downloaded for 7 days.
+      </SubPageHeader>
       <JobList />
-      <Row>
-        <Col lg={6}>
-          <ExportForm />
-        </Col>
-        <Col lg={6}>
-          <ImportForm />
-        </Col>
-      </Row>
-      {auth.isAdmin && <Schedules />}
-      {auth.isAdmin && <Backup />}
+    </>
+  )
+}
+
+export function ExportPage() {
+  return (
+    <>
+      <SubPageHeader title="Export data">Write metrics to a file you can download or import elsewhere.</SubPageHeader>
+      <ExportForm />
+    </>
+  )
+}
+
+export function ImportPage() {
+  return (
+    <>
+      <SubPageHeader title="Import data">Load points from a file. Try a dry run first.</SubPageHeader>
+      <ImportForm />
+    </>
+  )
+}
+
+export function KairosDbPage() {
+  return (
+    <>
+      <SubPageHeader title="Import from KairosDB">Copy data straight from an existing KairosDB keyspace.</SubPageHeader>
+      <KairosDbImport />
+    </>
+  )
+}
+
+export function SchedulesPage() {
+  return (
+    <>
+      <SubPageHeader title="Schedules">Run backups and exports on a timer.</SubPageHeader>
+      <Schedules />
+    </>
+  )
+}
+
+export function BackupPage() {
+  return (
+    <>
+      <SubPageHeader title="Backup and restore">Save or restore the configuration and security records.</SubPageHeader>
+      <Backup />
     </>
   )
 }

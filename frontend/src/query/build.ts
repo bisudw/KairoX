@@ -1,7 +1,16 @@
 // Turns the explorer's form state into a KairosDB query, and query results
 // into chart series. Pure functions, unit tested in build.test.ts.
 
-import type { Aggregator, DataPoint, Quality, QueryRequest, QueryResult, RelativeTime } from '../api/client.ts'
+import type {
+  Aggregator,
+  DataPoint,
+  Grouper,
+  PointValue,
+  Quality,
+  QueryRequest,
+  QueryResult,
+  RelativeTime,
+} from '../api/client.ts'
 
 export type Unit = RelativeTime['unit']
 export const UNITS: Unit[] = ['milliseconds', 'seconds', 'minutes', 'hours', 'days', 'weeks', 'months', 'years']
@@ -43,22 +52,72 @@ export type Range =
   | { mode: 'relative'; value: number; unit: Unit }
   | { mode: 'absolute'; start: string; end: string } // datetime-local strings, local time
 
+export type GroupType = 'tag' | 'time' | 'value'
+
+/** One "Group by" row. Tag rows name a tag; time rows cut by time of the period; value rows by value range. */
+export interface GroupRow {
+  type: GroupType
+  tag: string
+  /** time: bucket length; value: range size. */
+  value: number
+  unit: Unit
+  /** time: buckets per cycle, for example 24 one-hour buckets in a day. */
+  count: number
+}
+
+/** One "Tags" row: keep only series whose tag `key` is one of `values`. */
+export interface TagRow {
+  key: string
+  values: string[]
+}
+
 export interface ExplorerState {
   metric: string
   range: Range
-  tags: Record<string, string[]>
-  groupBy: string[]
+  tags: TagRow[]
+  groups: GroupRow[]
   aggregators: AggRow[]
   timeZone: string
 }
 
 export const DEFAULT_STATE: ExplorerState = {
   metric: '',
-  range: { mode: 'relative', value: 1, unit: 'hours' },
-  tags: {},
-  groupBy: [],
+  range: { mode: 'relative', value: 24, unit: 'hours' },
+  tags: [],
+  groups: [],
   aggregators: [],
   timeZone: '',
+}
+
+export function newGroup(type: GroupType = 'tag'): GroupRow {
+  return type === 'time'
+    ? { type, tag: '', value: 1, unit: 'hours', count: 24 }
+    : type === 'value'
+      ? { type, tag: '', value: 100, unit: 'hours', count: 0 }
+      : { type, tag: '', value: 1, unit: 'hours', count: 0 }
+}
+
+/** The tag filter as KairosDB wants it; rows with no key or no value are left out. */
+export function tagFilter(rows: TagRow[]): Record<string, string[]> {
+  const out: Record<string, string[]> = {}
+  for (const r of rows) {
+    const k = r.key.trim()
+    if (!k || r.values.length === 0) continue
+    out[k] = [...new Set([...(out[k] ?? []), ...r.values])]
+  }
+  return out
+}
+
+export function groupers(rows: GroupRow[]): Grouper[] {
+  const out: Grouper[] = []
+  const tags = [...new Set(rows.filter((g) => g.type === 'tag' && g.tag.trim()).map((g) => g.tag.trim()))]
+  if (tags.length) out.push({ name: 'tag', tags })
+  for (const g of rows) {
+    if (g.type === 'time' && g.value > 0 && g.count > 0)
+      out.push({ name: 'time', range_size: { value: g.value, unit: g.unit }, group_count: g.count })
+    if (g.type === 'value' && g.value > 0) out.push({ name: 'value', range_size: g.value })
+  }
+  return out
 }
 
 export function newAggregator(name: AggName = 'avg'): AggRow {
@@ -85,10 +144,11 @@ function aggregator(row: AggRow, timeZone: string): Aggregator {
 }
 
 export function buildQuery(s: ExplorerState): QueryRequest {
-  const tags = Object.fromEntries(Object.entries(s.tags).filter(([, v]) => v.length > 0))
+  const tags = tagFilter(s.tags)
   const metric: QueryRequest['metrics'][number] = { name: s.metric.trim() }
   if (Object.keys(tags).length) metric.tags = tags
-  if (s.groupBy.length) metric.group_by = [{ name: 'tag', tags: s.groupBy }]
+  const groups = groupers(s.groups)
+  if (groups.length) metric.group_by = groups
   if (s.aggregators.length) metric.aggregators = s.aggregators.map((r) => aggregator(r, s.timeZone))
   // Raw values come with their quality; aggregates already leave out bad values.
   else metric.include_quality = true
@@ -102,24 +162,52 @@ export function buildQuery(s: ExplorerState): QueryRequest {
   return q
 }
 
-/** Label of one result: its group_by tag values, else its tags. */
+/** Label of one result: its group_by tag values (and time or value group), else its single-valued tags. */
 export function seriesLabel(r: QueryResult): string {
   const grouped = r.group_by?.find((g) => g.name === 'tag')?.tags ?? []
   const keys = grouped.length ? grouped : Object.keys(r.tags).filter((k) => r.tags[k].length === 1)
   const parts = keys.map((k) => `${k}=${(r.tags[k] ?? []).join('|')}`)
+  for (const g of r.group_by ?? []) {
+    if ((g.name === 'time' || g.name === 'value') && g.group) parts.push(`${g.name} group ${g.group.group_number}`)
+  }
   return parts.length ? `${r.name} {${parts.join(', ')}}` : r.name
 }
 
-/** uPlot's aligned format: shared x (seconds), one y array per result. */
+/** A short label for a range, such as "Last 24 hours". */
+export function rangeLabel(r: Range): string {
+  if (r.mode === 'relative') return `Last ${r.value} ${r.value === 1 ? r.unit.replace(/s$/, '') : r.unit}`
+  const f = (v: string) => (v ? new Date(v).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'now')
+  return `${f(r.start)} → ${f(r.end)}`
+}
+
+/**
+ * uPlot's aligned format: shared x (seconds), one y array per result.
+ * Booleans plot as 0 and 1; text values (states) as 0, 1, 2... in the
+ * order each state first appears, so state changes show as steps.
+ */
 export function alignSeries(results: QueryResult[]): [number[], ...(number | null)[][]] {
   const xs = [...new Set(results.flatMap((r) => r.values.map(([t]) => t)))].sort((a, b) => a - b)
   const index = new Map(xs.map((t, i) => [t, i]))
   const ys = results.map((r) => {
     const y: (number | null)[] = new Array<number | null>(xs.length).fill(null)
-    for (const [t, v] of r.values as DataPoint[]) y[index.get(t)!] = v
+    const states = new Map<string, number>()
+    for (const [t, v] of r.values as DataPoint[]) {
+      let n: number | null
+      if (typeof v === 'boolean') n = v ? 1 : 0
+      else if (typeof v === 'string') {
+        if (!states.has(v)) states.set(v, states.size)
+        n = states.get(v)!
+      } else n = v
+      y[index.get(t)!] = n
+    }
     return y
   })
   return [xs.map((t) => t / 1000), ...ys]
+}
+
+/** Per result, the values as returned (text and booleans included), by timestamp (ms). */
+export function rawValues(results: QueryResult[]): Map<number, PointValue>[] {
+  return results.map((r) => new Map((r.values as DataPoint[]).map(([t, v]) => [t, v])))
 }
 
 /** Per result, the timestamps (ms) of values whose quality is not good. */
@@ -142,8 +230,20 @@ export function encodeState(s: ExplorerState): string {
 export function decodeState(text: string | null): ExplorerState {
   if (!text) return DEFAULT_STATE
   try {
-    const v = JSON.parse(text) as Partial<ExplorerState>
-    return { ...DEFAULT_STATE, ...v, aggregators: (v.aggregators ?? []).filter((a) => a.name in AGGREGATORS) }
+    const v = JSON.parse(text) as Partial<ExplorerState> & { tags?: unknown; groupBy?: string[] }
+    // Links from before the redesign kept tags as an object and group_by as a list of tag names.
+    const tags: TagRow[] = Array.isArray(v.tags)
+      ? (v.tags as TagRow[])
+      : Object.entries((v.tags as Record<string, string[]> | undefined) ?? {}).map(([key, values]) => ({ key, values }))
+    const groups: GroupRow[] = v.groups ?? (v.groupBy ?? []).map((tag) => ({ ...newGroup('tag'), tag }))
+    return {
+      metric: v.metric ?? '',
+      range: v.range ?? DEFAULT_STATE.range,
+      timeZone: v.timeZone ?? '',
+      tags,
+      groups,
+      aggregators: (v.aggregators ?? []).filter((a) => a.name in AGGREGATORS),
+    }
   } catch {
     return DEFAULT_STATE
   }

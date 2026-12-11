@@ -82,21 +82,21 @@ All 21 aggregators, all groupers, rollups, metadata/admin APIs, import, users/gr
 - [x] Group by time, value and bin
 - [x] Rollups: API, scheduler and UI page (ADR 0013)
 - [x] Metadata and features APIs (KairosDB 1.3 has no other admin API; KairoX's own admin APIs are keys, jobs, schedules and restore)
-- [ ] Query cache and kill query
-- [ ] Import from an existing KairosDB keyspace
+- [x] Query cache and kill query
+- [x] Import from an existing KairosDB keyspace
 - [x] Background jobs: export (JSON lines, CSV, Parquet), import with dry run, encrypted configuration backup and restore, Jobs page (ADR 0011)
 - [x] Scheduled exports and backups (ADR 0012)
-- [ ] Job files in object storage, encrypted exports
-- [ ] Users, groups and per-metric ACL
-- [ ] Audit log
-- [ ] Every setting editable in the UI
+- [x] Job files in object storage, encrypted exports
+- [x] Users, groups and per-metric ACL ([ADR 0014](adr/0014-users-groups-acl-audit.md))
+- [x] Audit log
+- [x] Every setting editable in the UI
 - [x] Benchmark: auth on vs off
-- [ ] Connector gRPC interface and kairox-connector-sdk
-- [ ] Source and server timestamps
-- [ ] Corrections that keep originals
-- [ ] Annotations
-- [ ] Historian aggregates: twa, interpolate, at_time, duration_in_state
-- [ ] String, boolean and state values
+- [x] Connector gRPC interface and kairox-connector-sdk
+- [x] Source and server timestamps
+- [x] Corrections that keep originals
+- [x] Annotations
+- [x] Historian aggregates: twa, interpolate, at_time, duration_in_state
+- [x] String, boolean and state values
 
 ### Phase 3: Scale-out
 

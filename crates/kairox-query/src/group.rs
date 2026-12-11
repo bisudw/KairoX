@@ -35,7 +35,8 @@ pub enum Grouper {
     },
 }
 
-type Pt = (i64, usize, Value, Quality);
+/// Timestamp, series rank, value, quality, server timestamp.
+pub type Pt = (i64, usize, Value, Quality, Option<i64>);
 
 impl Grouper {
     /// `None` for `tag`, which is handled elsewhere.
@@ -85,6 +86,9 @@ impl Grouper {
             Grouper::Value(r) => match p.2 {
                 Value::Long(v) => v / r,
                 Value::Double(v) => (v / *r as f64).trunc() as i64,
+                Value::Bool(b) => i64::from(b) / r,
+                // Text has no number: all text values share one group.
+                Value::Text(_) => i64::MIN,
             },
             Grouper::Time { range_ms, count, start, .. } => ((p.0 - start).div_euclid(*range_ms)).rem_euclid(*count),
             Grouper::Bin { sorted, .. } => {
@@ -137,7 +141,7 @@ mod tests {
     }
 
     fn pt(t: i64, v: Value) -> Pt {
-        (t, 0, v, Quality::Good)
+        (t, 0, v, Quality::Good, None)
     }
 
     #[test]

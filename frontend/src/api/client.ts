@@ -11,7 +11,9 @@ type Schemas = components['schemas']
 export type Quality = Schemas['Quality']
 
 /** `[timestamp, value]`, or with `include_quality` `[timestamp, value, quality]`. */
-export type DataPoint = [timestamp: number, value: number, quality?: Quality]
+/** A value: a number, a boolean, or text (a string or a named state). */
+export type PointValue = number | boolean | string | null
+export type DataPoint = [timestamp: number, value: PointValue, quality?: Quality]
 
 export interface RelativeTime {
   value: number
@@ -35,13 +37,18 @@ export interface Aggregator {
 export interface MetricQuery {
   name: string
   tags?: Record<string, string | string[]>
-  group_by?: { name: 'tag'; tags: string[] }[]
+  group_by?: Grouper[]
   aggregators?: Aggregator[]
   limit?: number
   order?: 'asc' | 'desc'
   /** KairoX extension, raw queries only: return each value's quality. */
   include_quality?: boolean
 }
+
+export type Grouper =
+  | { name: 'tag'; tags: string[] }
+  | { name: 'time'; range_size: RelativeTime; group_count: number }
+  | { name: 'value'; range_size: number }
 
 export interface QueryRequest {
   start_absolute?: number
@@ -73,6 +80,24 @@ export type Permission = Schemas['Permission']
 export type Principal = Schemas['Principal']
 export type AuthStatus = Schemas['AuthStatus']
 export type ApiKey = Schemas['ApiKey']
+export type User = Schemas['User']
+export type NewUser = Schemas['NewUser']
+export type UserUpdate = Schemas['UserUpdate']
+export type Group = Schemas['Group']
+export type AclRule = Schemas['AclRule']
+export type NewRule = Schemas['NewRule']
+export type CheckSubject = Schemas['CheckSubject']
+export type AccessCheckResult = Schemas['AccessCheckResult']
+export type AuditEvent = Schemas['AuditEvent']
+export type AuditOutcome = Schemas['AuditOutcome']
+export interface AuditFilter {
+  from?: number
+  to?: number
+  limit?: number
+  actor?: string
+  action?: string
+  outcome?: AuditOutcome | ''
+}
 export type Job = Schemas['Job']
 export type NewJob = Schemas['NewJob']
 export type ImportFormat = Schemas['ImportFormat']
@@ -82,6 +107,31 @@ export type NewSchedule = Schemas['NewSchedule']
 /** The query uses the client's own (looser) QueryRequest. */
 export type RollupTask = Omit<Schemas['RollupTask'], 'rollups'> & { rollups: { save_as: string; query: QueryRequest }[] }
 export type RollupStatus = Schemas['RollupStatus']
+export type Annotation = Schemas['Annotation']
+export type NewAnnotation = Schemas['NewAnnotation']
+
+/** GET /api/v1/stats: host resources and load history (see crates/kairox-api/src/stats.rs). */
+export interface StatsSample {
+  t: number
+  ingest: number
+  queries: number
+  latency_ms: number
+  cpu: number
+  memory: number
+}
+export interface Stats {
+  interval_secs: number
+  host: {
+    cpus: number
+    cpu: number
+    memory_used: number
+    memory_total: number
+    disk_used: number
+    disk_total: number
+    uptime_secs: number
+  }
+  samples: StatsSample[]
+}
 
 export class ApiError extends Error {
   readonly status: number
@@ -116,6 +166,20 @@ const post = (body: unknown): RequestInit => ({ method: 'POST', body: JSON.strin
 
 export const api = {
   version: () => request<{ version: string }>('/api/v1/version'),
+  healthStatus: () => request<string[]>('/api/v1/health/status'),
+  stats: (range: string) => request<Stats>(`/api/v1/stats?range=${encodeURIComponent(range)}`),
+  /** The server's Prometheus counters and gauges, by name (labels dropped). */
+  serverMetrics: async () => {
+    const res = await fetch('/metrics', { credentials: 'same-origin' })
+    if (!res.ok) throw new ApiError(res.status, [])
+    const out: Record<string, number> = {}
+    for (const line of (await res.text()).split('\n')) {
+      if (!line || line.startsWith('#')) continue
+      const m = /^([a-zA-Z_:][\w:]*)(\{[^}]*\})?\s+(\S+)/.exec(line)
+      if (m) out[m[1]] = Number(m[3])
+    }
+    return out
+  },
   metricNames: () => request<{ results: string[] }>('/api/v1/metricnames').then((r) => r.results),
   query: (q: QueryRequest) => request<QueryResponse>('/api/v1/datapoints/query', post(q)),
   /** Tag keys and values of the series matching a query. */
@@ -132,22 +196,55 @@ export const api = {
 
   authStatus: () => request<AuthStatus>('/api/v1/auth/status'),
   setup: (token: string, password: string) => request<void>('/api/v1/auth/setup', post({ token, password })),
-  login: (password: string) => request<void>('/api/v1/auth/login', post({ username: 'admin', password })),
+  login: (password: string, username = 'admin') => request<void>('/api/v1/auth/login', post({ username, password })),
   logout: () => request<void>('/api/v1/auth/logout', post({})),
   changePassword: (current: string, next: string) =>
     request<void>('/api/v1/auth/password', post({ current, new: next })),
 
   apiKeys: () => request<{ keys: ApiKey[] }>('/api/v1/apikeys').then((r) => r.keys),
-  createApiKey: (name: string, permission: Permission) =>
-    request<{ key: ApiKey; secret: string }>('/api/v1/apikeys', post({ name, permission })),
+  /** `metrics`: patterns the key is limited to; empty for every metric. */
+  createApiKey: (name: string, permission: Permission, metrics: string[] = []) =>
+    request<{ key: ApiKey; secret: string }>('/api/v1/apikeys', post({ name, permission, metrics })),
+
+  users: () => request<{ users: User[] }>('/api/v1/users').then((r) => r.users),
+  createUser: (u: NewUser) => request<User>('/api/v1/users', post(u)),
+  updateUser: (name: string, u: UserUpdate) =>
+    request<User>(`/api/v1/users/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify(u) }),
+  deleteUser: (name: string) => request<void>(`/api/v1/users/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  groups: () => request<{ groups: Group[] }>('/api/v1/groups').then((r) => r.groups),
+  createGroup: (name: string, description: string) => request<Group>('/api/v1/groups', post({ name, description })),
+  updateGroup: (name: string, description: string) =>
+    request<Group>(`/api/v1/groups/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify({ description }) }),
+  deleteGroup: (name: string) => request<void>(`/api/v1/groups/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  rules: () => request<{ rules: AclRule[] }>('/api/v1/acl').then((r) => r.rules),
+  createRule: (r: NewRule) => request<AclRule>('/api/v1/acl', post(r)),
+  deleteRule: (id: string) => request<void>(`/api/v1/acl/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  checkAccess: (subject: CheckSubject, metric: string) =>
+    request<AccessCheckResult>('/api/v1/acl/check', post({ subject, metric })),
+  audit: (f: AuditFilter) => {
+    const q = new URLSearchParams()
+    for (const [k, v] of Object.entries(f)) if (v !== undefined && v !== '') q.set(k, String(v))
+    return request<{ events: AuditEvent[] }>(`/api/v1/audit?${q}`).then((r) => r.events)
+  },
   revokeApiKey: (id: string) => request<void>(`/api/v1/apikeys/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   jobs: () => request<{ jobs: Job[] }>('/api/v1/jobs').then((r) => r.jobs),
   startJob: (job: NewJob) => request<Job>('/api/v1/jobs', post(job)),
-  importFile: (file: File, format: ImportFormat, dryRun: boolean) =>
+  annotations: (metrics: string[], start: number, end: number) =>
+    request<{ annotations: Annotation[] }>(
+      '/api/v1/annotations/query',
+      post({ metrics, start_absolute: start, end_absolute: end }),
+    ).then((r) => r.annotations),
+  addAnnotation: (a: NewAnnotation) => request<Annotation>('/api/v1/annotations', post(a)),
+  importFile: (file: File, format: ImportFormat, dryRun: boolean, passphrase?: string) =>
     request<Job>(
       `/api/v1/jobs/import?${new URLSearchParams({ format, dry_run: String(dryRun), file_name: file.name })}`,
-      { method: 'POST', body: file, headers: { 'Content-Type': 'application/octet-stream' } },
+      {
+        method: 'POST',
+        body: file,
+        // The passphrase goes in a header, never in the URL (URLs end up in logs).
+        headers: { 'Content-Type': 'application/octet-stream', ...(passphrase ? { 'X-Passphrase': passphrase } : {}) },
+      },
     ),
   cancelJob: (id: string) => request<void>(`/api/v1/jobs/${encodeURIComponent(id)}/cancel`, post({})),
   deleteJob: (id: string) => request<void>(`/api/v1/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),

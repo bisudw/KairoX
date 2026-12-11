@@ -40,6 +40,23 @@ runs, set `KAIROX_DATA_DIR` or pass `--config` with your own file.
 docker compose -f deploy/docker-compose.yml up cassandra
 ```
 
+## A shared test server
+
+`deploy/test-server/` runs Cassandra 5 and KairosDB 1.3 (with roll-ups on)
+on one Linux machine with Docker, for a team or a laptop without Docker:
+
+```sh
+cd deploy/test-server
+echo HOST_IP=<the server's address> > .env
+docker compose up -d --build
+```
+
+Then point the tests at it with `KAIROX_TEST_CASSANDRA=<host>:9042` and
+compare speed with `python3 tests/bench/compare_kairosdb.py`. Its KairosDB
+stores in the same Cassandra; golden cases are recorded against a throwaway
+H2 KairosDB with `tests/golden/record-in-docker.sh`.
+Cassandra there has no authentication: keep the machine on a private network.
+
 ## Windows notes
 
 - If `git` fails with "unable to get local issuer certificate", an antivirus

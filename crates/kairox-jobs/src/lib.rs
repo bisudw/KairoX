@@ -11,16 +11,26 @@
 //! - [`backup`]: the security records and the config file in one
 //!   passphrase-encrypted file; [`backup::restore`] reads it back.
 //!
+//! Exports can be encrypted with a passphrase ([`crypt`]); imports detect
+//! encrypted files and decrypt them.
+//!
 //! Job records are small JSON documents in a [`SecretStore`]-shaped table
 //! (Cassandra `<keyspace>.jobs`, or a file for the memory backend), so they
-//! survive restarts. Files live under [`JobsConfig::dir`]. A job that was
-//! running when the node stopped starts again from the beginning (exports
-//! and imports overwrite, so a rerun gives the same result).
+//! survive restarts. Files are written under [`JobsConfig::dir`] and, when
+//! [`JobsConfig::storage`] is set, moved to object storage (S3, Azure Blob,
+//! GCS or a mounted directory, see [`storage`]) when the job finishes. A
+//! job that was running when the node stopped starts again from the
+//! beginning (exports and imports overwrite, so a rerun gives the same
+//! result); one that needs a passphrase fails instead, since passphrases
+//! are never stored.
 
 pub mod backup;
+pub mod crypt;
 pub mod export;
 pub mod import;
+pub mod kairosdb;
 pub mod schedule;
+pub mod storage;
 
 use kairox_auth::SecretStore;
 use kairox_core::{Error, Result};
@@ -50,6 +60,8 @@ pub struct JobsConfig {
     /// Start scheduled jobs on this node. With several nodes, enable it on
     /// one only until the cluster has a leader.
     pub run_schedules: bool,
+    /// Keep finished job files in object storage instead of `dir`.
+    pub storage: Option<storage::StorageConfig>,
 }
 
 impl JobsConfig {
@@ -60,6 +72,7 @@ impl JobsConfig {
             points_per_sec: 500_000,
             retention: Duration::from_secs(7 * 24 * 3600),
             run_schedules: true,
+            storage: None,
         }
     }
 }
@@ -70,14 +83,26 @@ impl JobsConfig {
 pub enum JobSpec {
     Export(export::ExportSpec),
     Import(import::ImportSpec),
+    ImportKairosdb(kairosdb::KairosDbImportSpec),
     ConfigBackup(backup::BackupSpec),
 }
 
 impl JobSpec {
+    /// The job runs with a passphrase that is never stored.
+    pub fn needs_secret(&self) -> bool {
+        match self {
+            JobSpec::ConfigBackup(_) => true,
+            JobSpec::Export(e) => e.encrypted,
+            JobSpec::Import(i) => i.encrypted,
+            JobSpec::ImportKairosdb(_) => false,
+        }
+    }
+
     pub fn kind(&self) -> &'static str {
         match self {
             JobSpec::Export(_) => "export",
             JobSpec::Import(_) => "import",
+            JobSpec::ImportKairosdb(_) => "import_kairosdb",
             JobSpec::ConfigBackup(_) => "config_backup",
         }
     }
@@ -121,7 +146,7 @@ pub struct Job {
     pub id: String,
     pub spec: JobSpec,
     pub status: Status,
-    /// Who started it: `admin`, `api_key:<id>` or `anonymous`.
+    /// Who started it: `admin`, `user:<name>`, `api_key:<id>` or `anonymous`.
     pub owner: String,
     /// Milliseconds since the epoch.
     pub created: i64,
@@ -133,6 +158,11 @@ pub struct Job {
     pub progress: Progress,
     #[serde(default)]
     pub files: Vec<JobFile>,
+    /// Where the files are kept when not on this node's disk: the object
+    /// storage location (`s3://bucket/folder`, ...). They are under
+    /// `<location>/<job id>/`.
+    #[serde(default)]
+    pub location: Option<String>,
     pub error: Option<String>,
     /// Kind-specific result, e.g. the points per metric of an export.
     pub summary: Option<serde_json::Value>,
@@ -279,6 +309,12 @@ impl From<Error> for SubmitError {
     }
 }
 
+/// A job file to send: a local path, or a stream from object storage.
+pub enum FileBody {
+    Local(PathBuf),
+    Remote { size: u64, stream: futures::stream::BoxStream<'static, std::io::Result<bytes::Bytes>> },
+}
+
 /// What a job returns when it succeeds.
 pub struct Outcome {
     pub files: Vec<JobFile>,
@@ -295,10 +331,14 @@ pub(crate) struct Inner {
     cfg: JobsConfig,
     jobs: Mutex<BTreeMap<String, Job>>,
     cancel: Mutex<HashMap<String, Arc<AtomicBool>>>,
-    /// Secrets of queued jobs (backup passphrases), never written to disk.
+    /// Secrets of queued jobs (backup and export passphrases), never written to disk.
     secrets: Mutex<HashMap<String, String>>,
+    /// Object storage for finished job files, when configured.
+    remote: Option<storage::ObjectStorage>,
     schedules: Mutex<BTreeMap<String, schedule::Schedule>>,
     slots: Semaphore,
+    /// Reads KairosDB keyspaces; set when the backend is Cassandra.
+    kairosdb: std::sync::OnceLock<Arc<dyn kairosdb::KairosDbConnect>>,
 }
 
 impl Inner {
@@ -341,6 +381,13 @@ impl Jobs {
         cfg: JobsConfig,
     ) -> Result<Jobs> {
         std::fs::create_dir_all(&cfg.dir)?;
+        let remote = match cfg.storage.as_ref().filter(|s| !s.location.trim().is_empty()) {
+            Some(s) => Some(storage::ObjectStorage::open(s).map_err(|m| Error::Storage(format!("job storage: {m}")))?),
+            None => None,
+        };
+        if let Some(r) = &remote {
+            tracing::info!(location = r.location(), "job files are kept in object storage");
+        }
         let jobs = Jobs {
             inner: Arc::new(Inner {
                 store,
@@ -352,7 +399,9 @@ impl Jobs {
                 jobs: Mutex::default(),
                 cancel: Mutex::default(),
                 secrets: Mutex::default(),
+                remote,
                 schedules: Mutex::default(),
+                kairosdb: Default::default(),
             }),
         };
         let mut restart = Vec::new();
@@ -376,9 +425,12 @@ impl Jobs {
                 continue;
             };
             if !job.status.finished() {
-                if matches!(job.spec, JobSpec::ConfigBackup(_)) {
+                if job.spec.needs_secret() {
                     job.status = Status::Failed;
-                    job.error = Some("the node restarted before the backup finished; start it again".into());
+                    job.error = Some(format!(
+                        "the node restarted before the {} finished; passphrases are not stored, so start it again",
+                        job.spec.kind().replace('_', " ")
+                    ));
                     job.finished = Some(now_ms());
                     job.expires = Some(now_ms() + jobs.inner.cfg.retention.as_millis() as i64);
                 } else {
@@ -416,6 +468,11 @@ impl Jobs {
         Ok(jobs)
     }
 
+    /// Enable `import_kairosdb` jobs.
+    pub fn set_kairosdb(&self, c: Arc<dyn kairosdb::KairosDbConnect>) {
+        let _ = self.inner.kairosdb.set(c);
+    }
+
     pub fn config(&self) -> &JobsConfig {
         &self.inner.cfg
     }
@@ -448,18 +505,30 @@ impl Jobs {
         if !safe_name(&id) {
             return Err(SubmitError::Invalid("bad job id".into()));
         }
+        let mut secret = None;
         match &mut spec {
-            JobSpec::Export(e) => e.validate().map_err(SubmitError::Invalid)?,
-            JobSpec::Import(_) => {
-                if !self.inner.cfg.dir.join(&id).join(import::UPLOAD).exists() {
-                    return Err(SubmitError::Invalid("no uploaded file for this import".into()));
+            JobSpec::Export(e) => {
+                e.validate().map_err(SubmitError::Invalid)?;
+                if e.encrypted {
+                    secret = Some(std::mem::take(&mut e.passphrase));
+                }
+            }
+            JobSpec::Import(i) => {
+                secret = import::check(i, &self.inner.cfg.dir.join(&id), self.inner.remote.as_ref()).await?;
+            }
+            JobSpec::ImportKairosdb(k) => {
+                k.validate().map_err(SubmitError::Invalid)?;
+                if self.inner.kairosdb.get().is_none() {
+                    return Err(SubmitError::Invalid(kairosdb::not_available().to_string()));
                 }
             }
             JobSpec::ConfigBackup(b) => {
                 backup::check_passphrase(&b.passphrase).map_err(SubmitError::Invalid)?;
-                let p = std::mem::take(&mut b.passphrase);
-                self.inner.secrets.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), p);
+                secret = Some(std::mem::take(&mut b.passphrase));
             }
+        }
+        if let Some(p) = secret {
+            self.inner.secrets.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), p);
         }
         let job = Job {
             id: id.clone(),
@@ -472,6 +541,7 @@ impl Jobs {
             expires: None,
             progress: Progress::default(),
             files: Vec::new(),
+            location: None,
             error: None,
             summary: None,
         };
@@ -506,8 +576,16 @@ impl Jobs {
 
     /// Cancel if needed and remove the job with its files.
     pub async fn delete(&self, id: &str) -> Result<bool> {
-        if self.inner.get(id).is_none() {
-            return Ok(false);
+        let Some(job) = self.inner.get(id) else { return Ok(false) };
+        if let Some(loc) = &job.location {
+            match &self.inner.remote {
+                Some(r) if r.location() == loc => r.delete_job(id).await?,
+                _ => tracing::warn!(
+                    job = id,
+                    location = loc,
+                    "job storage has changed; the job's files there are not deleted"
+                ),
+            }
         }
         self.cancel(id);
         self.inner.jobs.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
@@ -519,7 +597,40 @@ impl Jobs {
         Ok(true)
     }
 
-    /// Path of a finished job's file, if it exists.
+    /// Object storage for job files, when configured.
+    pub fn storage(&self) -> Option<&storage::ObjectStorage> {
+        self.inner.remote.as_ref()
+    }
+
+    /// Check the configured job storage (write, read back and delete a
+    /// test file); `None` when job files stay on local disk.
+    pub async fn test_storage(&self) -> Option<storage::StorageTest> {
+        let cfg = self.inner.cfg.storage.as_ref().filter(|s| !s.location.trim().is_empty())?;
+        Some(storage::test_connection(cfg).await)
+    }
+
+    /// A finished job's file, on local disk or in object storage.
+    pub async fn open_file(&self, id: &str, name: &str) -> Result<Option<FileBody>> {
+        let Some(job) = self.inner.get(id) else { return Ok(None) };
+        if job.status != Status::Succeeded || !safe_name(name) || !job.files.iter().any(|f| f.name == name) {
+            return Ok(None);
+        }
+        if job.location.is_none() {
+            return Ok(self.file(id, name).map(FileBody::Local));
+        }
+        match &self.inner.remote {
+            Some(r) => {
+                let (size, stream) = r.read(id, name).await?;
+                Ok(Some(FileBody::Remote { size, stream }))
+            }
+            None => Err(Error::Storage(format!(
+                "the file is in {}, but no job storage is configured",
+                job.location.unwrap_or_default()
+            ))),
+        }
+    }
+
+    /// Path of a finished job's file on this node's disk, if it is there.
     pub fn file(&self, id: &str, name: &str) -> Option<PathBuf> {
         let job = self.inner.get(id)?;
         if job.status != Status::Succeeded || !safe_name(name) || !job.files.iter().any(|f| f.name == name) {
@@ -599,20 +710,52 @@ impl Jobs {
                 started: Instant::now(),
                 last_save: Mutex::new(Instant::now()),
             };
+            let secret = inner.secrets.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
             let result = match &job.spec {
-                JobSpec::Export(s) => export::run(&ctx, s).await,
-                JobSpec::Import(s) => import::run(&ctx, s).await,
-                JobSpec::ConfigBackup(_) => {
-                    let pass = inner.secrets.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-                    match pass {
-                        Some(p) => backup::run(&ctx, &p).await,
-                        None => Err(Error::Storage("the passphrase is gone; start the backup again".into())),
+                JobSpec::Export(s) => export::run(&ctx, s, secret.as_deref()).await,
+                JobSpec::Import(s) => import::run(&ctx, s, secret.as_deref()).await,
+                JobSpec::ImportKairosdb(s) => match inner.kairosdb.get() {
+                    Some(c) => kairosdb::run(&ctx, s, c.as_ref()).await,
+                    None => Err(kairosdb::not_available()),
+                },
+                JobSpec::ConfigBackup(_) => match secret {
+                    Some(p) => backup::run(&ctx, &p).await,
+                    None => Err(Error::Storage("the passphrase is gone; start the backup again".into())),
+                },
+            };
+            // Move the files to object storage.
+            let mut location = None;
+            let result = match (result, &inner.remote) {
+                (Ok(o), Some(r)) if !o.files.is_empty() && !cancel.load(Ordering::Relaxed) => {
+                    let mut up = Ok(());
+                    for f in &o.files {
+                        up = r.upload(&id, &f.name, &ctx.dir.join(&f.name)).await;
+                        if up.is_err() {
+                            break;
+                        }
+                    }
+                    match up {
+                        Ok(()) => {
+                            location = Some(r.location().to_string());
+                            for f in &o.files {
+                                let _ = std::fs::remove_file(ctx.dir.join(&f.name));
+                            }
+                            Ok(o)
+                        }
+                        Err(e) => {
+                            let _ = r.delete_job(&id).await;
+                            Err(e)
+                        }
                     }
                 }
+                (r, _) => r,
             };
             let done = match result {
                 _ if cancel.load(Ordering::Relaxed) => finish(Status::Cancelled, None, None),
-                Ok(o) => finish(Status::Succeeded, None, Some(o)),
+                Ok(o) => {
+                    inner.update(&id, |j| j.location = location);
+                    finish(Status::Succeeded, None, Some(o))
+                }
                 Err(e) => finish(Status::Failed, Some(e.to_string()), None),
             };
             if let Some(j) = done {

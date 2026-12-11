@@ -71,6 +71,7 @@ export default defineConfig({
             { label: 'Metadata and deletes', slug: 'api/metadata' },
             { label: 'Auth and API key endpoints', slug: 'api/auth' },
             { label: 'Monitoring', slug: 'api/monitoring' },
+            { label: 'Annotations', slug: 'api/annotations' },
             { label: 'Rollups', slug: 'api/rollups' },
             { label: 'Export, import and backup', slug: 'api/jobs' },
           ],
@@ -88,7 +89,8 @@ export default defineConfig({
           items: [
             { label: 'Security model', slug: 'security/overview' },
             { label: 'API keys', slug: 'security/api-keys' },
-            { label: 'Access control (ACL)', slug: 'security/acl' },
+            { label: 'Users, groups and metric access', slug: 'security/acl' },
+            { label: 'Audit log', slug: 'security/audit' },
             { label: 'TLS', slug: 'security/tls' },
           ],
         },

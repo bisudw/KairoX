@@ -10,8 +10,15 @@
 //!
 //! Invalid records are skipped and reported (the first 20 with their line
 //! or row number). A dry run reads and checks everything and writes nothing.
+//!
+//! The file is uploaded with the request, or (`source`) read from the job
+//! storage location ([`crate::storage`]). Files encrypted by an export
+//! ([`crate::crypt`]) are recognised and decrypted with `passphrase`; a
+//! missing or wrong passphrase is refused when the job is submitted.
 
-use crate::{Ctx, Outcome, Progress};
+use crate::crypt::{self, Key};
+use crate::storage::ObjectStorage;
+use crate::{Ctx, Outcome, Progress, SubmitError};
 use kairox_core::{Error, Result, WriteBatch};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as J, json};
@@ -49,6 +56,87 @@ pub struct ImportSpec {
     /// The uploaded file's name, for display.
     #[serde(default)]
     pub file_name: Option<String>,
+    /// Import this file from the job storage location instead of an
+    /// upload: a name relative to the location, e.g.
+    /// `5f2c.../data.jsonl.zst` (another job's export).
+    #[serde(default)]
+    pub source: Option<String>,
+    /// Decrypts an encrypted file. Kept in memory only, never stored or returned.
+    #[serde(default, skip_serializing)]
+    pub passphrase: String,
+    /// The file is encrypted (or a passphrase was given for a `source` file).
+    #[serde(default)]
+    pub encrypted: bool,
+}
+
+/// Check an import before it is queued: the file is there and, when it is
+/// encrypted, the passphrase opens it. Returns the passphrase to keep for the run.
+pub(crate) async fn check(
+    spec: &mut ImportSpec,
+    dir: &std::path::Path,
+    remote: Option<&ObjectStorage>,
+) -> std::result::Result<Option<String>, SubmitError> {
+    let pass = std::mem::take(&mut spec.passphrase);
+    if let Some(src) = spec.source.as_deref().map(str::trim) {
+        if remote.is_none() {
+            return Err(SubmitError::Invalid(
+                "no job storage is configured, so there is nothing to import from; upload the file instead".into(),
+            ));
+        }
+        if src.is_empty() {
+            return Err(SubmitError::Invalid("source: name the file to import".into()));
+        }
+        if spec.file_name.is_none() {
+            spec.file_name = Some(src.rsplit('/').next().unwrap_or(src).to_string());
+        }
+        // Checked when the file has been fetched.
+        spec.encrypted = !pass.is_empty();
+        return Ok(spec.encrypted.then_some(pass));
+    }
+    let path = dir.join(UPLOAD);
+    let Ok(mut f) = File::open(&path) else {
+        return Err(SubmitError::Invalid("no uploaded file for this import".into()));
+    };
+    let Some(header) = crypt::read_header(&mut f).map_err(kairox_core::Error::from)? else {
+        spec.encrypted = false;
+        return Ok(None);
+    };
+    if pass.is_empty() {
+        return Err(SubmitError::Invalid("this file is encrypted; give the passphrase it was exported with".into()));
+    }
+    Key::open(&header, &pass).await.map_err(SubmitError::Invalid)?;
+    spec.encrypted = true;
+    Ok(Some(pass))
+}
+
+/// Fetch the file from storage when needed, and decrypt it in place.
+async fn prepare(ctx: &Ctx, spec: &ImportSpec, passphrase: Option<&str>) -> Result<()> {
+    let path = ctx.dir().join(UPLOAD);
+    if let Some(src) = &spec.source {
+        let remote = ctx.jobs.remote.as_ref().ok_or_else(|| Error::Storage("no job storage is configured".into()))?;
+        remote.download(src, &path).await?;
+    }
+    let encrypted = crypt::read_header(&mut File::open(&path)?)?.is_some();
+    if !encrypted {
+        return Ok(());
+    }
+    let Some(pass) = passphrase.filter(|p| !p.is_empty()) else {
+        let _ = std::fs::remove_file(&path);
+        return Err(Error::Storage(if spec.encrypted {
+            "the passphrase is gone; start the import again".into()
+        } else {
+            "this file is encrypted; give the passphrase it was exported with".into()
+        }));
+    };
+    let plain = ctx.dir().join("upload.plain");
+    let r = crypt::decrypt_file(&path, &plain, pass).await;
+    let _ = std::fs::remove_file(&path);
+    if let Err(e) = r {
+        let _ = std::fs::remove_file(&plain);
+        return Err(e);
+    }
+    std::fs::rename(&plain, &path)?;
+    Ok(())
 }
 
 /// Collects parsed batches and writes them in chunks.
@@ -125,7 +213,8 @@ impl<R: Read> Read for Counting<R> {
     }
 }
 
-pub(crate) async fn run(ctx: &Ctx, spec: &ImportSpec) -> Result<Outcome> {
+pub(crate) async fn run(ctx: &Ctx, spec: &ImportSpec, passphrase: Option<&str>) -> Result<Outcome> {
+    prepare(ctx, spec, passphrase).await?;
     let path = ctx.dir().join(UPLOAD);
     let size = std::fs::metadata(&path)?.len();
     let mut magic = [0u8; 4];
@@ -293,14 +382,21 @@ fn csv_split(line: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// A CSV value: integers stay longs, anything with a point or exponent is a double.
+/// A CSV value: integers stay longs, anything with a point or exponent is
+/// a double, `true` and `false` are booleans, other text is text. NaN and
+/// infinities are refused, as on write.
 fn csv_value(s: &str) -> Option<J> {
-    let s = s.trim();
-    if let Ok(i) = s.parse::<i64>() {
+    if let Ok(i) = s.trim().parse::<i64>() {
         return Some(json!(i));
     }
-    let d = s.parse::<f64>().ok().filter(|d| d.is_finite())?;
-    serde_json::Number::from_f64(d).map(J::Number)
+    if let Ok(d) = s.trim().parse::<f64>() {
+        return serde_json::Number::from_f64(d).filter(|_| d.is_finite()).map(J::Number);
+    }
+    match s {
+        "true" => Some(json!(true)),
+        "false" => Some(json!(false)),
+        _ => Some(json!(s)),
+    }
 }
 
 async fn read_csv(acc: &mut Acc<'_>, mut r: impl BufRead, progress: &impl Fn(u64) -> Progress) -> Result<()> {
@@ -320,7 +416,7 @@ async fn read_csv(acc: &mut Acc<'_>, mut r: impl BufRead, progress: &impl Fn(u64
         );
         return Ok(());
     };
-    let (cq, ctags) = (col("quality"), col("tags"));
+    let (cq, ctags, cst) = (col("quality"), col("tags"), col("server_timestamp"));
     let mut group = Group::default();
     let mut row = 1u64;
     loop {
@@ -343,7 +439,7 @@ async fn read_csv(acc: &mut Acc<'_>, mut r: impl BufRead, progress: &impl Fn(u64
             continue;
         };
         let Some(v) = csv_value(get(Some(cv))) else {
-            acc.reject(format!("row {row}: value must be a finite number"));
+            acc.reject(format!("row {row}: value must be a finite number, true, false or text"));
             continue;
         };
         let tags = match get(ctags) {
@@ -356,9 +452,21 @@ async fn read_csv(acc: &mut Acc<'_>, mut r: impl BufRead, progress: &impl Fn(u64
                 }
             },
         };
-        let point = match get(cq) {
-            "" => json!([ts, v]),
-            q => json!([ts, v, q]),
+        let st = match get(cst) {
+            "" => None,
+            s => match s.parse::<i64>() {
+                Ok(s) => Some(s),
+                Err(_) => {
+                    acc.reject(format!("row {row}: server_timestamp must be milliseconds since the epoch"));
+                    continue;
+                }
+            },
+        };
+        let point = match (get(cq), st) {
+            ("", None) => json!([ts, v]),
+            (q, None) => json!([ts, v, q]),
+            ("", Some(st)) => json!([ts, v, null, st]),
+            (q, Some(st)) => json!([ts, v, q, st]),
         };
         group.push(acc, row, get(Some(cm)), tags, point).await?;
         if row.is_multiple_of(10_000) {
@@ -383,6 +491,7 @@ async fn read_parquet(acc: &mut Acc<'_>, path: &std::path::Path) -> Result<()> {
         return Ok(());
     };
     let (cl, cq, ctags) = (col("value_long"), col("quality"), col("tags"));
+    let (cb, ctext, cst) = (col("value_bool"), col("value_text"), col("server_timestamp"));
     let mut group = Group::default();
     let mut n = 0u64;
     for row in reader.get_row_iter(None).map_err(pq)? {
@@ -390,9 +499,14 @@ async fn read_parquet(acc: &mut Acc<'_>, path: &std::path::Path) -> Result<()> {
         let row = row.map_err(pq)?;
         let metric = row.get_string(cm).map(|s| s.to_string()).unwrap_or_default();
         let ts = row.get_timestamp_millis(ct).or_else(|_| row.get_long(ct)).ok();
-        let v = match cl.and_then(|i| row.get_long(i).ok()) {
-            Some(l) => Some(json!(l)),
-            None => row.get_double(cv).ok().and_then(serde_json::Number::from_f64).map(J::Number),
+        let v = if let Some(l) = cl.and_then(|i| row.get_long(i).ok()) {
+            Some(json!(l))
+        } else if let Some(b) = cb.and_then(|i| row.get_bool(i).ok()) {
+            Some(json!(b))
+        } else if let Some(t) = ctext.and_then(|i| row.get_string(i).ok()) {
+            Some(json!(t))
+        } else {
+            row.get_double(cv).ok().and_then(serde_json::Number::from_f64).map(J::Number)
         };
         let (Some(ts), Some(v)) = (ts, v) else {
             acc.reject(format!("row {n}: timestamp and value are required"));
@@ -402,9 +516,11 @@ async fn read_parquet(acc: &mut Acc<'_>, path: &std::path::Path) -> Result<()> {
             .and_then(|i| row.get_string(i).ok())
             .and_then(|s| serde_json::from_str::<J>(s).ok())
             .unwrap_or_else(|| json!({}));
-        let point = match cq.and_then(|i| row.get_string(i).ok()) {
-            Some(q) => json!([ts, v, q]),
-            None => json!([ts, v]),
+        let st = cst.and_then(|i| row.get_timestamp_millis(i).or_else(|_| row.get_long(i)).ok());
+        let point = match (cq.and_then(|i| row.get_string(i).ok()), st) {
+            (Some(q), None) => json!([ts, v, q]),
+            (None, None) => json!([ts, v]),
+            (q, Some(st)) => json!([ts, v, q, st]),
         };
         group.push(acc, n, &metric, tags, point).await?;
         if n.is_multiple_of(10_000) {
@@ -431,5 +547,7 @@ mod tests {
         assert_eq!(csv_value("42"), Some(json!(42)));
         assert_eq!(csv_value("1.0"), Some(json!(1.0)));
         assert_eq!(csv_value("NaN"), None);
+        assert_eq!(csv_value("true"), Some(json!(true)));
+        assert_eq!(csv_value("RUN NING"), Some(json!("RUN NING")));
     }
 }

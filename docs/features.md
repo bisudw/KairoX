@@ -21,11 +21,12 @@ level), 🚧 in progress, ⏳ planned.
 | Exact KairosDB bucketing rules, calendar months and years, `time_zone` | 1 | 🚧 (calendar units and `time_zone` done; golden verification pending) |
 | Rollups (API and UI) | 2 | ✅ |
 | Metadata and features APIs | 2 | ✅ |
-| Query cache, kill query | 2 | ⏳ |
-| Golden tests against a real KairosDB 1.3 | 0 | ⏳ |
-| Import from an existing KairosDB keyspace | 2 | ⏳ |
+| Query cache (`cache_time`), kill query | 2 | ✅ |
+| Golden tests against a real KairosDB 1.3 (192 cases, also on Cassandra with split reads on and off) | 0 | ✅ |
+| Import from an existing KairosDB keyspace (job `import_kairosdb`, Jobs page) | 2 | ✅ |
 | Export to JSON lines (KairosDB export format), CSV or Parquet as a background job | 2 | ✅ |
 | Import KairoX and KairosDB export files, write bodies, CSV and Parquet, with dry run | 2 | ✅ |
+| Encrypted exports (passphrase, AES-256-GCM in 64 KiB chunks, Argon2id key); imports detect and decrypt them | 2 | ✅ |
 | Graphite ingest | — | Dropped ([ADR 0003](adr/0003-drop-graphite.md)) |
 
 ## Storage
@@ -47,21 +48,23 @@ level), 🚧 in progress, ⏳ planned.
 | App shell (React, Vite, Tabler, light/dark) | 0 | 🚧 |
 | Query explorer replacing KairosDB `index.html` | 1 | ✅ (tag filters, group by, aggregator chain, uPlot charts, shareable URL) |
 | Rollups pages | 2 | ✅ |
-| Security page: API keys, admin password | 1 | ✅ |
+| Security section: users, groups, metric access, API keys, audit log, your password | 2 | ✅ |
 | Jobs page: export, import, backup, progress, downloads | 2 | ✅ |
-| Settings and connectors pages | 2 | ⏳ |
+| Settings page: every server setting, generated from the schema (search, help, defaults, reset, validation, restart banner, test connection) | 2 | ✅ |
+| Connectors page | 2 | ⏳ |
 | Cluster page (nodes, shards, buffers) | 3 | ⏳ |
 
 ## Security
 
 | Feature | Phase | Status |
 |---|---|---|
-| Access modes: passwordless, mixed, authenticated | 1 | ✅ (mixed acts as passwordless until ACLs, phase 2) |
+| Access modes: passwordless, mixed, authenticated | 1 | ✅ |
 | Mandatory admin password (Argon2id), setup token on first start | 1 | ✅ |
 | API keys (Bearer or Basic on REST) | 1 | ✅ |
 | HTTPS (reload on SIGHUP), Cassandra TLS with optional client certificate | 1 | ✅ |
-| Users, groups, per-metric ACL (exact, prefix, glob) | 2 | 🚧 (pattern matcher) |
-| Audit log | 2 | ⏳ |
+| Users, groups, per-metric ACL (exact, prefix, glob), with a test-access check | 2 | ✅ |
+| API keys limited to metric patterns | 2 | ✅ |
+| Audit log (Cassandra or file, filters and CSV download in the UI) | 2 | ✅ |
 | Node-to-node mTLS, client-certificate login | 3–4 | ⏳ |
 
 ## Cluster
@@ -80,12 +83,12 @@ level), 🚧 in progress, ⏳ planned.
 | Feature | Phase | Status |
 |---|---|---|
 | Data quality per value (OPC UA severities): stored, `include_quality` on raw queries, bad values left out of aggregates, shown in the explorer table | 1–2 | ✅ (aggregate quality output in phase 2) |
-| Source and server timestamps | 2 | ⏳ |
-| Corrections that keep originals | 2 | ⏳ |
-| Annotations | 2 | ⏳ |
-| Historian aggregates: `twa`, `interpolate`, `at_time`, `duration_in_state` | 2 | ⏳ |
-| String, boolean and state values | 2 | ⏳ |
-| Connector gRPC interface and SDK | 2 | 🚧 (types only) |
+| Source and server timestamps | 2 | ✅ |
+| Corrections that keep originals (`/api/v1/datapoints/corrections`) | 2 | ✅ |
+| Annotations (`/api/v1/annotations`, Explorer chart) | 2 | ✅ |
+| Historian aggregates: `twa`, `interpolate`, `at_time`, `duration_in_state` | 2 | ✅ |
+| String, boolean and state values | 2 | ✅ |
+| Connector gRPC interface (`kairox.connector.v1`: handshake, health, streaming write with acks and backpressure) and `kairox-connector-sdk` client with retries and reconnect ([docs/connectors.md](connectors.md)) | 2 | ✅ (store-and-forward on disk and the Connectors page to come) |
 | Deadband and swinging-door compression | 3 | ⏳ |
 | ISA-95 asset hierarchy | 3 | ⏳ |
 | Clock drift warnings (`max_clock_drift_secs`, `kairox_future_points_total`) | 1 | ✅ |
@@ -107,6 +110,6 @@ Historical Access server, Modbus TCP.
 | Query slots so heavy queries never hold up writes; optional separate UI/admin port | 1 | ✅ |
 | Encrypted configuration and security backup, with preview and restore | 2 | ✅ |
 | Scheduled exports and backups | 2 | ✅ |
-| Job files in S3, Azure or GCS | 2 | ⏳ |
+| Job files in S3 (and MinIO, Ceph, R2), Azure Blob, GCS or a mounted directory (`[jobs] storage`), with a connection test | 2 | ✅ |
 | Cassandra snapshot backup and restore from the UI | 3 | ⏳ |
 | Helm chart | 3 | ⏳ |

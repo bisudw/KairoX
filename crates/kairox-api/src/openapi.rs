@@ -23,26 +23,35 @@ use utoipa::{OpenApi, ToSchema};
     paths(
         write, query, query_tags, delete_points, delete_metric, metric_names, tag_names, tag_values, version,
         meta_service_keys, meta_keys, meta_get, meta_put, meta_delete, features, feature,
-        health_check, health_status, metrics, auth_status, auth_setup, auth_login, auth_logout, auth_password,
+        health_check, health_status, stats, metrics, auth_status, auth_setup, auth_login, auth_logout, auth_password,
         list_keys, create_key, revoke_key, list_jobs, submit_job, import_job, get_job, cancel_job, delete_job,
-        job_file, list_schedules, create_schedule, delete_schedule, run_schedule, config_restore,
-        list_rollups, create_rollup, get_rollup, update_rollup, delete_rollup, rollup_status, run_rollup
+        job_file, test_job_storage, list_schedules, create_schedule, delete_schedule, run_schedule, config_restore,
+        list_rollups, create_rollup, get_rollup, update_rollup, delete_rollup, rollup_status, run_rollup,
+        list_queries, kill_query, correct, correction_history, create_annotation, query_annotations,
+        delete_annotation, list_users, create_user, get_user, update_user, delete_user, list_groups,
+        create_group, update_group, delete_group, list_rules, create_rule, delete_rule, check_access, audit_log,
+        get_settings, update_settings, reset_settings, settings_action
     ),
     components(schemas(
         Metric, DataPoint, Quality, QueryRequest, MetricQuery, RelativeTime, TimeUnit, GroupBy, Aggregator,
         QueryResponse, MetricResult, SeriesResult, Errors, Results, Version, AuthStatus, AccessMode, Principal,
         ScoreThreshold, Permission, ApiKey, NewKey, CreatedKey, KeyList, Setup, Login, PasswordChange, NewJob, ExportFormat,
-        ExportCompression, ImportFormat, JobStatus, JobProgress, JobFile, Job, JobList, RestoreRequest, RestoreReport,
+        ExportCompression, ImportFormat, JobStatus, JobProgress, JobFile, Job, JobList, StorageTest, RestoreRequest, RestoreReport,
         ScheduledJob, NewSchedule, Schedule, ScheduleList, RollupTask, Rollup, RollupCreated, RollupStatus,
-        RollupRunStatus
+        RollupRunStatus, Correction, Corrected, CorrectionQuery, CorrectionHistory, NewAnnotation, Annotation,
+        AnnotationQuery, AnnotationList, User, NewUser, UserUpdate, UserList, Group, NewGroup, GroupUpdate, GroupList, Subject,
+        AclRule, NewRule, RuleList, CheckSubject, AccessCheck, AccessCheckResult, AuditOutcome, AuditEvent, AuditList,
+        SettingSection, SettingAction, SettingChoice, SettingType, SettingSource, SettingEntry, SettingsView, SettingsChange, SettingsReset,
+        SettingsErrors
     )),
     modifiers(&Security),
     tags(
         (name = "data", description = "Writing, querying and deleting data points"),
         (name = "metadata", description = "Metric and tag names, version, health"),
-        (name = "security", description = "Login, admin password and API keys"),
+        (name = "security", description = "Sign-in, passwords, API keys, users, groups, metric access rules and the audit log"),
         (name = "jobs", description = "Background export, import and configuration backup"),
-        (name = "rollups", description = "Queries run on a timer that write their result to another metric")
+        (name = "rollups", description = "Queries run on a timer that write their result to another metric"),
+        (name = "settings", description = "Server settings, viewable and editable by the admin")
     )
 )]
 pub struct ApiDoc;
@@ -64,7 +73,9 @@ impl utoipa::Modify for Security {
             SecurityScheme::Http(
                 HttpBuilder::new()
                     .scheme(HttpAuthScheme::Basic)
-                    .description(Some("admin and the admin password, or any user name and an API key"))
+                    .description(Some(
+                        "a user name and password (admin or a local user), or any user name and an API key",
+                    ))
                     .build(),
             ),
         );
@@ -88,7 +99,9 @@ pub enum Quality {
 }
 
 /// `[timestamp_ms, value]` or `[timestamp_ms, value, quality]`. The value is a
-/// number (or a numeric string); quality may also be an OPC UA StatusCode.
+/// number (or a numeric string), a boolean or text (any other string, such
+/// as a state name); quality may also be an OPC UA StatusCode. A fourth
+/// element is the server timestamp (quality may then be `null`).
 #[derive(Serialize, Deserialize, ToSchema)]
 #[schema(value_type = Vec<serde_json::Value>, example = json!([1700000000000i64, 42.5]))]
 pub struct DataPoint(Vec<J>);
@@ -104,9 +117,15 @@ pub struct Metric {
     pub datapoints: Option<Vec<DataPoint>>,
     /// Milliseconds since the epoch (single-point form).
     pub timestamp: Option<i64>,
-    pub value: Option<f64>,
+    /// A number, a boolean or text.
+    #[schema(value_type = Object, example = json!(42.5))]
+    pub value: Option<J>,
     pub quality: Option<Quality>,
-    /// Accepted and ignored (KairosDB custom types).
+    /// Server timestamp of the single-point form, in ms.
+    pub server_timestamp: Option<i64>,
+    /// Fixes the type of every value: `string` (numeric strings stay text),
+    /// `boolean` (also 0, 1, "true", "false"), `long` or `double` (no text).
+    /// Other types are ignored.
     #[serde(rename = "type")]
     pub kind: Option<String>,
 }
@@ -184,6 +203,11 @@ pub struct Aggregator {
     pub ttl: Option<i64>,
     /// `save_as`: add a `saved_from` tag naming the source metric (default true).
     pub add_saved_from: Option<bool>,
+    /// `twa` and `interpolate`: `linear` (default) or `step`.
+    pub interpolation: Option<String>,
+    /// `duration_in_state`: the state to time: a number, boolean or string.
+    #[schema(value_type = Object, example = json!("RUNNING"))]
+    pub state: Option<J>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -206,6 +230,9 @@ pub struct MetricQuery {
     pub order: Option<String>,
     /// KairoX extension, raw queries only: values as `[timestamp, value, quality]`.
     pub include_quality: Option<bool>,
+    /// KairoX extension, raw queries only: values as
+    /// `[timestamp, value, quality, server_timestamp]` (`null` when unknown).
+    pub include_server_time: Option<bool>,
 }
 
 /// Give a start (absolute or relative); the end defaults to now.
@@ -218,8 +245,12 @@ pub struct QueryRequest {
     pub end_relative: Option<RelativeTime>,
     /// IANA time zone for calendar buckets, e.g. `Europe/Berlin`.
     pub time_zone: Option<String>,
-    /// Accepted for compatibility.
+    /// Seconds a cached read of the same metric, range, time zone and tags
+    /// may be reused (KairosDB's query cache). `0` refreshes the entry.
     pub cache_time: Option<i64>,
+    /// KairoX extension: split reads on (`true`) or off (`false`) for this
+    /// query, overriding the `split_reads` setting. Results are the same.
+    pub split_reads: Option<bool>,
     pub metrics: Vec<MetricQuery>,
 }
 
@@ -279,8 +310,20 @@ pub enum Permission {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Principal {
     Anonymous,
+    /// The built-in admin account.
     Admin,
-    ApiKey { id: String, permission: Permission },
+    /// A local user; administrators may do everything.
+    User {
+        name: String,
+        admin: bool,
+        groups: Vec<String>,
+    },
+    /// `metrics`: patterns the key is limited to; empty means every metric.
+    ApiKey {
+        id: String,
+        permission: Permission,
+        metrics: Vec<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -298,6 +341,8 @@ pub struct ApiKey {
     pub id: String,
     pub name: String,
     pub permission: Permission,
+    /// Metric patterns the key is limited to; empty means every metric.
+    pub metrics: Vec<String>,
     /// Milliseconds since the epoch.
     pub created: i64,
 }
@@ -311,6 +356,180 @@ pub struct KeyList {
 pub struct NewKey {
     pub name: String,
     pub permission: Permission,
+    /// Limit the key to metrics matching these patterns (`plant1.*`); leave
+    /// out for every metric.
+    #[serde(default)]
+    pub metrics: Option<Vec<String>>,
+}
+
+/// A local user (never the password hash).
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct User {
+    /// 1 to 64 of `a-z 0-9 . _ -`.
+    pub name: String,
+    /// Administrators may do everything the built-in admin can.
+    pub admin: bool,
+    pub groups: Vec<String>,
+    /// A disabled user cannot sign in.
+    pub disabled: bool,
+    /// Milliseconds since the epoch.
+    pub created: i64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct NewUser {
+    pub name: String,
+    /// At least 12 characters.
+    pub password: String,
+    #[serde(default)]
+    pub admin: Option<bool>,
+    #[serde(default)]
+    pub groups: Option<Vec<String>>,
+}
+
+/// Fields left out stay as they are. A new password or disabling ends the
+/// user's sessions.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct UserUpdate {
+    pub password: Option<String>,
+    pub admin: Option<bool>,
+    pub groups: Option<Vec<String>>,
+    pub disabled: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct UserList {
+    pub users: Vec<User>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Group {
+    pub name: String,
+    pub description: String,
+    /// Milliseconds since the epoch.
+    pub created: i64,
+    /// User names (only in lists).
+    #[serde(default)]
+    pub members: Option<Vec<String>>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct NewGroup {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct GroupUpdate {
+    pub description: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct GroupList {
+    pub groups: Vec<Group>,
+}
+
+/// Who a rule is for.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Subject {
+    pub kind: SubjectKind,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SubjectKind {
+    User,
+    Group,
+}
+
+/// A grant: the subject may read and/or write the metrics matching the
+/// pattern. In mixed mode a metric named by any rule is protected; in
+/// authenticated mode users get only what rules grant.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AclRule {
+    pub id: String,
+    pub subject: Subject,
+    /// Exact name, `prefix.*` or a glob with `*`.
+    pub pattern: String,
+    pub permission: Permission,
+    /// Milliseconds since the epoch.
+    pub created: i64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct NewRule {
+    pub subject: Subject,
+    pub pattern: String,
+    pub permission: Permission,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct RuleList {
+    pub rules: Vec<AclRule>,
+}
+
+/// Whose access to test: a user, an API key (by id) or anonymous clients.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct CheckSubject {
+    pub kind: CheckKind,
+    /// User name or key id; leave out for anonymous.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckKind {
+    User,
+    ApiKey,
+    Anonymous,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AccessCheck {
+    pub subject: CheckSubject,
+    pub metric: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AccessCheckResult {
+    pub read: bool,
+    pub write: bool,
+    /// Why, in plain words.
+    pub reason: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditOutcome {
+    Ok,
+    /// Refused: bad credentials or not allowed.
+    Denied,
+    /// Allowed but failed (bad input, storage error).
+    Failed,
+}
+
+/// One audit event.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AuditEvent {
+    /// Milliseconds since the epoch.
+    pub time: i64,
+    /// `admin`, `user:<name>`, `api_key:<id>` or `anonymous`.
+    pub actor: String,
+    /// `auth.login`, `user.create`, `acl.delete`, `metric.delete`, `access.denied`, ...
+    pub action: String,
+    pub target: String,
+    pub outcome: AuditOutcome,
+    pub detail: String,
+    /// Client IP address.
+    pub source: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AuditList {
+    pub events: Vec<AuditEvent>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -365,7 +584,8 @@ pub enum ImportFormat {
     Parquet,
 }
 
-/// A job to start. `export` needs read access; `config_backup` needs admin.
+/// A job to start. `export` needs read access; `import_kairosdb` and
+/// `config_backup` need admin.
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NewJob {
@@ -381,6 +601,37 @@ pub enum NewJob {
         format: Option<ExportFormat>,
         /// For jsonl and csv (default zstd); Parquet compresses inside.
         compression: Option<ExportCompression>,
+        /// Encrypt the files (`.kxenc`) with this passphrase, at least 12
+        /// characters. Never stored or returned; an import needs it again.
+        passphrase: Option<String>,
+    },
+    /// Import a file from the job storage location (`[jobs] storage`);
+    /// needs write access. Uploads go to `POST /api/v1/jobs/import`.
+    Import {
+        /// File name relative to the location, e.g. `<job id>/data.jsonl.zst`.
+        source: String,
+        format: Option<ImportFormat>,
+        dry_run: Option<bool>,
+        /// For encrypted files. Never stored or returned.
+        passphrase: Option<String>,
+    },
+    /// Copy points out of a KairosDB 1.x keyspace in Cassandra (Cassandra
+    /// backend only). Importing twice overwrites, never duplicates.
+    ImportKairosdb {
+        /// Default `kairosdb`.
+        keyspace: Option<String>,
+        /// `host:port` of the KairosDB cluster; default: KairoX's own.
+        contact_points: Option<Vec<String>>,
+        /// Metric names; default: every metric.
+        metrics: Option<Vec<String>>,
+        metric_prefix: Option<String>,
+        /// Milliseconds since the epoch, inclusive; default: everything.
+        start: Option<i64>,
+        end: Option<i64>,
+        /// Put in front of every metric name in KairoX, e.g. `old.`.
+        rename_prefix: Option<String>,
+        /// Read and count, write nothing.
+        dry_run: Option<bool>,
     },
     ConfigBackup {
         /// At least 12 characters. Never stored or returned.
@@ -432,11 +683,25 @@ pub struct Job {
     pub expires: Option<i64>,
     pub progress: JobProgress,
     pub files: Vec<JobFile>,
+    /// The object storage location holding the files (under `<location>/<id>/`),
+    /// or null when they are on the node's disk.
+    pub location: Option<String>,
     pub error: Option<String>,
     /// Export: metrics, points, missing names. Import: points, metrics,
     /// rejected, errors. Backup: records, config_included.
     #[schema(value_type = Object)]
     pub summary: Option<J>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct StorageTest {
+    pub ok: bool,
+    pub location: String,
+    /// `s3`, `azure`, `gcs`, `local` or `memory`; null for the node's disk.
+    pub provider: Option<String>,
+    /// "connected: ..." or what went wrong ("bucket not found", "access denied", ...).
+    pub message: String,
+    pub millis: u64,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -455,6 +720,12 @@ pub enum ScheduledJob {
         lookback_hours: u32,
         format: Option<ExportFormat>,
         compression: Option<ExportCompression>,
+        /// Encrypt each export. Stored with the security records for
+        /// unattended runs; never returned.
+        passphrase: Option<String>,
+        /// True when the exports are encrypted.
+        #[schema(read_only)]
+        encrypted: Option<bool>,
     },
     ConfigBackup {
         /// At least 12 characters. Stored with the security records for
@@ -584,16 +855,160 @@ fn write() {}
     responses(
         (status = 200, body = QueryResponse),
         (status = 400, description = "Invalid query", body = Errors),
+        (status = 409, description = "Cancelled with DELETE /api/v1/queries/{id}", body = Errors),
         (status = 503, description = "Every query slot is busy, or storage is down: retry", body = Errors)
     ),
     security((), ("bearer" = []), ("basic" = [])))]
 fn query() {}
+
+/// Queries running on this node now (KairoX extension, admin): query,
+/// query/tags and delete requests, oldest first.
+#[utoipa::path(get, path = "/api/v1/queries", tag = "metadata",
+    responses(
+        (status = 200, description = "Running queries", body = Object, example = json!({"queries": [
+            {"id": 7, "kind": "query", "metrics": ["energy.meter.voltage"], "principal": "api_key:3f2a", "started": 1_796_918_400_000_i64}
+        ]})),
+        (status = 401, body = Errors), (status = 403, body = Errors)
+    ),
+    security(("bearer" = []), ("basic" = [])))]
+fn list_queries() {}
+
+/// Cancel a running query (KairoX extension, admin). Its storage reads stop
+/// and its client gets 409 "query cancelled".
+#[utoipa::path(delete, path = "/api/v1/queries/{id}", tag = "metadata", params(("id" = u64, Path)),
+    responses((status = 204, description = "Cancelled"), (status = 404, description = "Not running", body = Errors),
+        (status = 401, body = Errors), (status = 403, body = Errors)),
+    security(("bearer" = []), ("basic" = [])))]
+fn kill_query() {}
 
 /// Tags of the series a query matches, without values.
 #[utoipa::path(post, path = "/api/v1/datapoints/query/tags", tag = "data", request_body = QueryRequest,
     responses((status = 200, body = QueryResponse), (status = 400, body = Errors)),
     security((), ("bearer" = []), ("basic" = [])))]
 fn query_tags() {}
+
+/// Values to correct in one series, in the write format, plus a reason.
+#[derive(Serialize, Deserialize, ToSchema)]
+#[schema(example = json!({"name": "flow", "tags": {"line": "1"}, "reason": "meter recalibrated", "datapoints": [[1700000000000i64, 12.0]]}))]
+pub struct Correction {
+    pub name: String,
+    /// The series' full tag set.
+    pub tags: std::collections::BTreeMap<String, String>,
+    pub datapoints: Vec<DataPoint>,
+    /// Why; kept in the history. At most 4,096 bytes.
+    pub reason: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Corrected {
+    pub corrected: u64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct CorrectionQuery {
+    pub metric: String,
+    /// Tag filter: each tag maps to one value or a list of accepted values.
+    #[schema(value_type = Object)]
+    pub tags: Option<J>,
+    /// Default 0.
+    pub start_absolute: Option<i64>,
+    /// Default now.
+    pub end_absolute: Option<i64>,
+}
+
+/// Per series, per corrected timestamp, every correction oldest first:
+/// `{"at", "by", "reason", "before", "after"}`; `before` of the first is the
+/// original (`null` if the correction added the value).
+#[derive(Serialize, Deserialize, ToSchema)]
+#[schema(example = json!({"metric": "flow", "results": [{"tags": {"line": "1"}, "corrections": [{"timestamp": 1700000000000i64, "history": [{"at": 1700000100000i64, "by": "admin", "reason": "meter recalibrated", "before": {"value": 12.5, "quality": "bad"}, "after": {"value": 12.0, "quality": "good"}}]}]}]}))]
+pub struct CorrectionHistory {
+    pub metric: String,
+    #[schema(value_type = Vec<Object>)]
+    pub results: Vec<J>,
+}
+
+/// Correct values and keep the originals. The new values replace the old
+/// ones for every query; the old ones go to the history. Needs write access.
+#[utoipa::path(post, path = "/api/v1/datapoints/corrections", tag = "data", request_body = Correction,
+    responses((status = 200, body = Corrected), (status = 400, body = Errors), (status = 403, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn correct() {}
+
+/// The correction history of a metric's series in a time range.
+#[utoipa::path(post, path = "/api/v1/datapoints/corrections/query", tag = "data", request_body = CorrectionQuery,
+    responses((status = 200, body = CorrectionHistory), (status = 400, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn correction_history() {}
+
+/// A note on a moment or a span (at most 31 days), on one metric or all.
+#[derive(Serialize, Deserialize, ToSchema)]
+#[schema(example = json!({"metric": "flow", "start": 1700000000000i64, "end": 1700003600000i64, "text": "pump P3 replaced", "labels": ["maintenance"], "tags": {"pump": "P3"}}))]
+pub struct NewAnnotation {
+    /// Leave out for every metric.
+    pub metric: Option<String>,
+    pub start: i64,
+    /// Leave out for a moment.
+    pub end: Option<i64>,
+    /// 1 to 4,096 bytes.
+    pub text: String,
+    /// Up to 32 labels to filter on.
+    pub labels: Option<Vec<String>>,
+    /// The series it is about; empty: every series.
+    pub tags: Option<std::collections::BTreeMap<String, String>>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Annotation {
+    /// Needed to delete it.
+    pub id: String,
+    /// `*` for every metric.
+    pub metric: String,
+    pub start: i64,
+    pub end: Option<i64>,
+    pub text: String,
+    pub labels: Vec<String>,
+    pub tags: std::collections::BTreeMap<String, String>,
+    /// `admin`, `api_key:<id>` or `anonymous`.
+    pub by: String,
+    pub created: i64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AnnotationQuery {
+    /// Annotations on every metric are always included.
+    pub metrics: Option<Vec<String>>,
+    pub start_absolute: Option<i64>,
+    /// Default now.
+    pub end_absolute: Option<i64>,
+    /// Only annotations carrying all of these.
+    pub labels: Option<Vec<String>>,
+    /// Leave out annotations about other series.
+    pub tags: Option<std::collections::BTreeMap<String, String>>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AnnotationList {
+    pub annotations: Vec<Annotation>,
+}
+
+/// Add an annotation. Needs write access.
+#[utoipa::path(post, path = "/api/v1/annotations", tag = "data", request_body = NewAnnotation,
+    responses((status = 201, body = Annotation), (status = 400, body = Errors), (status = 403, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn create_annotation() {}
+
+/// Annotations that overlap a time range, by start time.
+#[utoipa::path(post, path = "/api/v1/annotations/query", tag = "data", request_body = AnnotationQuery,
+    responses((status = 200, body = AnnotationList), (status = 400, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn query_annotations() {}
+
+/// Delete an annotation. Needs write access.
+#[utoipa::path(delete, path = "/api/v1/annotations/{id}", tag = "data",
+    params(("id" = String, Path), ("metric" = Option<String>, Query, description = "The annotated metric; leave out for annotations on every metric")),
+    responses((status = 204, description = "Deleted"), (status = 404, body = Errors), (status = 403, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn delete_annotation() {}
 
 /// Delete the points a query matches (aggregators, group_by and limit are ignored).
 #[utoipa::path(post, path = "/api/v1/datapoints/delete", tag = "data", request_body = QueryRequest,
@@ -682,6 +1097,22 @@ fn health_check() {}
 #[utoipa::path(get, path = "/api/v1/health/status", tag = "metadata", responses((status = 200, body = Vec<String>)))]
 fn health_status() {}
 
+/// Load history for the web UI's Overview page (KairoX extension): ingest and
+/// query rates and host CPU and memory every 10 seconds, kept in memory for 7
+/// days since the node started, averaged into at most 120 buckets.
+#[utoipa::path(get, path = "/api/v1/stats", tag = "metadata",
+    params(("range" = Option<String>, Query, description = "How far back: 15m, 1h, 6h, 24h or 7d (default 1h)")),
+    responses(
+        (status = 200, description = "Host resources now and the load history", body = Object, example = json!({
+            "interval_secs": 10,
+            "host": {"cpus": 8, "cpu": 12.5, "memory_used": 3_000_000_000_u64, "memory_total": 8_000_000_000_u64,
+                "disk_used": 17_000_000_000_u64, "disk_total": 28_000_000_000_u64, "uptime_secs": 86400},
+            "samples": [{"t": 1_796_918_400_000_i64, "ingest": 1200.0, "queries": 0.5, "latency_ms": 40.0, "cpu": 12.5, "memory": 37.5}]
+        })),
+        (status = 400, description = "Bad range", body = Errors)
+    ))]
+fn stats() {}
+
 /// Prometheus metrics (text format 0.0.4).
 #[utoipa::path(get, path = "/metrics", tag = "metadata",
     responses((status = 200, content_type = "text/plain", body = String)),
@@ -697,7 +1128,7 @@ fn auth_status() {}
     responses((status = 204, description = "Password set; a session cookie is returned"), (status = 400, body = Errors), (status = 403, body = Errors)))]
 fn auth_setup() {}
 
-/// Log in as admin; returns the `kairox_session` cookie.
+/// Sign in as admin or a local user; returns the `kairox_session` cookie.
 #[utoipa::path(post, path = "/api/v1/auth/login", tag = "security", request_body = Login,
     responses((status = 204, description = "Logged in"), (status = 401, body = Errors)))]
 fn auth_login() {}
@@ -706,7 +1137,7 @@ fn auth_login() {}
 #[utoipa::path(post, path = "/api/v1/auth/logout", tag = "security", responses((status = 204, description = "Logged out")))]
 fn auth_logout() {}
 
-/// Change the admin password (ends every session).
+/// Change your own password (admin or a local user); ends your other sessions.
 #[utoipa::path(post, path = "/api/v1/auth/password", tag = "security", request_body = PasswordChange,
     responses((status = 204, description = "Changed"), (status = 400, body = Errors), (status = 403, body = Errors)),
     security(("basic" = [])))]
@@ -728,20 +1159,105 @@ fn create_key() {}
     responses((status = 204, description = "Revoked"), (status = 404, body = Errors)), security(("basic" = [])))]
 fn revoke_key() {}
 
+/// Local users (administrators only).
+#[utoipa::path(get, path = "/api/v1/users", tag = "security", responses((status = 200, body = UserList)),
+    security(("basic" = [])))]
+fn list_users() {}
+
+/// Create a local user.
+#[utoipa::path(post, path = "/api/v1/users", tag = "security", request_body = NewUser,
+    responses((status = 201, body = User), (status = 400, body = Errors)), security(("basic" = [])))]
+fn create_user() {}
+
+/// One user.
+#[utoipa::path(get, path = "/api/v1/users/{name}", tag = "security", params(("name" = String, Path)),
+    responses((status = 200, body = User), (status = 404, body = Errors)), security(("basic" = [])))]
+fn get_user() {}
+
+/// Change a user: reset the password, groups, administrator, disabled.
+#[utoipa::path(put, path = "/api/v1/users/{name}", tag = "security", params(("name" = String, Path)),
+    request_body = UserUpdate,
+    responses((status = 200, body = User), (status = 400, body = Errors), (status = 404, body = Errors)),
+    security(("basic" = [])))]
+fn update_user() {}
+
+/// Delete a user and its rules.
+#[utoipa::path(delete, path = "/api/v1/users/{name}", tag = "security", params(("name" = String, Path)),
+    responses((status = 204, description = "Deleted"), (status = 404, body = Errors)), security(("basic" = [])))]
+fn delete_user() {}
+
+/// Groups with their members.
+#[utoipa::path(get, path = "/api/v1/groups", tag = "security", responses((status = 200, body = GroupList)),
+    security(("basic" = [])))]
+fn list_groups() {}
+
+/// Create a group.
+#[utoipa::path(post, path = "/api/v1/groups", tag = "security", request_body = NewGroup,
+    responses((status = 201, body = Group), (status = 400, body = Errors)), security(("basic" = [])))]
+fn create_group() {}
+
+/// Change a group's description.
+#[utoipa::path(put, path = "/api/v1/groups/{name}", tag = "security", params(("name" = String, Path)),
+    request_body = GroupUpdate,
+    responses((status = 200, body = Group), (status = 404, body = Errors)), security(("basic" = [])))]
+fn update_group() {}
+
+/// Delete a group, its rules and its memberships.
+#[utoipa::path(delete, path = "/api/v1/groups/{name}", tag = "security", params(("name" = String, Path)),
+    responses((status = 204, description = "Deleted"), (status = 404, body = Errors)), security(("basic" = [])))]
+fn delete_group() {}
+
+/// Metric access rules.
+#[utoipa::path(get, path = "/api/v1/acl", tag = "security", responses((status = 200, body = RuleList)),
+    security(("basic" = [])))]
+fn list_rules() {}
+
+/// Grant a user or group read and/or write on metrics matching a pattern.
+#[utoipa::path(post, path = "/api/v1/acl", tag = "security", request_body = NewRule,
+    responses((status = 201, body = AclRule), (status = 400, body = Errors)), security(("basic" = [])))]
+fn create_rule() {}
+
+/// Delete a rule.
+#[utoipa::path(delete, path = "/api/v1/acl/{id}", tag = "security", params(("id" = String, Path)),
+    responses((status = 204, description = "Deleted"), (status = 404, body = Errors)), security(("basic" = [])))]
+fn delete_rule() {}
+
+/// What a user, API key or anonymous client may do with one metric, and why.
+#[utoipa::path(post, path = "/api/v1/acl/check", tag = "security", request_body = AccessCheck,
+    responses((status = 200, body = AccessCheckResult), (status = 404, body = Errors)), security(("basic" = [])))]
+fn check_access() {}
+
+/// Audit events, newest first (administrators only). Defaults: the last 7
+/// days, 500 events (at most 5000).
+#[utoipa::path(get, path = "/api/v1/audit", tag = "security",
+    params(
+        ("from" = Option<i64>, Query, description = "Milliseconds since the epoch"),
+        ("to" = Option<i64>, Query, description = "Milliseconds since the epoch; default now"),
+        ("limit" = Option<usize>, Query),
+        ("actor" = Option<String>, Query, description = "Exact actor, e.g. user:bob"),
+        ("action" = Option<String>, Query, description = "Action prefix, e.g. user. or auth.login"),
+        ("outcome" = Option<AuditOutcome>, Query)
+    ),
+    responses((status = 200, body = AuditList), (status = 400, body = Errors)), security(("basic" = [])))]
+fn audit_log() {}
+
 /// Your jobs, newest first (an admin sees every job).
 #[utoipa::path(get, path = "/api/v1/jobs", tag = "jobs", responses((status = 200, body = JobList)),
     security((), ("bearer" = []), ("basic" = [])))]
 fn list_jobs() {}
 
-/// Start an export or a configuration backup.
+/// Start an export, an import from job storage, or a configuration backup.
 #[utoipa::path(post, path = "/api/v1/jobs", tag = "jobs", request_body = NewJob,
     responses((status = 202, body = Job), (status = 400, body = Errors), (status = 403, body = Errors)),
     security((), ("bearer" = []), ("basic" = [])))]
 fn submit_job() {}
 
 /// Upload a file and import it (needs write access). The body is the file.
+/// An encrypted file (from an encrypted export) needs its passphrase in the
+/// `X-Passphrase` header; a missing or wrong one gives 400.
 #[utoipa::path(post, path = "/api/v1/jobs/import", tag = "jobs",
     params(
+        ("X-Passphrase" = Option<String>, Header, description = "Passphrase of an encrypted file"),
         ("format" = Option<ImportFormat>, Query, description = "Default auto"),
         ("dry_run" = Option<bool>, Query, description = "Check only, write nothing"),
         ("file_name" = Option<String>, Query, description = "Shown on the job")
@@ -775,6 +1291,13 @@ fn delete_job() {}
     responses((status = 200, content_type = "application/octet-stream", body = Vec<u8>), (status = 404, body = Errors)),
     security((), ("bearer" = []), ("basic" = [])))]
 fn job_file() {}
+
+/// Check the job storage location (admin): write, read back and delete a
+/// small test file. `ok` is false with a plain-words `message` when it fails.
+#[utoipa::path(get, path = "/api/v1/jobs/storage/test", tag = "jobs",
+    responses((status = 200, body = StorageTest), (status = 403, body = Errors)),
+    security(("basic" = [])))]
+fn test_job_storage() {}
 
 /// Repeating exports and backups (admin).
 #[utoipa::path(get, path = "/api/v1/schedules", tag = "jobs", responses((status = 200, body = ScheduleList)),
@@ -841,3 +1364,158 @@ fn rollup_status() {}
 #[utoipa::path(post, path = "/api/v1/rollups/{id}/run", tag = "rollups", params(("id" = String, Path)),
     responses((status = 200, body = RollupStatus), (status = 404, body = Errors)), security(("basic" = [])))]
 fn run_rollup() {}
+
+// ---- settings --------------------------------------------------------------
+
+/// A group of settings (one sub-page of the Settings page).
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct SettingSection {
+    pub id: String,
+    pub title: String,
+    pub help: String,
+    /// Buttons for the section (run with `POST /api/v1/settings/actions/{id}`).
+    pub actions: Vec<SettingAction>,
+}
+
+/// A section button, e.g. "Test connection".
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct SettingAction {
+    pub id: String,
+    pub label: String,
+    pub help: String,
+}
+
+/// One allowed value of a `choice` setting.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct SettingChoice {
+    pub value: String,
+    pub label: String,
+    pub help: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingType {
+    Bool,
+    Integer,
+    Text,
+    Path,
+    Address,
+    Choice,
+    List,
+    Map,
+    Options,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SettingSource {
+    Default,
+    File,
+    Ui,
+    Env,
+}
+
+/// One setting: its description and current value.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct SettingEntry {
+    /// Dotted key as in kairox.toml, e.g. `http.listen`.
+    pub key: String,
+    /// Id of its section.
+    pub section: String,
+    pub label: String,
+    pub help: String,
+    #[serde(rename = "type")]
+    pub kind: SettingType,
+    /// `integer` only.
+    pub min: Option<i64>,
+    /// `integer` only.
+    pub max: Option<i64>,
+    /// `choice` only.
+    pub options: Option<Vec<SettingChoice>>,
+    /// `options` only: the usual names.
+    pub suggested: Option<Vec<String>>,
+    /// `options` only: names whose values are never sent back (null; send null to keep them).
+    pub secret_keys: Option<Vec<String>>,
+    /// Built-in default; null when unset by default.
+    pub default: J,
+    pub default_text: Option<String>,
+    pub unit: Option<String>,
+    pub optional: bool,
+    /// A change applies only after a restart.
+    pub restart: bool,
+    /// The value is never sent back (see `is_set`).
+    pub secret: bool,
+    /// Change it in the config file only.
+    pub read_only: bool,
+    /// Environment variable that overrides it.
+    pub env: Option<String>,
+    pub placeholder: Option<String>,
+    pub advanced: bool,
+    /// Value in effect (null for secrets and unset values).
+    pub value: J,
+    pub source: SettingSource,
+    /// Differs from the default.
+    pub modified: bool,
+    pub is_set: bool,
+    /// Changed since start; needs a restart.
+    pub pending_restart: bool,
+    /// Value in the config file, if any (null for secrets).
+    pub file_value: Option<J>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct SettingsView {
+    pub sections: Vec<SettingSection>,
+    pub settings: Vec<SettingEntry>,
+    pub restart_required: bool,
+    /// Where changes made here are saved (`<data_dir>/settings.json`).
+    pub overrides_file: String,
+    pub config_file: Option<String>,
+    /// Keys the last change applied at once.
+    pub applied: Option<Vec<String>>,
+}
+
+/// New values by key; null unsets an optional setting.
+#[derive(Serialize, Deserialize, ToSchema)]
+#[schema(example = json!({"values": {"http.query_queue_timeout_secs": 20}}))]
+pub struct SettingsChange {
+    pub values: std::collections::BTreeMap<String, J>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[schema(example = json!({"keys": ["http.query_queue_timeout_secs"]}))]
+pub struct SettingsReset {
+    pub keys: Vec<String>,
+}
+
+/// A refused change: nothing was saved.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct SettingsErrors {
+    pub errors: Vec<String>,
+    /// Message per setting key.
+    pub field_errors: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// Every setting with its description and current value (admin).
+#[utoipa::path(get, path = "/api/v1/settings", tag = "settings", responses((status = 200, body = SettingsView)),
+    security(("basic" = [])))]
+fn get_settings() {}
+
+/// Change settings (admin). All values are checked first; on any error nothing is saved.
+#[utoipa::path(patch, path = "/api/v1/settings", tag = "settings", request_body = SettingsChange,
+    responses((status = 200, body = SettingsView), (status = 400, body = SettingsErrors)), security(("basic" = [])))]
+fn update_settings() {}
+
+/// Put settings back to their built-in defaults (admin).
+#[utoipa::path(post, path = "/api/v1/settings/reset", tag = "settings", request_body = SettingsReset,
+    responses((status = 200, body = SettingsView), (status = 400, body = SettingsErrors)), security(("basic" = [])))]
+fn reset_settings() {}
+
+/// Run a section action (e.g. test the job storage) with unsaved values;
+/// nothing is saved (admin). The result depends on the action.
+#[utoipa::path(post, path = "/api/v1/settings/actions/{id}", tag = "settings", params(("id" = String, Path)),
+    request_body = SettingsChange,
+    responses((status = 200, body = serde_json::Value), (status = 400, body = SettingsErrors), (status = 404, body = Errors)),
+    security(("basic" = [])))]
+fn settings_action() {}
