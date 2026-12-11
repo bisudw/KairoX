@@ -14,7 +14,7 @@
 mod config;
 
 use config::{Backend, Config, TlsFiles};
-use kairox_auth::{FileStore, SecretStore, Security};
+use kairox_auth::{AuditEvent, AuditQuery, AuditStore, FileAuditStore, FileStore, Outcome, SecretStore, Security};
 use kairox_storage::buffered::{BufferConfig, BufferedStore};
 use kairox_storage::memory::MemoryStore;
 use kairox_storage_cassandra::CassandraStore;
@@ -37,6 +37,62 @@ impl SecretStore for CassandraSecrets {
     }
     async fn delete(&self, key: &str) -> kairox_core::Result<()> {
         self.0.kv_delete(key).await
+    }
+}
+
+/// Audit events in `kairos_security.audit_log`, one partition per day.
+struct CassandraAudit {
+    db: Arc<CassandraStore>,
+    ttl_secs: i32,
+    seq: std::sync::atomic::AtomicU64,
+}
+
+/// Days a query may scan, newest first.
+const AUDIT_MAX_DAYS: i64 = 800;
+
+#[async_trait::async_trait]
+impl AuditStore for CassandraAudit {
+    async fn append(&self, e: &AuditEvent) -> kairox_core::Result<()> {
+        let n = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let row = kairox_storage_cassandra::AuditRow {
+            time: e.time,
+            id: format!("{}-{n}", std::process::id()),
+            actor: e.actor.clone(),
+            action: e.action.clone(),
+            target: e.target.clone(),
+            outcome: e.outcome.as_str().into(),
+            detail: e.detail.clone(),
+            source: e.source.clone(),
+        };
+        self.db.audit_append(&row, self.ttl_secs).await
+    }
+
+    async fn query(&self, q: &AuditQuery) -> kairox_core::Result<Vec<AuditEvent>> {
+        use kairox_storage_cassandra::audit_day;
+        let mut out = Vec::new();
+        let (first, last) = (audit_day(q.from), audit_day(q.to));
+        let mut day = last;
+        while day >= first && last - day < AUDIT_MAX_DAYS && out.len() < q.limit {
+            for r in self.db.audit_rows(day, q.from, q.to).await? {
+                let e = AuditEvent {
+                    time: r.time,
+                    actor: r.actor,
+                    action: r.action,
+                    target: r.target,
+                    outcome: Outcome::parse(&r.outcome).unwrap_or(Outcome::Failed),
+                    detail: r.detail,
+                    source: r.source,
+                };
+                if q.matches(&e) {
+                    out.push(e);
+                    if out.len() >= q.limit {
+                        break;
+                    }
+                }
+            }
+            day -= 1;
+        }
+        Ok(out)
     }
 }
 
@@ -160,6 +216,8 @@ async fn main() -> ExitCode {
 
     let mut secrets: Arc<dyn SecretStore> = Arc::new(FileStore::new(cfg.node.data_dir.join("security.json")));
     let mut job_records: Arc<dyn SecretStore> = Arc::new(FileStore::new(cfg.node.data_dir.join("jobs.json")));
+    let mut audit: Arc<dyn AuditStore> =
+        Arc::new(FileAuditStore::new(cfg.node.data_dir.join("audit.jsonl"), cfg.security.audit_file_mb.max(1) << 20));
     let store: kairox_api::AppState = match cfg.storage.backend {
         Backend::Memory => match MemoryStore::open(&cfg.node.data_dir) {
             Ok(s) => Arc::new(s),
@@ -182,6 +240,8 @@ async fn main() -> ExitCode {
             let cassandra = Arc::new(CassandraStore::new(ccfg));
             secrets = Arc::new(CassandraSecrets(cassandra.clone()));
             job_records = Arc::new(CassandraJobs(cassandra.clone()));
+            let ttl = cfg.security.audit_retention_days.saturating_mul(86_400).min(i32::MAX as u64) as i32;
+            audit = Arc::new(CassandraAudit { db: cassandra.clone(), ttl_secs: ttl, seq: Default::default() });
             // Connect now to report problems early; if Cassandra is down the
             // node still starts and buffers writes in the WAL.
             if let Err(e) = kairox_storage::MetaStore::health(cassandra.as_ref()).await {
@@ -206,7 +266,7 @@ async fn main() -> ExitCode {
         }
     };
 
-    let security = Arc::new(Security::open(cfg.security.access_mode, secrets.clone()).await);
+    let security = Arc::new(Security::open(cfg.security.access_mode, secrets.clone()).await.with_audit(audit));
 
     let mut jcfg = kairox_jobs::JobsConfig::new(cfg.jobs.dir.clone().unwrap_or_else(|| cfg.node.data_dir.join("jobs")));
     jcfg.max_concurrent = cfg.jobs.max_concurrent;
@@ -309,7 +369,7 @@ async fn serve(
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), String> {
     match rustls {
-        None => axum::serve(listener, app)
+        None => axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
             .with_graceful_shutdown(async move {
                 let _ = stop.wait_for(|s| *s).await;
             })
@@ -335,7 +395,11 @@ async fn serve_https(
 ) -> Result<(), String> {
     let std = listener.into_std().map_err(|e| e.to_string())?;
     let server = axum_server::from_tcp_rustls(std, rustls).map_err(|e| e.to_string())?;
-    server.handle(handle).serve(app.into_make_service()).await.map_err(|e| e.to_string())
+    server
+        .handle(handle)
+        .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Reload the HTTPS certificate on SIGHUP (after renewal).

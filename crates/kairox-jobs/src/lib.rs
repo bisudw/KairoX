@@ -124,7 +124,7 @@ pub struct Job {
     pub id: String,
     pub spec: JobSpec,
     pub status: Status,
-    /// Who started it: `admin`, `api_key:<id>` or `anonymous`.
+    /// Who started it: `admin`, `user:<name>`, `api_key:<id>` or `anonymous`.
     pub owner: String,
     /// Milliseconds since the epoch.
     pub created: i64,

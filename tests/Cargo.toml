@@ -43,6 +43,10 @@ name = "openapi"
 path = "api/openapi.rs"
 
 [[test]]
+name = "access"
+path = "api/access.rs"
+
+[[test]]
 name = "jobs"
 path = "api/jobs.rs"
 
@@ -72,3 +76,4 @@ tokio.workspace = true
 
 [lints]
 workspace = true
+

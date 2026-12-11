@@ -53,9 +53,16 @@ pub enum Principal {
     /// The built-in `admin` account.
     Admin,
     /// A local user; `admin` users may do everything.
-    User { name: String, admin: bool },
+    User {
+        name: String,
+        admin: bool,
+    },
     /// An API key; `metrics` empty means every metric.
-    ApiKey { id: String, permission: Permission, metrics: Vec<String> },
+    ApiKey {
+        id: String,
+        permission: Permission,
+        metrics: Vec<String>,
+    },
 }
 
 impl Principal {
@@ -476,7 +483,12 @@ impl Security {
 
     /// Change your own password (needs the current one). Ends your other
     /// sessions.
-    pub async fn change_password(&self, who: &Principal, current: &str, new: &str) -> std::result::Result<(), AuthError> {
+    pub async fn change_password(
+        &self,
+        who: &Principal,
+        current: &str,
+        new: &str,
+    ) -> std::result::Result<(), AuthError> {
         let name = match who {
             Principal::Admin => ADMIN_USER.to_string(),
             Principal::User { name, .. } => name.clone(),
@@ -749,9 +761,9 @@ impl Security {
         let read = self.metric_allowed(&c, p, metric, Permission::Read);
         let write = self.metric_allowed(&c, p, metric, Permission::Write);
         let rule = |perm| match p {
-            Principal::User { name, .. } => c.rule_grants(name, metric, perm).map(|r| {
-                format!("rule '{}' for {} ({:?})", r.pattern, r.subject, r.permission).to_lowercase()
-            }),
+            Principal::User { name, .. } => c
+                .rule_grants(name, metric, perm)
+                .map(|r| format!("rule '{}' for {} ({:?})", r.pattern, r.subject, r.permission).to_lowercase()),
             _ => None,
         };
         let open = match self.mode {

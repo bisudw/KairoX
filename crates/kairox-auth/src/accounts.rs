@@ -4,11 +4,11 @@
 //! `acl/<id>`. A user lists its groups; deleting a group removes it from
 //! its members and deletes its rules, deleting a user deletes its rules.
 
+use crate::Permission;
 use crate::acl::{AclRule, Subject, check_pattern};
 use crate::security::{
     ADMIN_USER, Group, KEY_ACL, KEY_GROUP, KEY_USER, Security, User, UserRecord, hex, now_ms, random_token, sha,
 };
-use crate::Permission;
 use kairox_core::Error;
 use serde::{Deserialize, Serialize};
 
@@ -182,7 +182,12 @@ impl Security {
             .values()
             .map(|g| GroupInfo {
                 group: g.clone(),
-                members: c.users.values().filter(|u| u.user.groups.contains(&g.name)).map(|u| u.user.name.clone()).collect(),
+                members: c
+                    .users
+                    .values()
+                    .filter(|u| u.user.groups.contains(&g.name))
+                    .map(|u| u.user.name.clone())
+                    .collect(),
             })
             .collect()
     }
@@ -281,9 +286,9 @@ fn no_group(n: &str) -> ManageError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AccessMode;
     use crate::security::{AuthError, Need, Principal};
     use crate::store::{MemorySecretStore, SecretStore};
-    use crate::AccessMode;
     use base64::Engine;
     use std::sync::Arc;
 
@@ -298,7 +303,12 @@ mod tests {
     }
 
     fn new_user(name: &str, groups: &[&str]) -> NewUser {
-        NewUser { name: name.into(), password: PW.into(), admin: false, groups: groups.iter().map(|g| g.to_string()).collect() }
+        NewUser {
+            name: name.into(),
+            password: PW.into(),
+            admin: false,
+            groups: groups.iter().map(|g| g.to_string()).collect(),
+        }
     }
 
     #[tokio::test]

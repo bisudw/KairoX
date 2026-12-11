@@ -145,12 +145,22 @@ pub enum Backend {
     Cassandra,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SecurityConfig {
     pub access_mode: AccessMode,
+    /// Days audit events are kept (Cassandra rows expire; the file log
+    /// keeps up to `audit_file_mb` twice). 0 keeps them forever.
+    pub audit_retention_days: u64,
+    /// Size at which the file audit log (memory backend) is rotated, in MB.
+    pub audit_file_mb: u64,
 }
 
+impl Default for SecurityConfig {
+    fn default() -> Self {
+        SecurityConfig { access_mode: AccessMode::default(), audit_retention_days: 365, audit_file_mb: 64 }
+    }
+}
 impl Default for NodeConfig {
     fn default() -> Self {
         NodeConfig { role: NodeRole::All, data_dir: PathBuf::from("/var/lib/kairox") }

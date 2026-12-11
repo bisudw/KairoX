@@ -146,7 +146,7 @@ impl AuditStore for MemoryAuditStore {
 }
 
 fn newest_first(v: &mut Vec<AuditEvent>, limit: usize) {
-    v.sort_by(|a, b| b.time.cmp(&a.time));
+    v.sort_by_key(|e| std::cmp::Reverse(e.time));
     v.truncate(limit);
 }
 
