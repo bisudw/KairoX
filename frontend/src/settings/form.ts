@@ -28,6 +28,7 @@ export function toRaw(e: SettingEntry, v: unknown): Raw {
   if (e.type === 'bool') return v === true
   if (v === null || v === undefined) return ''
   if (e.type === 'list' && Array.isArray(v)) return v.join(', ')
+  if (e.type === 'options' && typeof v === 'object') return optionsToRaw(Object.entries(v as Record<string, string | null>))
   if (e.type === 'map' && typeof v === 'object')
     return Object.entries(v as Record<string, number>)
       .map(([k, n]) => `${k} = ${n}`)
@@ -70,6 +71,19 @@ export function parseRaw(e: SettingEntry, raw: Raw): Parsed {
       if (items.length === 0) return e.optional ? { value: null } : { error: 'Give at least one value.' }
       return { value: items }
     }
+    case 'options': {
+      const out: Record<string, string | null> = {}
+      for (const [name, value] of rawToOptions(s)) {
+        const n = name.trim()
+        if (!n && (value ?? '') === '') continue
+        if (!n || /\s/.test(n)) return { error: `'${n}' is not a valid name (no spaces).` }
+        if (n in out) return { error: `${n} is listed twice.` }
+        // null keeps a saved secret; an empty value drops the row.
+        if (value === null) out[n] = null
+        else if (value.trim()) out[n] = value.trim()
+      }
+      return { value: out }
+    }
     case 'map': {
       const out: Record<string, number> = {}
       for (const line of s.split(/[\n,]/).map((l) => l.trim()).filter(Boolean)) {
@@ -95,8 +109,24 @@ export function describe(e: SettingEntry, v: unknown): string {
     return e.unit ? `${group(v)} ${e.unit}` : group(v)
   }
   if (Array.isArray(v)) return v.join(', ')
+  if (e.type === 'options' && typeof v === 'object') return Object.keys(v as object).join(', ')
   if (typeof v === 'object') return toRaw(e, v).toString().replace(/\n/g, ', ')
   return String(v)
+}
+
+/** Rows of an options editor: [name, value]; value null = keep the saved (hidden) secret. */
+export type OptionRow = [string, string | null]
+
+export const optionsToRaw = (rows: OptionRow[]) => JSON.stringify(rows)
+
+export function rawToOptions(raw: Raw | null): OptionRow[] {
+  if (typeof raw !== 'string' || !raw) return []
+  try {
+    const rows = JSON.parse(raw) as unknown
+    return Array.isArray(rows) ? (rows as OptionRow[]) : []
+  } catch {
+    return []
+  }
 }
 
 /** Does a setting match a search? Label, key, help and section all count. */

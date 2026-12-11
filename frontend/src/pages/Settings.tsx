@@ -11,12 +11,15 @@ import {
   IconListCheck,
   IconLock,
   IconNotebook,
+  IconPlayerPlay,
   IconPlug,
+  IconPlus,
   IconSearch,
   IconServer,
   IconServer2,
   IconShieldLock,
   IconWorld,
+  IconX,
   type Icon,
 } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -26,8 +29,20 @@ import { Link, Navigate, useParams } from 'react-router'
 import { useAuth } from '../auth.tsx'
 import SectionLayout, { SubPageHeader, type SectionItem } from '../components/SectionLayout.tsx'
 import { SettingsError, settingsApi } from '../settings/api.ts'
-import { describe, formatBytes, lockReason, matches, parseRaw, same, toRaw, type Raw } from '../settings/form.ts'
-import type { SettingEntry, SettingsView } from '../settings/types.ts'
+import {
+  describe,
+  formatBytes,
+  lockReason,
+  matches,
+  optionsToRaw,
+  parseRaw,
+  rawToOptions,
+  same,
+  toRaw,
+  type OptionRow,
+  type Raw,
+} from '../settings/form.ts'
+import type { ActionResult, SettingAction, SettingEntry, SettingsView } from '../settings/types.ts'
 
 /** Side menu icons by section id; unknown sections get a generic icon. */
 const ICONS: Record<string, Icon> = {
@@ -53,6 +68,8 @@ interface Ctx {
   discard: () => void
   save: () => void
   saving: boolean
+  /** The edits as values for the API, or null while a field has an error. */
+  values: () => Record<string, unknown> | null
   /** Messages from the form or the server, by key. */
   errors: Record<string, string>
   /** Messages not about one setting. */
@@ -125,6 +142,18 @@ function useSettingsState(view: SettingsView | undefined): Ctx | null {
     },
   })
 
+  function draftValues(): Record<string, unknown> | null {
+    if (Object.keys(formErrors).length) return null
+    const values: Record<string, unknown> = {}
+    for (const [key, raw] of Object.entries(draft)) {
+      const e = byKey.get(key)
+      if (!e) continue
+      const p = raw === null ? { value: null } : parseRaw(e, raw)
+      if ('value' in p) values[key] = p.value
+    }
+    return values
+  }
+
   if (!view) return null
   return {
     view,
@@ -143,16 +172,10 @@ function useSettingsState(view: SettingsView | undefined): Ctx | null {
       setServerErrors({})
       setGeneral([])
     },
+    values: () => draftValues(),
     save: () => {
-      if (Object.keys(formErrors).length) return
-      const values: Record<string, unknown> = {}
-      for (const [key, raw] of Object.entries(draft)) {
-        const e = byKey.get(key)
-        if (!e) continue
-        const p = raw === null ? { value: null } : parseRaw(e, raw)
-        if ('value' in p) values[key] = p.value
-      }
-      mutation.mutate(values)
+      const values = draftValues()
+      if (values) mutation.mutate(values)
     },
     saving: mutation.isPending,
     errors: { ...serverErrors, ...formErrors },
@@ -279,6 +302,7 @@ export function SettingsGroup() {
       )}
       <Card className="kx-set-card">
         <Card.Body>
+          {!searching && section.actions.map((a) => <ActionButton key={a.id} action={a} />)}
           {shown.length === 0 && <div className="text-secondary py-3">No settings match.</div>}
           {searching
             ? view.sections
@@ -303,6 +327,116 @@ export function SettingsGroup() {
         <SaveBar />
       </Card>
     </>
+  )
+}
+
+/** A section button (e.g. Test connection), run with the values as edited. */
+function ActionButton({ action }: { action: SettingAction }) {
+  const { values, draft } = useSettings()
+  const run = useMutation({
+    mutationFn: () => {
+      const v = values()
+      if (!v) throw new Error('Fix the fields marked in red first.')
+      return settingsApi.action(action.id, v)
+    },
+  })
+  const r: ActionResult | undefined = run.data
+  const unsaved = Object.keys(draft).length > 0
+  return (
+    <div className="kx-set-action">
+      <Button variant="secondary" onClick={() => run.mutate()} disabled={run.isPending}>
+        <IconPlayerPlay size={16} className="me-1" aria-hidden="true" />
+        {run.isPending ? 'Testing…' : action.label}
+      </Button>
+      <div className="small">
+        {run.isError && <div className="kx-set-error">{run.error.message}</div>}
+        {r && (
+          <div role="status" className="d-flex align-items-center gap-2">
+            <span className="kx-dot" style={{ background: r.ok ? 'var(--kx-ok)' : 'var(--kx-bad)' }} />
+            <span style={{ color: r.ok ? 'var(--kx-ok)' : 'var(--kx-bad)' }}>
+              {r.ok ? 'Works' : 'Failed'}
+              {r.message ? `: ${r.message}` : ''}
+              {typeof r.millis === 'number' ? ` (${r.millis} ms)` : ''}
+            </span>
+          </div>
+        )}
+        {!r && !run.isError && (
+          <span className="text-secondary">
+            {action.help}
+            {unsaved ? ' Uses your unsaved changes.' : ''}
+          </span>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Name/value rows; values of secret names stay hidden and are kept unless replaced. */
+function OptionsEditor({
+  e,
+  id,
+  raw,
+  disabled,
+  onChange,
+}: {
+  e: SettingEntry
+  id: string
+  raw: Raw | null
+  disabled: boolean
+  onChange: (r: Raw) => void
+}) {
+  const rows = rawToOptions(raw)
+  const set = (next: OptionRow[]) => onChange(optionsToRaw(next))
+  const secret = (name: string) => e.secret_keys?.includes(name.trim()) ?? false
+  const listId = `${id}-names`
+  return (
+    <div className="kx-opts">
+      <datalist id={listId}>
+        {(e.suggested ?? []).map((n) => (
+          <option key={n} value={n} />
+        ))}
+      </datalist>
+      {rows.length === 0 && <div className="kx-set-note">{e.default_text ?? 'None'}</div>}
+      {rows.map(([name, value], i) => (
+        <div className="kx-opt-row" key={i}>
+          <Form.Control
+            id={i === 0 ? id : undefined}
+            aria-label="Name"
+            list={listId}
+            value={name}
+            disabled={disabled}
+            spellCheck={false}
+            placeholder="name"
+            onChange={(ev) => set(rows.map((r, j) => (j === i ? [ev.target.value, r[1] === null ? '' : r[1]] : r)))}
+          />
+          <Form.Control
+            aria-label={`Value of ${name || 'option'}`}
+            type={secret(name) ? 'password' : 'text'}
+            autoComplete={secret(name) ? 'new-password' : 'off'}
+            value={value ?? ''}
+            disabled={disabled}
+            spellCheck={false}
+            placeholder={value === null ? 'Saved (hidden). Type to replace.' : 'value'}
+            onChange={(ev) => set(rows.map((r, j) => (j === i ? [r[0], ev.target.value] : r)))}
+          />
+          <button
+            type="button"
+            className="kx-row-btn"
+            aria-label={`Remove ${name || 'option'}`}
+            disabled={disabled}
+            onClick={() => set(rows.filter((_, j) => j !== i))}
+          >
+            <IconX size={15} />
+          </button>
+        </div>
+      ))}
+      {!disabled && (
+        <button type="button" className="kx-add align-self-start" onClick={() => set([...rows, ['', '']])}>
+          <IconPlus size={14} className="me-1" aria-hidden="true" />
+          Add option
+        </button>
+      )}
+    </div>
   )
 }
 
@@ -474,6 +608,8 @@ function Control({
       </>
     )
   }
+  if (e.type === 'options')
+    return <OptionsEditor e={e} id={id} raw={raw} disabled={disabled} onChange={onChange} />
   if (e.secret)
     return (
       <InputGroup>

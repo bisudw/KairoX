@@ -20,11 +20,23 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// A group of settings, one card on the Settings page.
+/// A group of settings, one sub-page of the Settings page.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Section {
     pub id: String,
     pub title: String,
+    pub help: String,
+    /// Buttons shown with the section, e.g. "Test connection".
+    pub actions: Vec<Action>,
+}
+
+/// A button on a settings section that runs a check on the server with
+/// the values as edited (saved or not), e.g. testing a connection. The
+/// server registers what it does under `id`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Action {
+    pub id: String,
+    pub label: String,
     pub help: String,
 }
 
@@ -66,6 +78,14 @@ pub enum Kind {
     List,
     /// Names with a whole number each (JSON object), e.g. replication per datacenter.
     Map,
+    /// Names with a text value each (JSON object), e.g. object storage
+    /// credentials. Values of `secret_keys` are never sent back to clients
+    /// (they come back as `null`; sending `null` keeps the saved value).
+    /// `suggested` lists the usual names, for the editor.
+    Options {
+        suggested: Vec<String>,
+        secret_keys: Vec<String>,
+    },
 }
 
 /// Description of one setting.
@@ -153,6 +173,44 @@ impl Setting {
     }
     pub fn map(key: &str, label: &str) -> Self {
         Self::new(key, label, Kind::Map)
+    }
+    pub fn options(key: &str, label: &str, suggested: &[&str], secret_keys: &[&str]) -> Self {
+        let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+        Self::new(key, label, Kind::Options { suggested: own(suggested), secret_keys: own(secret_keys) })
+    }
+
+    /// `v` with the values of secret option keys replaced by `null`.
+    pub fn mask(&self, v: &Value) -> Value {
+        if self.secret {
+            return Value::Null;
+        }
+        match (&self.kind, v) {
+            (Kind::Options { secret_keys, .. }, Value::Object(m)) => Value::Object(
+                m.iter()
+                    .map(|(k, x)| (k.clone(), if secret_keys.contains(k) { Value::Null } else { x.clone() }))
+                    .collect(),
+            ),
+            _ => v.clone(),
+        }
+    }
+
+    /// For [`Kind::Options`]: a `null` secret value in `new` means "keep
+    /// the saved one", taken from `current`.
+    pub fn keep_secrets(&self, new: &Value, current: &Value) -> Value {
+        let (Kind::Options { .. }, Value::Object(m)) = (&self.kind, new) else { return new.clone() };
+        let mut out = serde_json::Map::new();
+        for (k, v) in m {
+            match (v, current.get(k)) {
+                (Value::Null, Some(old)) if !old.is_null() => {
+                    out.insert(k.clone(), old.clone());
+                }
+                (Value::Null, _) => {}
+                _ => {
+                    out.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        Value::Object(out)
     }
 
     pub fn help(mut self, help: &str) -> Self {
@@ -294,6 +352,29 @@ impl Setting {
                 }
                 Ok(Value::Object(out))
             }
+            Kind::Options { .. } => {
+                let Value::Object(m) = v else { return Err("Must be names with a text value each.".into()) };
+                let mut out = serde_json::Map::new();
+                for (k, x) in m {
+                    let name = k.trim();
+                    if name.is_empty() || name.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                        return Err(format!("'{name}' is not a valid name (no spaces)."));
+                    }
+                    let text = match x {
+                        Value::String(s) => s.trim().to_string(),
+                        Value::Bool(b) => b.to_string(),
+                        Value::Number(n) => n.to_string(),
+                        _ => return Err(format!("{name}: must be text.")),
+                    };
+                    if text.chars().any(char::is_control) {
+                        return Err(format!("{name}: must not contain control characters."));
+                    }
+                    if !text.is_empty() {
+                        out.insert(name.to_string(), Value::from(text));
+                    }
+                }
+                Ok(Value::Object(out))
+            }
         }
     }
 }
@@ -358,8 +439,15 @@ impl Registry {
             let s = self.sections.remove(pos);
             self.sections.push(s);
         } else {
-            self.sections.push(Section { id: id.into(), title: title.into(), help: help.into() });
+            self.sections.push(Section { id: id.into(), title: title.into(), help: help.into(), actions: vec![] });
         }
+        self
+    }
+
+    /// Add a button to the current section; see [`Action`].
+    pub fn action(&mut self, id: &str, label: &str, help: &str) -> &mut Self {
+        let s = self.sections.last_mut().expect("open a section before adding actions");
+        s.actions.push(Action { id: id.into(), label: label.into(), help: help.into() });
         self
     }
 
@@ -519,6 +607,23 @@ mod tests {
         .into();
         let tree = merged(&file, [&ui]);
         assert_eq!(tree, json!({"http": {"listen": "127.0.0.1:9000"}, "wal": {"max_bytes": 5}}));
+    }
+
+    #[test]
+    fn options_mask_and_keep_secrets() {
+        let o = Setting::options("jobs.storage_options", "Options", &["region"], &["secret_access_key"]);
+        let v = o.check(&json!({"region": " eu-west-1 ", "secret_access_key": "s3cr3t", "allow_http": true})).unwrap();
+        assert_eq!(v, json!({"region": "eu-west-1", "secret_access_key": "s3cr3t", "allow_http": "true"}));
+        assert!(o.check(&json!({"bad key": "x"})).is_err());
+        assert!(o.check(&json!({"k": ["x"]})).is_err());
+        assert_eq!(o.mask(&v), json!({"region": "eu-west-1", "secret_access_key": null, "allow_http": "true"}));
+        // The UI sends the masked map back: null keeps the saved secret; a dropped key is removed.
+        let back = o.keep_secrets(&json!({"region": "us-east-1", "secret_access_key": null}), &v);
+        assert_eq!(back, json!({"region": "us-east-1", "secret_access_key": "s3cr3t"}));
+        assert_eq!(o.keep_secrets(&json!({"secret_access_key": null}), &json!({})), json!({}));
+        let mut r = Registry::new();
+        r.section("jobs", "Jobs", "").action("test", "Test connection", "");
+        assert_eq!(r.sections[0].actions[0].id, "test");
     }
 
     #[test]

@@ -13,10 +13,15 @@
 //! JSON lines and CSV are compressed with zstd (default), gzip or not at
 //! all. Every export also writes `manifest.json` with the points per
 //! metric and the SHA-256 of the data file.
+//!
+//! With a `passphrase`, both files are encrypted after compression
+//! ([`crate::crypt`]) and get a `.kxenc` suffix (`data.jsonl.zst.kxenc`,
+//! `manifest.json.kxenc`). An import with the same passphrase reads them.
 
+use crate::crypt::{self, EncryptWriter, Key};
 use crate::{Ctx, JobFile, Outcome, Progress, describe, now_ms};
 use kairox_auth::MetricPattern;
-use kairox_core::{Point, Quality, Result, Tags, Value};
+use kairox_core::{Error, Point, Quality, Result, Tags, Value};
 use kairox_storage::TagFilter;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -46,7 +51,7 @@ pub enum Compression {
     None,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ExportSpec {
     /// Metric names, or patterns with `*` (`boiler.*`).
     pub metrics: Vec<String>,
@@ -62,6 +67,13 @@ pub struct ExportSpec {
     /// For `jsonl` and `csv`; Parquet compresses inside the file.
     #[serde(default)]
     pub compression: Compression,
+    /// Encrypt the files with this passphrase (at least 12 characters).
+    /// Kept in memory only, never stored or returned.
+    #[serde(default, skip_serializing)]
+    pub passphrase: String,
+    /// The files are encrypted; set when a passphrase is given.
+    #[serde(default)]
+    pub encrypted: bool,
 }
 
 impl ExportSpec {
@@ -77,6 +89,12 @@ impl ExportSpec {
         if self.format == Format::Parquet {
             self.compression = Compression::None;
         }
+        if !self.passphrase.is_empty() {
+            crate::backup::check_passphrase(&self.passphrase)?;
+            self.encrypted = true;
+        } else if self.encrypted {
+            return Err("give the passphrase to encrypt the export with".into());
+        }
         Ok(())
     }
 
@@ -91,7 +109,8 @@ impl ExportSpec {
             Compression::Gzip => ".gz",
             Compression::None => "",
         };
-        format!("data.{ext}{z}")
+        let enc = if self.encrypted { crypt::SUFFIX } else { "" };
+        format!("data.{ext}{z}{enc}")
     }
 }
 
@@ -114,14 +133,19 @@ async fn resolve(ctx: &Ctx, spec: &ExportSpec) -> Result<(Vec<String>, Vec<Strin
     Ok((names.into_iter().collect(), missing))
 }
 
-pub(crate) async fn run(ctx: &Ctx, spec: &ExportSpec) -> Result<Outcome> {
+pub(crate) async fn run(ctx: &Ctx, spec: &ExportSpec, passphrase: Option<&str>) -> Result<Outcome> {
+    let key = match (spec.encrypted, passphrase) {
+        (false, _) => None,
+        (true, Some(p)) => Some(Key::new(p).await?),
+        (true, None) => return Err(Error::Storage("the passphrase is gone; start the export again".into())),
+    };
     let end = spec.end.unwrap_or_else(now_ms);
     let (names, missing) = resolve(ctx, spec).await?;
     let filter = TagFilter { tags: spec.tags.clone() };
     let windows = ((end - spec.start) / WINDOW_MS + 1) as u64;
     let total = names.len() as u64 * windows;
     let path = ctx.dir().join(spec.file_name());
-    let mut sink = Sink::create(&path, spec.format, spec.compression)?;
+    let mut sink = Sink::create(&path, spec.format, spec.compression, key.as_ref())?;
     let mut progress = Progress { done: 0, total, points: 0 };
     let mut per_metric = Vec::new();
     for name in &names {
@@ -156,24 +180,78 @@ pub(crate) async fn run(ctx: &Ctx, spec: &ExportSpec) -> Result<Outcome> {
         "metrics": per_metric,
         "missing": missing,
         "points": progress.points,
+        "encrypted": spec.encrypted,
         "files": [&data],
     });
-    let mpath = ctx.dir().join("manifest.json");
-    std::fs::write(&mpath, serde_json::to_vec_pretty(&manifest).expect("json"))?;
+    let mname = if spec.encrypted { format!("manifest.json{}", crypt::SUFFIX) } else { "manifest.json".into() };
+    let mpath = ctx.dir().join(mname);
+    let mut m = Raw::create(&mpath, key.as_ref())?;
+    m.write_all(&serde_json::to_vec_pretty(&manifest).expect("json"))?;
+    m.finish()?;
     let files: Vec<JobFile> = vec![data, describe(&mpath)?];
-    Ok(Outcome { files, summary: json!({"metrics": names.len(), "points": progress.points, "missing": missing}) })
+    Ok(Outcome {
+        files,
+        summary: json!({
+            "metrics": names.len(),
+            "points": progress.points,
+            "missing": missing,
+            "encrypted": spec.encrypted,
+        }),
+    })
+}
+
+/// The file on disk, encrypted or not.
+pub(crate) enum Raw {
+    Plain(BufWriter<File>),
+    Encrypted(Box<EncryptWriter<BufWriter<File>>>),
+}
+
+impl Raw {
+    /// Each file gets its own nonce prefix under the same key.
+    pub(crate) fn create(path: &Path, key: Option<&Key>) -> Result<Raw> {
+        let f = BufWriter::with_capacity(1 << 20, File::create(path)?);
+        Ok(match key {
+            None => Raw::Plain(f),
+            Some(k) => Raw::Encrypted(Box::new(EncryptWriter::new(f, k.sibling())?)),
+        })
+    }
+
+    pub(crate) fn finish(self) -> Result<()> {
+        let mut f = match self {
+            Raw::Plain(f) => f,
+            Raw::Encrypted(e) => (*e).finish()?,
+        };
+        f.flush()?;
+        f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        Ok(())
+    }
+}
+
+impl Write for Raw {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Raw::Plain(f) => f.write(b),
+            Raw::Encrypted(e) => e.write(b),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Raw::Plain(f) => f.flush(),
+            Raw::Encrypted(e) => e.flush(),
+        }
+    }
 }
 
 /// A compressed (or plain) output file.
 enum Out {
-    Plain(BufWriter<File>),
-    Gzip(flate2::write::GzEncoder<BufWriter<File>>),
-    Zstd(zstd::Encoder<'static, BufWriter<File>>),
+    Plain(Raw),
+    Gzip(flate2::write::GzEncoder<Raw>),
+    Zstd(zstd::Encoder<'static, Raw>),
 }
 
 impl Out {
-    fn create(path: &Path, c: Compression) -> Result<Out> {
-        let f = BufWriter::with_capacity(1 << 20, File::create(path)?);
+    fn create(path: &Path, c: Compression, key: Option<&Key>) -> Result<Out> {
+        let f = Raw::create(path, key)?;
         Ok(match c {
             Compression::None => Out::Plain(f),
             Compression::Gzip => Out::Gzip(flate2::write::GzEncoder::new(f, flate2::Compression::default())),
@@ -182,14 +260,12 @@ impl Out {
     }
 
     fn finish(self) -> Result<()> {
-        let mut f = match self {
+        match self {
             Out::Plain(f) => f,
             Out::Gzip(g) => g.finish()?,
             Out::Zstd(z) => z.finish()?,
-        };
-        f.flush()?;
-        f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-        Ok(())
+        }
+        .finish()
     }
 }
 
@@ -237,15 +313,15 @@ enum Sink {
 }
 
 impl Sink {
-    fn create(path: &Path, f: Format, c: Compression) -> Result<Sink> {
+    fn create(path: &Path, f: Format, c: Compression, key: Option<&Key>) -> Result<Sink> {
         Ok(match f {
-            Format::Jsonl => Sink::Jsonl(Out::create(path, c)?),
+            Format::Jsonl => Sink::Jsonl(Out::create(path, c, key)?),
             Format::Csv => {
-                let mut o = Out::create(path, c)?;
+                let mut o = Out::create(path, c, key)?;
                 o.write_all(b"metric,timestamp,value,quality,tags\n")?;
                 Sink::Csv(o)
             }
-            Format::Parquet => Sink::Parquet(Box::new(parquet_out::ParquetOut::create(path)?)),
+            Format::Parquet => Sink::Parquet(Box::new(parquet_out::ParquetOut::create(path, key)?)),
         })
     }
 
@@ -284,14 +360,14 @@ impl Sink {
 }
 
 pub(crate) mod parquet_out {
+    use super::Raw;
+    use crate::crypt::Key;
     use kairox_core::{Error, Point, Result, Tags, Value};
     use parquet::basic::{Compression, ZstdLevel};
     use parquet::data_type::{ByteArray, ByteArrayType, DoubleType, Int64Type};
     use parquet::file::properties::WriterProperties;
     use parquet::file::writer::SerializedFileWriter;
     use parquet::schema::parser::parse_message_type;
-    use std::fs::File;
-    use std::io::BufWriter;
     use std::path::Path;
     use std::sync::Arc;
 
@@ -322,19 +398,19 @@ pub(crate) mod parquet_out {
     }
 
     pub struct ParquetOut {
-        w: SerializedFileWriter<BufWriter<File>>,
+        w: SerializedFileWriter<Raw>,
         c: Cols,
     }
 
     impl ParquetOut {
-        pub fn create(path: &Path) -> Result<ParquetOut> {
+        pub fn create(path: &Path, key: Option<&Key>) -> Result<ParquetOut> {
             let schema = Arc::new(parse_message_type(SCHEMA).map_err(pq)?);
             let props = Arc::new(
                 WriterProperties::builder()
                     .set_compression(Compression::ZSTD(ZstdLevel::try_new(3).map_err(pq)?))
                     .build(),
             );
-            let f = BufWriter::with_capacity(1 << 20, File::create(path)?);
+            let f = Raw::create(path, key)?;
             Ok(ParquetOut { w: SerializedFileWriter::new(f, schema, props).map_err(pq)?, c: Cols::default() })
         }
 
@@ -387,9 +463,7 @@ pub(crate) mod parquet_out {
 
         pub fn finish(mut self) -> Result<()> {
             self.flush()?;
-            let f = self.w.into_inner().map_err(pq)?;
-            f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-            Ok(())
+            self.w.into_inner().map_err(pq)?.finish()
         }
     }
 }

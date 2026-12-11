@@ -3,13 +3,29 @@
 // regenerated (`npm run gen:api`); then these can become aliases of
 // components['schemas']['SettingsView'] and friends.
 
-export type SettingType = 'bool' | 'integer' | 'text' | 'path' | 'address' | 'choice' | 'list' | 'map'
+export type SettingType = 'bool' | 'integer' | 'text' | 'path' | 'address' | 'choice' | 'list' | 'map' | 'options'
 export type SettingSource = 'default' | 'file' | 'ui' | 'env'
 
 export interface SettingSection {
   id: string
   title: string
   help: string
+  /** Buttons such as "Test connection" (POST /api/v1/settings/actions/{id}). */
+  actions: SettingAction[]
+}
+
+export interface SettingAction {
+  id: string
+  label: string
+  help: string
+}
+
+/** What an action returns; connection tests give at least ok and message. */
+export interface ActionResult {
+  ok?: boolean
+  message?: string
+  millis?: number
+  [k: string]: unknown
 }
 
 export interface SettingChoice {
@@ -27,6 +43,10 @@ export interface SettingEntry {
   min?: number
   max?: number
   options?: SettingChoice[]
+  /** `options` type: the usual names. */
+  suggested?: string[]
+  /** `options` type: names whose values come back as null (null keeps the saved value). */
+  secret_keys?: string[]
   default: unknown
   default_text?: string
   unit?: string

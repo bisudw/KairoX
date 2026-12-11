@@ -26,6 +26,7 @@ level), 🚧 in progress, ⏳ planned.
 | Import from an existing KairosDB keyspace (job `import_kairosdb`, Jobs page) | 2 | ✅ |
 | Export to JSON lines (KairosDB export format), CSV or Parquet as a background job | 2 | ✅ |
 | Import KairoX and KairosDB export files, write bodies, CSV and Parquet, with dry run | 2 | ✅ |
+| Encrypted exports (passphrase, AES-256-GCM in 64 KiB chunks, Argon2id key); imports detect and decrypt them | 2 | ✅ |
 | Graphite ingest | — | Dropped ([ADR 0003](adr/0003-drop-graphite.md)) |
 
 ## Storage
@@ -107,6 +108,6 @@ Historical Access server, Modbus TCP.
 | Query slots so heavy queries never hold up writes; optional separate UI/admin port | 1 | ✅ |
 | Encrypted configuration and security backup, with preview and restore | 2 | ✅ |
 | Scheduled exports and backups | 2 | ✅ |
-| Job files in S3, Azure or GCS | 2 | ⏳ |
+| Job files in S3 (and MinIO, Ceph, R2), Azure Blob, GCS or a mounted directory (`[jobs] storage`), with a connection test | 2 | ✅ |
 | Cassandra snapshot backup and restore from the UI | 3 | ⏳ |
 | Helm chart | 3 | ⏳ |

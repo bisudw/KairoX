@@ -213,6 +213,11 @@ async fn main() -> ExitCode {
     jcfg.points_per_sec = cfg.jobs.points_per_sec;
     jcfg.retention = Duration::from_secs(cfg.jobs.retention_days * 24 * 3600);
     jcfg.run_schedules = cfg.jobs.run_schedules;
+    jcfg.storage = cfg
+        .jobs
+        .storage
+        .clone()
+        .map(|location| kairox_jobs::storage::StorageConfig { location, options: cfg.jobs.storage_options.clone() });
     let config_text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
     let jobs = match kairox_jobs::Jobs::open(store.clone(), job_records, secrets, config_text, jcfg).await {
         Ok(j) => j,
@@ -315,6 +320,18 @@ fn wire_live_settings(api: &Arc<kairox_api::Api>, settings: &kairox_api::setting
     settings.on_change("http.max_clock_drift_secs", move |v| {
         a.set_max_clock_drift(secs(v)?);
         Ok(())
+    });
+    settings.on_action(config::TEST_JOB_STORAGE, |tree| async move {
+        let location = kairox_core::settings::get_path(&tree, "jobs.storage").and_then(|v| v.as_str()).unwrap_or("");
+        if location.trim().is_empty() {
+            return serde_json::json!({"ok": false, "message": "Enter a storage location first."});
+        }
+        let options = kairox_core::settings::get_path(&tree, "jobs.storage_options")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let cfg = kairox_jobs::storage::StorageConfig { location: location.to_string(), options };
+        let r = kairox_jobs::storage::test_connection(&cfg).await;
+        serde_json::to_value(r).unwrap_or_default()
     });
     let a = api.clone();
     settings.on_change("http.max_concurrent_queries", move |v| {

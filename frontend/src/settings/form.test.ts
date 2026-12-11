@@ -44,6 +44,14 @@ group('parseRaw', () => {
     expect(parseRaw(entry({ type: 'map' }), 'dc1 = 3\ndc2: 2')).toEqual({ value: { dc1: 3, dc2: 2 } })
     expect(parseRaw(entry({ type: 'map' }), 'dc1 three')).toHaveProperty('error')
   })
+  it('parses option rows, keeping hidden secrets', () => {
+    const o = entry({ type: 'options', secret_keys: ['secret_access_key'] })
+    const raw = toRaw(o, { region: 'eu-west-1', secret_access_key: null })
+    expect(parseRaw(o, raw)).toEqual({ value: { region: 'eu-west-1', secret_access_key: null } })
+    expect(parseRaw(o, JSON.stringify([['bad name', 'x']]))).toHaveProperty('error')
+    expect(parseRaw(o, JSON.stringify([['a', '1'], ['a', '2']]))).toHaveProperty('error')
+    expect(parseRaw(o, JSON.stringify([['', ''], ['endpoint', ' ']]))).toEqual({ value: {} })
+  })
   it('round-trips through toRaw', () => {
     const l = entry({ type: 'list' })
     expect(parseRaw(l, toRaw(l, ['a', 'b']))).toEqual({ value: ['a', 'b'] })

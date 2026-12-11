@@ -1,4 +1,4 @@
-import type { SettingsErrors, SettingsView } from './types.ts'
+import type { ActionResult, SettingsErrors, SettingsView } from './types.ts'
 
 /** A refused settings change, with a message per setting key. */
 export class SettingsError extends Error {
@@ -13,7 +13,7 @@ export class SettingsError extends Error {
   }
 }
 
-async function call(method: string, path: string, body?: unknown): Promise<SettingsView> {
+async function call<T = SettingsView>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method,
     credentials: 'same-origin',
@@ -29,7 +29,7 @@ async function call(method: string, path: string, body?: unknown): Promise<Setti
     }
     throw new SettingsError(res.status, parsed)
   }
-  return (await res.json()) as SettingsView
+  return (await res.json()) as T
 }
 
 export const settingsApi = {
@@ -37,4 +37,7 @@ export const settingsApi = {
   /** Change several settings at once; all or nothing. */
   update: (values: Record<string, unknown>) => call('PATCH', '/api/v1/settings', { values }),
   reset: (keys: string[]) => call('POST', '/api/v1/settings/reset', { keys }),
+  /** Run a section button with the edited (unsaved) values; nothing is saved. */
+  action: (id: string, values: Record<string, unknown>) =>
+    call<ActionResult>('POST', `/api/v1/settings/actions/${encodeURIComponent(id)}`, { values }),
 }

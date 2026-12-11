@@ -5,6 +5,7 @@
 //! | `GET   /api/v1/settings`         | admin | schema and current values (secrets masked)          |
 //! | `PATCH /api/v1/settings`         | admin | `{values: {key: value}}`; all or nothing            |
 //! | `POST  /api/v1/settings/reset`   | admin | `{keys: [...]}`: back to the built-in defaults      |
+//! | `POST  /api/v1/settings/actions/{id}` | admin | run a section's button (e.g. test a connection) with `{values}` as edited, unsaved |
 //!
 //! Where a value comes from, lowest to highest: the built-in default, the
 //! config file (`kairox.toml`), changes saved here, then environment
@@ -39,6 +40,9 @@ use std::sync::{Arc, Mutex, RwLock};
 pub type Check = Box<dyn Fn(&Value, &BTreeSet<String>) -> Vec<Problem> + Send + Sync>;
 /// Applies a live setting's new value (`null` = unset).
 pub type Apply = Box<dyn Fn(&Value) -> Result<(), String> + Send + Sync>;
+/// Runs a section action on the merged config tree (with unsaved edits)
+/// and returns its result as JSON.
+pub type ActionFn = Box<dyn Fn(Value) -> futures::future::BoxFuture<'static, Value> + Send + Sync>;
 
 const FILE_VERSION: u32 = 1;
 
@@ -144,6 +148,7 @@ pub struct SettingsService {
     started: BTreeMap<String, Value>,
     check: Option<Check>,
     appliers: RwLock<HashMap<String, Apply>>,
+    actions: RwLock<HashMap<String, Arc<ActionFn>>>,
 }
 
 impl SettingsService {
@@ -157,6 +162,7 @@ impl SettingsService {
             started: BTreeMap::new(),
             check: None,
             appliers: RwLock::new(HashMap::new()),
+            actions: RwLock::new(HashMap::new()),
         };
         s.started = s.registry.settings.iter().map(|d| (d.key.clone(), s.effective(d, &overrides).0)).collect();
         *s.overrides.get_mut().unwrap_or_else(|e| e.into_inner()) = overrides;
@@ -173,6 +179,31 @@ impl SettingsService {
     /// are applied; without a callback they are reported as needing a restart.
     pub fn on_change(&self, key: &str, apply: impl Fn(&Value) -> Result<(), String> + Send + Sync + 'static) {
         self.appliers.write().unwrap_or_else(|e| e.into_inner()).insert(key.into(), Box::new(apply));
+    }
+
+    /// Run `f` for the section action `id` (see `Registry::action`). It
+    /// gets the whole config tree with the unsaved edits applied.
+    pub fn on_action<F, Fut>(&self, id: &str, f: F)
+    where
+        F: Fn(Value) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Value> + Send + 'static,
+    {
+        let f: ActionFn = Box::new(move |tree| Box::pin(f(tree)));
+        self.actions.write().unwrap_or_else(|e| e.into_inner()).insert(id.into(), Arc::new(f));
+    }
+
+    /// Run a section action with `values` as edited (checked like a
+    /// change, never saved). `None` when no such action is registered.
+    pub async fn run_action(&self, id: &str, values: BTreeMap<String, Value>) -> Option<Result<Value, Rejected>> {
+        let f = self.actions.read().unwrap_or_else(|e| e.into_inner()).get(id).cloned()?;
+        let checked = match self.validate(values) {
+            Ok(c) => c,
+            Err(r) => return Some(Err(r)),
+        };
+        let mut layer = self.overrides().clone();
+        layer.extend(checked);
+        let tree = merged(&self.layers.file, [&layer, &self.layers.env_values()]);
+        Some(Ok(f(tree).await))
     }
 
     pub fn registry(&self) -> &Registry {
@@ -218,7 +249,7 @@ impl SettingsService {
                 let (value, source) = self.effective(d, &overrides);
                 let pending_restart = self.needs_restart(d, &value);
                 restart_required |= pending_restart;
-                let mask = |v: Value| if d.secret { Value::Null } else { v };
+                let mask = |v: Value| d.mask(&v);
                 SettingView {
                     setting: d.clone(),
                     modified: value != d.default,
@@ -243,6 +274,13 @@ impl SettingsService {
     /// Change settings: every value is checked, then the whole config;
     /// nothing is saved unless all pass. Live settings are applied.
     pub fn update(&self, values: BTreeMap<String, Value>) -> Result<SettingsView, Rejected> {
+        let checked = self.validate(values)?;
+        self.commit(checked)
+    }
+
+    /// Check each value on its own; canonical values, or every problem.
+    fn validate(&self, values: BTreeMap<String, Value>) -> Result<BTreeMap<String, Value>, Rejected> {
+        let overrides = self.overrides().clone();
         let mut problems = vec![];
         let mut checked = BTreeMap::new();
         for (key, v) in values {
@@ -261,6 +299,7 @@ impl SettingsService {
                 ));
                 continue;
             }
+            let v = d.keep_secrets(&v, &self.effective(d, &overrides).0);
             match d.check(&v) {
                 Ok(v) => {
                     checked.insert(key, v);
@@ -268,10 +307,7 @@ impl SettingsService {
                 Err(m) => problems.push(Problem::at(&key, m)),
             }
         }
-        if !problems.is_empty() {
-            return Err(Rejected::from(problems));
-        }
-        self.commit(checked)
+        if problems.is_empty() { Ok(checked) } else { Err(Rejected::from(problems)) }
     }
 
     /// Put `keys` back to their built-in defaults (also over a value in the
@@ -403,12 +439,20 @@ pub fn routes(svc: Arc<SettingsService>) -> Router {
     Router::new()
         .route("/api/v1/settings", get(show).patch(change))
         .route("/api/v1/settings/reset", post(reset))
+        .route("/api/v1/settings/actions/{id}", post(action))
         .with_state(svc)
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Change {
+    values: BTreeMap<String, Value>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ActionBody {
+    #[serde(default)]
     values: BTreeMap<String, Value>,
 }
 
@@ -438,6 +482,26 @@ async fn change(State(svc): State<Arc<SettingsService>>, body: Bytes) -> Respons
         Ok(c) if c.values.is_empty() => bad_request("Nothing to change: send {\"values\": {\"key\": value}}."),
         Ok(c) => outcome(svc.update(c.values)),
         Err(e) => bad_request(format!("Invalid request: {e}")),
+    }
+}
+
+async fn action(
+    State(svc): State<Arc<SettingsService>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    body: Bytes,
+) -> Response {
+    let b = if body.is_empty() {
+        ActionBody::default()
+    } else {
+        match serde_json::from_slice::<ActionBody>(&body) {
+            Ok(b) => b,
+            Err(e) => return bad_request(format!("Invalid request: {e}")),
+        }
+    };
+    match svc.run_action(&id, b.values).await {
+        None => (StatusCode::NOT_FOUND, Json(json!({ "errors": [format!("no such action: {id}")] }))).into_response(),
+        Some(Ok(v)) => Json(v).into_response(),
+        Some(Err(e)) => (StatusCode::BAD_REQUEST, Json(e)).into_response(),
     }
 }
 
@@ -607,6 +671,37 @@ mod tests {
         assert_eq!(seen.load(Ordering::Relaxed), 42);
         assert_eq!(v.applied, vec!["http.timeout".to_string()]);
         assert!(!v.restart_required);
+    }
+
+    #[tokio::test]
+    async fn options_secrets_and_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = registry();
+        reg.section("jobs", "Jobs", "").action("echo", "Echo", "").add(Setting::options(
+            "jobs.opts",
+            "Options",
+            &[],
+            &["key"],
+        ));
+        let file = json!({"jobs": {"opts": {"region": "eu", "key": "hunter2"}}});
+        let s = SettingsService::new(
+            reg,
+            Layers { file, ..Default::default() },
+            dir.path().join("settings.json"),
+            Default::default(),
+        );
+        let v = s.view();
+        assert_eq!(get(&v, "jobs.opts").value, json!({"region": "eu", "key": null}));
+        assert!(!serde_json::to_string(&v).unwrap().contains("hunter2"));
+        // Masked map sent back with a change: the secret is kept.
+        s.update(vals(&[("jobs.opts", json!({"region": "us", "key": null}))])).unwrap();
+        s.on_action("echo", |tree| async move { get_path(&tree, "jobs.opts").cloned().unwrap_or_default() });
+        let out = s.run_action("echo", vals(&[("jobs.opts", json!({"region": "ap", "key": null}))])).await;
+        assert_eq!(out.unwrap().unwrap(), json!({"region": "ap", "key": "hunter2"}));
+        let saved = s.run_action("echo", BTreeMap::new()).await.unwrap().unwrap();
+        assert_eq!(saved, json!({"region": "us", "key": "hunter2"}), "without edits: the saved values");
+        assert!(s.run_action("nope", BTreeMap::new()).await.is_none());
+        assert!(s.run_action("echo", vals(&[("http.timeout", json!(0))])).await.unwrap().is_err());
     }
 
     #[test]

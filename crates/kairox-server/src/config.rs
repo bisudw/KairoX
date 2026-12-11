@@ -20,6 +20,9 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+/// Settings action that tests the job storage location.
+pub const TEST_JOB_STORAGE: &str = "test_job_storage";
+
 /// UI changes, in the data directory.
 pub const OVERRIDES_FILE: &str = "settings.json";
 
@@ -57,6 +60,14 @@ pub struct JobsSettings {
     /// Run roll-up tasks on this node. Default true; with several nodes,
     /// set it on one only.
     pub run_rollups: bool,
+    /// Keep finished job files in object storage: `s3://bucket/folder`,
+    /// `az://container/folder`, `gs://bucket/folder` or a directory.
+    /// Default: none (files stay under `dir`). `$KAIROX_JOBS_STORAGE`.
+    pub storage: Option<String>,
+    /// Settings and credentials for `storage`, e.g. `region`, `endpoint`,
+    /// `access_key_id`, `secret_access_key`, `account_name`, `account_key`.
+    /// Without them the provider's environment variables are used.
+    pub storage_options: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for JobsSettings {
@@ -68,6 +79,8 @@ impl Default for JobsSettings {
             retention_days: 7,
             run_schedules: true,
             run_rollups: true,
+            storage: None,
+            storage_options: Default::default(),
         }
     }
 }
@@ -265,6 +278,10 @@ fn env_layer(reg: &Registry) -> Result<BTreeMap<String, (String, Value)>, String
         let cps: Vec<String> = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         put("storage.cassandra.contact_points", "KAIROX_CASSANDRA", Value::from(cps));
         put("storage.backend", "KAIROX_CASSANDRA", Value::from("cassandra"));
+    }
+    if let Ok(v) = std::env::var("KAIROX_JOBS_STORAGE") {
+        let v = v.trim().to_string();
+        put("jobs.storage", "KAIROX_JOBS_STORAGE", if v.is_empty() { Value::Null } else { Value::from(v) });
     }
     if let Ok(v) = std::env::var("KAIROX_LISTEN") {
         put("http.listen", "KAIROX_LISTEN", Value::from(v));
@@ -544,6 +561,48 @@ pub fn registry() -> Registry {
         .add(Setting::bool("jobs.run_rollups", "Run roll-ups here").default(true).help("With several servers, turn this on for one server only."))
         .add(Setting::path("jobs.dir", "Job files folder").optional().advanced().default_text("<data folder>/jobs").help("Where exports, uploads and backups are kept. Use a shared folder when several servers serve the web UI."));
 
+    r.section(
+        "object_storage",
+        "Job file storage",
+        "Keep finished exports and backups in object storage (S3, Azure, Google Cloud) or a shared folder, so any server can serve them.",
+    )
+    .action(
+        TEST_JOB_STORAGE,
+        "Test connection",
+        "Writes, reads back and deletes a small file, using the values on this page (saved or not).",
+    )
+    .add(
+        Setting::text("jobs.storage", "Storage location")
+            .optional()
+            .env("KAIROX_JOBS_STORAGE")
+            .placeholder("s3://bucket/folder")
+            .default_text("Off: files stay in the job files folder")
+            .help("Where finished job files go: s3://bucket/folder, az://container/folder, gs://bucket/folder, or a folder path such as /mnt/share/kairox."),
+    )
+    .add(
+        Setting::options(
+            "jobs.storage_options",
+            "Connection options",
+            &[
+                "region",
+                "endpoint",
+                "access_key_id",
+                "secret_access_key",
+                "allow_http",
+                "account_name",
+                "account_key",
+                "service_account_key",
+                "client_id",
+                "client_secret",
+                "tenant_id",
+            ],
+            &["secret_access_key", "account_key", "service_account_key", "client_secret"],
+        )
+        .default(json!({}))
+        .default_text("None: use the provider's environment variables or the machine's role")
+        .help("Credentials and settings for the location, one name and value per row: region, endpoint (S3-compatible storage such as MinIO), access_key_id and secret_access_key for S3; account_name and account_key for Azure; service_account_key for Google Cloud. Secret values are stored on this server and never shown again."),
+    );
+
     r.section("security", "Security", "Who may read and write data. The admin pages always need the admin password.")
         .add(
             Setting::choice(
@@ -647,6 +706,18 @@ mod tests {
         assert_eq!(cfg.jobs.dir, Some(PathBuf::from("/mnt/shared/jobs")));
         assert_eq!((cfg.jobs.max_concurrent, cfg.jobs.points_per_sec, cfg.jobs.retention_days), (2, 0, 30));
         assert!(!cfg.jobs.run_schedules && !cfg.jobs.run_rollups);
+        assert!(cfg.jobs.storage.is_none() && cfg.jobs.storage_options.is_empty());
+        let cfg: Config = toml::from_str(
+            r#"
+            [jobs]
+            storage = "s3://plant-data/kairox"
+            [jobs.storage_options]
+            region = "eu-west-1"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.jobs.storage.as_deref(), Some("s3://plant-data/kairox"));
+        assert_eq!(cfg.jobs.storage_options["region"], "eu-west-1");
         assert!(toml::from_str::<Config>("[jobs]\nschedule = true").is_err(), "unknown keys rejected");
     }
 
@@ -664,7 +735,7 @@ mod tests {
             Kind::Address => json!("127.0.0.1:9999"),
             Kind::Choice { options } => json!(options[0].value),
             Kind::List => json!(["c1:9042"]),
-            Kind::Map => json!({}),
+            Kind::Map | Kind::Options { .. } => json!({}),
         }
     }
 
@@ -712,7 +783,7 @@ mod tests {
     fn example_keys_are_registered() {
         fn leaves(v: &Value, prefix: &str, out: &mut Vec<String>) {
             match v.as_object() {
-                Some(m) if !prefix.ends_with("replication") => {
+                Some(m) if !prefix.ends_with("replication") && !prefix.ends_with("storage_options") => {
                     for (k, v) in m {
                         let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
                         leaves(v, &key, out);
@@ -727,7 +798,8 @@ mod tests {
             .map(|l| {
                 let t = l.trim_start_matches("# ");
                 let is_kv = t.split_once(" = ").is_some_and(|(k, _)| !k.contains(' '));
-                if (is_kv || (t.starts_with('[') && t.ends_with(']'))) && l.starts_with("# ") { t } else { l }
+                let header = t.starts_with('[') && t.split('#').next().is_some_and(|h| h.trim_end().ends_with(']'));
+                if (is_kv || header) && l.starts_with("# ") { t } else { l }
             })
             .collect::<Vec<_>>()
             .join("\n");

@@ -3,7 +3,8 @@
 //! last day's data).
 //!
 //! Schedules are records `schedule/<id>` in the job table. The passphrase
-//! of a backup schedule has to be kept for unattended runs: it is stored
+//! of a backup schedule, or of an encrypted export schedule, has to be kept
+//! for unattended runs: it is stored
 //! with the security records (`schedule-secret/<id>`), next to the
 //! password hashes, never in the job table and never returned by the API.
 //! The scheduler checks every 30 seconds; runs missed while the node was
@@ -34,6 +35,12 @@ pub enum ScheduledJob {
         format: Format,
         #[serde(default)]
         compression: Compression,
+        /// Encrypt each export; stored with the security records, never returned.
+        #[serde(default, skip_serializing)]
+        passphrase: String,
+        /// Set when a passphrase was given.
+        #[serde(default)]
+        encrypted: bool,
     },
     ConfigBackup {
         /// Stored with the security records; never returned.
@@ -83,10 +90,18 @@ impl ScheduledJob {
         }
     }
 
+    /// Runs need the passphrase kept with the security records.
+    fn needs_secret(&self) -> bool {
+        match self {
+            ScheduledJob::Export { encrypted, .. } => *encrypted,
+            ScheduledJob::ConfigBackup { .. } => true,
+        }
+    }
+
     /// The job for a run at `now`.
     fn job_at(&self, now: i64, passphrase: Option<String>) -> JobSpec {
         match self {
-            ScheduledJob::Export { metrics, tags, lookback_hours, format, compression } => {
+            ScheduledJob::Export { metrics, tags, lookback_hours, format, compression, encrypted, .. } => {
                 JobSpec::Export(ExportSpec {
                     metrics: metrics.clone(),
                     tags: tags.clone(),
@@ -94,6 +109,8 @@ impl ScheduledJob {
                     end: Some(now),
                     format: *format,
                     compression: *compression,
+                    passphrase: passphrase.unwrap_or_default(),
+                    encrypted: *encrypted,
                 })
             }
             ScheduledJob::ConfigBackup { include_config, .. } => JobSpec::ConfigBackup(BackupSpec {
@@ -129,7 +146,7 @@ impl Jobs {
         let now = now_ms();
         let mut secret = None;
         match &mut s.job {
-            ScheduledJob::Export { metrics, lookback_hours, format, compression, tags } => {
+            ScheduledJob::Export { metrics, lookback_hours, format, compression, tags, passphrase, encrypted } => {
                 if !(1..=87_600).contains(lookback_hours) {
                     return bad("lookback_hours must be between 1 and 87600");
                 }
@@ -141,10 +158,16 @@ impl Jobs {
                     end: Some(now),
                     format: *format,
                     compression: *compression,
+                    passphrase: passphrase.clone(),
+                    encrypted: *encrypted,
                 };
                 probe.validate().map_err(SubmitError::Invalid)?;
                 *metrics = probe.metrics;
                 *compression = probe.compression;
+                *encrypted = probe.encrypted;
+                if *encrypted {
+                    secret = Some(std::mem::take(passphrase));
+                }
             }
             ScheduledJob::ConfigBackup { passphrase, .. } => {
                 check_passphrase(passphrase).map_err(SubmitError::Invalid)?;
@@ -176,7 +199,7 @@ impl Jobs {
         let removed = self.inner.schedules.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
         let Some(s) = removed else { return Ok(false) };
         self.inner.records.delete(&format!("{PREFIX}{id}")).await?;
-        if matches!(s.job, ScheduledJob::ConfigBackup { .. }) {
+        if s.job.needs_secret() {
             self.inner.security_records.delete(&format!("{SECRET_PREFIX}{id}")).await?;
         }
         Ok(true)
@@ -193,8 +216,8 @@ impl Jobs {
             return Err(SubmitError::Invalid(format!("no such schedule: {id}")));
         };
         let now = now_ms();
-        let pass = match s.job {
-            ScheduledJob::ConfigBackup { .. } => self
+        let pass = match s.job.needs_secret() {
+            true => self
                 .inner
                 .security_records
                 .list()
@@ -202,7 +225,7 @@ impl Jobs {
                 .into_iter()
                 .find(|(k, _)| *k == format!("{SECRET_PREFIX}{id}"))
                 .map(|(_, v)| v),
-            _ => None,
+            false => None,
         };
         let result = self.submit(s.job.job_at(now, pass), &s.owner).await;
         s.last_run = Some(now);

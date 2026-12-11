@@ -48,10 +48,19 @@ tied to Cassandra's version and unreadable elsewhere.
 - One small crate adds export, import and backup without touching the
   ingest or query hot paths.
 - Job files on local disk are only downloadable from the node that ran
-  the job, until object storage arrives. With several UI nodes, point
-  `[jobs] dir` at a shared volume.
-- Not yet: object storage (S3, Azure, GCS)
-  through the `object_store` crate, export encryption, resuming from a
+  the job. With several UI nodes, point `[jobs] dir` at a shared volume,
+  or set `[jobs] storage` (added later, below).
+- Amendment (2026-12-11): job files can live in object storage (S3 and
+  S3-compatible, Azure Blob, GCS, or a mounted directory) through the
+  `object_store` crate. Jobs still write under `[jobs] dir` and upload the
+  finished files, so `dir` needs room for the largest file. Exports can be
+  encrypted with a passphrase in a streaming chunked format (AES-256-GCM,
+  STREAM construction, Argon2id key, a key check that tells a wrong
+  passphrase from a damaged file). Like backup passphrases, export and
+  import passphrases are never stored, so such a job interrupted by a
+  restart fails instead of rerunning; encrypted export schedules keep
+  theirs with the security records (ADR 0012).
+- Not yet: resuming from a
   checkpoint instead of rerunning, per-metric ACL checks (with the ACL in
   phase 2), audit log entries (with the audit log), and Cassandra snapshot
   backup (phase 3).

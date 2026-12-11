@@ -25,17 +25,17 @@ use utoipa::{OpenApi, ToSchema};
         meta_service_keys, meta_keys, meta_get, meta_put, meta_delete, features, feature,
         health_check, health_status, stats, metrics, auth_status, auth_setup, auth_login, auth_logout, auth_password,
         list_keys, create_key, revoke_key, list_jobs, submit_job, import_job, get_job, cancel_job, delete_job,
-        job_file, list_schedules, create_schedule, delete_schedule, run_schedule, config_restore,
+        job_file, test_job_storage, list_schedules, create_schedule, delete_schedule, run_schedule, config_restore,
         list_rollups, create_rollup, get_rollup, update_rollup, delete_rollup, rollup_status, run_rollup,
-        list_queries, kill_query, get_settings, update_settings, reset_settings
+        list_queries, kill_query, get_settings, update_settings, reset_settings, settings_action
     ),
     components(schemas(
         Metric, DataPoint, Quality, QueryRequest, MetricQuery, RelativeTime, TimeUnit, GroupBy, Aggregator,
         QueryResponse, MetricResult, SeriesResult, Errors, Results, Version, AuthStatus, AccessMode, Principal,
         ScoreThreshold, Permission, ApiKey, NewKey, CreatedKey, KeyList, Setup, Login, PasswordChange, NewJob, ExportFormat,
-        ExportCompression, ImportFormat, JobStatus, JobProgress, JobFile, Job, JobList, RestoreRequest, RestoreReport,
+        ExportCompression, ImportFormat, JobStatus, JobProgress, JobFile, Job, JobList, StorageTest, RestoreRequest, RestoreReport,
         ScheduledJob, NewSchedule, Schedule, ScheduleList, RollupTask, Rollup, RollupCreated, RollupStatus,
-        RollupRunStatus, SettingSection, SettingChoice, SettingType, SettingSource, SettingEntry, SettingsView, SettingsChange, SettingsReset,
+        RollupRunStatus, SettingSection, SettingAction, SettingChoice, SettingType, SettingSource, SettingEntry, SettingsView, SettingsChange, SettingsReset,
         SettingsErrors
     )),
     modifiers(&Security),
@@ -389,6 +389,19 @@ pub enum NewJob {
         format: Option<ExportFormat>,
         /// For jsonl and csv (default zstd); Parquet compresses inside.
         compression: Option<ExportCompression>,
+        /// Encrypt the files (`.kxenc`) with this passphrase, at least 12
+        /// characters. Never stored or returned; an import needs it again.
+        passphrase: Option<String>,
+    },
+    /// Import a file from the job storage location (`[jobs] storage`);
+    /// needs write access. Uploads go to `POST /api/v1/jobs/import`.
+    Import {
+        /// File name relative to the location, e.g. `<job id>/data.jsonl.zst`.
+        source: String,
+        format: Option<ImportFormat>,
+        dry_run: Option<bool>,
+        /// For encrypted files. Never stored or returned.
+        passphrase: Option<String>,
     },
     /// Copy points out of a KairosDB 1.x keyspace in Cassandra (Cassandra
     /// backend only). Importing twice overwrites, never duplicates.
@@ -458,11 +471,25 @@ pub struct Job {
     pub expires: Option<i64>,
     pub progress: JobProgress,
     pub files: Vec<JobFile>,
+    /// The object storage location holding the files (under `<location>/<id>/`),
+    /// or null when they are on the node's disk.
+    pub location: Option<String>,
     pub error: Option<String>,
     /// Export: metrics, points, missing names. Import: points, metrics,
     /// rejected, errors. Backup: records, config_included.
     #[schema(value_type = Object)]
     pub summary: Option<J>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct StorageTest {
+    pub ok: bool,
+    pub location: String,
+    /// `s3`, `azure`, `gcs`, `local` or `memory`; null for the node's disk.
+    pub provider: Option<String>,
+    /// "connected: ..." or what went wrong ("bucket not found", "access denied", ...).
+    pub message: String,
+    pub millis: u64,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -481,6 +508,12 @@ pub enum ScheduledJob {
         lookback_hours: u32,
         format: Option<ExportFormat>,
         compression: Option<ExportCompression>,
+        /// Encrypt each export. Stored with the security records for
+        /// unattended runs; never returned.
+        passphrase: Option<String>,
+        /// True when the exports are encrypted.
+        #[schema(read_only)]
+        encrypted: Option<bool>,
     },
     ConfigBackup {
         /// At least 12 characters. Stored with the security records for
@@ -796,15 +829,18 @@ fn revoke_key() {}
     security((), ("bearer" = []), ("basic" = [])))]
 fn list_jobs() {}
 
-/// Start an export or a configuration backup.
+/// Start an export, an import from job storage, or a configuration backup.
 #[utoipa::path(post, path = "/api/v1/jobs", tag = "jobs", request_body = NewJob,
     responses((status = 202, body = Job), (status = 400, body = Errors), (status = 403, body = Errors)),
     security((), ("bearer" = []), ("basic" = [])))]
 fn submit_job() {}
 
 /// Upload a file and import it (needs write access). The body is the file.
+/// An encrypted file (from an encrypted export) needs its passphrase in the
+/// `X-Passphrase` header; a missing or wrong one gives 400.
 #[utoipa::path(post, path = "/api/v1/jobs/import", tag = "jobs",
     params(
+        ("X-Passphrase" = Option<String>, Header, description = "Passphrase of an encrypted file"),
         ("format" = Option<ImportFormat>, Query, description = "Default auto"),
         ("dry_run" = Option<bool>, Query, description = "Check only, write nothing"),
         ("file_name" = Option<String>, Query, description = "Shown on the job")
@@ -838,6 +874,13 @@ fn delete_job() {}
     responses((status = 200, content_type = "application/octet-stream", body = Vec<u8>), (status = 404, body = Errors)),
     security((), ("bearer" = []), ("basic" = [])))]
 fn job_file() {}
+
+/// Check the job storage location (admin): write, read back and delete a
+/// small test file. `ok` is false with a plain-words `message` when it fails.
+#[utoipa::path(get, path = "/api/v1/jobs/storage/test", tag = "jobs",
+    responses((status = 200, body = StorageTest), (status = 403, body = Errors)),
+    security(("basic" = [])))]
+fn test_job_storage() {}
 
 /// Repeating exports and backups (admin).
 #[utoipa::path(get, path = "/api/v1/schedules", tag = "jobs", responses((status = 200, body = ScheduleList)),
@@ -913,6 +956,16 @@ pub struct SettingSection {
     pub id: String,
     pub title: String,
     pub help: String,
+    /// Buttons for the section (run with `POST /api/v1/settings/actions/{id}`).
+    pub actions: Vec<SettingAction>,
+}
+
+/// A section button, e.g. "Test connection".
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct SettingAction {
+    pub id: String,
+    pub label: String,
+    pub help: String,
 }
 
 /// One allowed value of a `choice` setting.
@@ -934,6 +987,7 @@ pub enum SettingType {
     Choice,
     List,
     Map,
+    Options,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -962,6 +1016,10 @@ pub struct SettingEntry {
     pub max: Option<i64>,
     /// `choice` only.
     pub options: Option<Vec<SettingChoice>>,
+    /// `options` only: the usual names.
+    pub suggested: Option<Vec<String>>,
+    /// `options` only: names whose values are never sent back (null; send null to keep them).
+    pub secret_keys: Option<Vec<String>>,
     /// Built-in default; null when unset by default.
     pub default: J,
     pub default_text: Option<String>,
@@ -1036,3 +1094,11 @@ fn update_settings() {}
 #[utoipa::path(post, path = "/api/v1/settings/reset", tag = "settings", request_body = SettingsReset,
     responses((status = 200, body = SettingsView), (status = 400, body = SettingsErrors)), security(("basic" = [])))]
 fn reset_settings() {}
+
+/// Run a section action (e.g. test the job storage) with unsaved values;
+/// nothing is saved (admin). The result depends on the action.
+#[utoipa::path(post, path = "/api/v1/settings/actions/{id}", tag = "settings", params(("id" = String, Path)),
+    request_body = SettingsChange,
+    responses((status = 200, body = serde_json::Value), (status = 400, body = SettingsErrors), (status = 404, body = Errors)),
+    security(("basic" = [])))]
+fn settings_action() {}

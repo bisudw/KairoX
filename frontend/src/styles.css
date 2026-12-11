@@ -1843,6 +1843,24 @@ pre {
 .kx-badge.warn {
   color: var(--kx-warn);
 }
+.kx-set-action {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 4px 4px 14px;
+  border-bottom: 1px solid var(--kx-line-soft);
+}
+.kx-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kx-opt-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) 36px;
+  gap: 6px;
+  align-items: center;
+}
 @media (max-width: 900px) {
   .kx-set-row {
     grid-template-columns: 1fr;
