@@ -13,6 +13,8 @@ All notable changes to KairoX are recorded here. The format follows
 
 ### Added
 
+- Historian aggregates: `twa` (time-weighted average), `interpolate`,
+  `at_time` and `duration_in_state`, with linear or step interpolation.
 - Import from KairosDB: an `import_kairosdb` job copies a KairosDB 1.x
   keyspace (same or another Cassandra cluster) into KairoX, with prefix and
   time filters, renaming and a dry run; also on the Jobs page.

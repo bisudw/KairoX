@@ -238,3 +238,57 @@ async fn data_quality_per_value() {
         "aggregators": [{"name": "sum"}]}]});
     assert_eq!(post_json(&app, "/api/v1/datapoints/query", bad).await.0, 400);
 }
+
+#[tokio::test]
+async fn historian_aggregates() {
+    let app = router(Arc::new(MemoryStore::new()));
+    // A pump: running (1) from 0 to 30 min, stopped to 50 min, running after.
+    let m = 60_000;
+    let body = json!([{"name": "pump.run", "tags": {"p": "1"}, "datapoints": [[0, 1], [30 * m, 0], [50 * m, 1]]},
+                      {"name": "flow", "tags": {"p": "1"}, "datapoints": [[0, 0], [9 * m, 0], [10 * m, 100], [20 * m, 100]]}]);
+    assert_eq!(post_json(&app, "/api/v1/datapoints", body).await.0, 204);
+    let q = |name: &str, agg: serde_json::Value| {
+        json!({"start_absolute": 0, "end_absolute": 80 * m - 1,
+               "metrics": [{"name": name, "aggregators": [agg]}]})
+    };
+    let values = |r: &serde_json::Value| r["queries"][0]["results"][0]["values"].clone();
+    let (s, r) = post_json(
+        &app,
+        "/api/v1/datapoints/query",
+        q(
+            "pump.run",
+            json!({"name": "duration_in_state",
+        "state": 1, "unit": "minutes", "sampling": {"value": 40, "unit": "minutes"}}),
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{r}");
+    assert_eq!(values(&r), json!([[0, 30.0], [40 * m, 30.0 - 1.0 / 60_000.0]]), "to the query end, inclusive ms");
+    let (_, r) = post_json(
+        &app,
+        "/api/v1/datapoints/query",
+        q(
+            "flow",
+            json!({"name": "twa",
+        "sampling": {"value": 10, "unit": "minutes"}}),
+        ),
+    )
+    .await;
+    assert_eq!(values(&r), json!([[0, 5.0], [10 * m, 100.0]]));
+    let (_, r) = post_json(
+        &app,
+        "/api/v1/datapoints/query",
+        q(
+            "flow",
+            json!({"name": "at_time",
+        "sampling": {"value": 5, "unit": "minutes"}}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        values(&r).as_array().unwrap()[..4],
+        [json!([0, 0.0]), json!([5 * m, 0.0]), json!([10 * m, 100.0]), json!([15 * m, 100.0])]
+    );
+    let (s, r) = post_json(&app, "/api/v1/datapoints/query", q("flow", json!({"name": "twa"}))).await;
+    assert_eq!((s, r["errors"][0].as_str().unwrap().contains("sampling")), (400, true), "{r}");
+}

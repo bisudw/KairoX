@@ -6,6 +6,9 @@
 //! | Point  | `diff` `div` `filter` `rate` `sampler` `scale` `score` `sma` `trim`          |
 //! | Other  | `gaps` (null markers for empty buckets), `save_as` (writes the result to a new metric) |
 //!
+//! KairoX adds the historian aggregates `twa`, `interpolate`, `at_time` and
+//! `duration_in_state` (see [`crate::historian`]).
+//!
 //! A gap marker is a `Double(NaN)`, which serializes as JSON `null`;
 //! ingestion never stores NaN, so it cannot be confused with data.
 //!
@@ -22,6 +25,7 @@
 //! GUESS markers below are behaviours to confirm with the golden tests
 //! against KairosDB 1.3.
 
+use crate::historian::{self, Interp};
 use crate::time::{Buckets, CalUnit, Step, Tz, anchor_unit, floor_to, parse_tz};
 use kairox_core::{RelTime, TimeUnit, Value};
 use serde::Deserialize;
@@ -76,6 +80,10 @@ pub struct AggregatorSpec {
     pub ttl: Option<i64>,
     /// `save_as`: add a `saved_from` tag (default true).
     pub add_saved_from: Option<bool>,
+    /// `twa` and `interpolate`: `linear` (default) or `step`.
+    pub interpolation: Option<String>,
+    /// `duration_in_state`: the state value to time.
+    pub state: Option<J>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -175,7 +183,25 @@ pub enum Aggregator {
         first: bool,
         last: bool,
     },
+    /// Historian aggregates: `twa`, `interpolate` / `at_time`, `duration_in_state`.
+    Historian {
+        kind: Historian,
+        step: Step,
+        anchor: CalUnit,
+        tz: Tz,
+    },
 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Historian {
+    Twa(Interp),
+    Interpolate(Interp),
+    /// State value, unit in ms.
+    DurationInState(f64, f64),
+}
+
+/// KairoX's historian aggregates.
+pub const HISTORIAN: [&str; 4] = ["at_time", "duration_in_state", "interpolate", "twa"];
 
 /// The aggregators that cut the series into buckets.
 pub const RANGE: [&str; 10] =
@@ -313,6 +339,32 @@ impl Aggregator {
                     add_saved_from: spec.add_saved_from.unwrap_or(true),
                 }));
             }
+            "twa" | "interpolate" | "at_time" | "duration_in_state" => {
+                let interp = match spec.interpolation.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    None | Some("linear") => Interp::Linear,
+                    Some("step") => Interp::Step,
+                    Some(o) => return Err(format!("interpolation must be linear or step, not '{o}'")),
+                };
+                let kind = match spec.name.as_str() {
+                    "twa" => Historian::Twa(interp),
+                    "interpolate" => Historian::Interpolate(interp),
+                    "at_time" => Historian::Interpolate(Interp::Step),
+                    _ => {
+                        let state = spec.state.as_ref().and_then(number).ok_or("state must be a number")?;
+                        Historian::DurationInState(state, spec.unit.map_or(1.0, |u| u.millis() as f64))
+                    }
+                };
+                let sampling = spec.sampling.ok_or_else(|| format!("{} needs a sampling", spec.name))?;
+                if sampling.value <= 0 {
+                    return Err("sampling value must be greater than 0".into());
+                }
+                return Ok(Aggregator::Historian {
+                    kind,
+                    step: Step::new(sampling, &tz)?,
+                    anchor: anchor_unit(sampling.unit),
+                    tz,
+                });
+            }
             "gaps" => {
                 let sampling = spec.sampling.unwrap_or(RelTime { value: 1, unit: TimeUnit::Milliseconds });
                 return Ok(Aggregator::Gaps {
@@ -351,6 +403,10 @@ impl Aggregator {
     pub fn marker_estimate(&self, start: i64, end: i64) -> i64 {
         match self {
             Aggregator::Gaps { step, .. } => (end - start) / step.approx_ms().max(1),
+            // One output per bucket even without data in it.
+            Aggregator::Historian {
+                kind: Historian::Interpolate(_) | Historian::DurationInState(..), step, ..
+            } => (end - start) / step.approx_ms().max(1),
             _ => 0,
         }
     }
@@ -418,6 +474,16 @@ impl Aggregator {
                 let from = usize::from(*first).min(points.len());
                 let to = points.len().saturating_sub(usize::from(*last)).max(from);
                 points[from..to].to_vec()
+            }
+            Aggregator::Historian { kind, step, anchor, tz } => {
+                let b = Buckets::new(step.clone(), floor_to(*anchor, tz, query_start));
+                match *kind {
+                    Historian::Twa(i) => historian::twa(points, &b, i),
+                    Historian::Interpolate(i) => historian::interpolate(points, &b, i, query_end),
+                    Historian::DurationInState(state, per) => {
+                        historian::duration_in_state(points, &b, state, per, query_end)
+                    }
+                }
             }
             Aggregator::Gaps { step, anchor, tz, trim } => {
                 let b = Buckets::new(step.clone(), floor_to(*anchor, tz, query_start));

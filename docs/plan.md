@@ -95,7 +95,7 @@ All 21 aggregators, all groupers, rollups, metadata/admin APIs, import, users/gr
 - [ ] Source and server timestamps
 - [ ] Corrections that keep originals
 - [ ] Annotations
-- [ ] Historian aggregates: twa, interpolate, at_time, duration_in_state
+- [x] Historian aggregates: twa, interpolate, at_time, duration_in_state
 - [ ] String, boolean and state values
 
 ### Phase 3: Scale-out

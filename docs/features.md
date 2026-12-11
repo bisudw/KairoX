@@ -83,7 +83,7 @@ level), 🚧 in progress, ⏳ planned.
 | Source and server timestamps | 2 | ⏳ |
 | Corrections that keep originals | 2 | ⏳ |
 | Annotations | 2 | ⏳ |
-| Historian aggregates: `twa`, `interpolate`, `at_time`, `duration_in_state` | 2 | ⏳ |
+| Historian aggregates: `twa`, `interpolate`, `at_time`, `duration_in_state` | 2 | ✅ |
 | String, boolean and state values | 2 | ⏳ |
 | Connector gRPC interface and SDK | 2 | 🚧 (types only) |
 | Deadband and swinging-door compression | 3 | ⏳ |
