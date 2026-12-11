@@ -27,7 +27,8 @@ use utoipa::{OpenApi, ToSchema};
         list_keys, create_key, revoke_key, list_jobs, submit_job, import_job, get_job, cancel_job, delete_job,
         job_file, list_schedules, create_schedule, delete_schedule, run_schedule, config_restore,
         list_rollups, create_rollup, get_rollup, update_rollup, delete_rollup, rollup_status, run_rollup,
-        list_queries, kill_query
+        list_queries, kill_query, list_users, create_user, get_user, update_user, delete_user, list_groups,
+        create_group, update_group, delete_group, list_rules, create_rule, delete_rule, check_access, audit_log
     ),
     components(schemas(
         Metric, DataPoint, Quality, QueryRequest, MetricQuery, RelativeTime, TimeUnit, GroupBy, Aggregator,
@@ -35,13 +36,14 @@ use utoipa::{OpenApi, ToSchema};
         ScoreThreshold, Permission, ApiKey, NewKey, CreatedKey, KeyList, Setup, Login, PasswordChange, NewJob, ExportFormat,
         ExportCompression, ImportFormat, JobStatus, JobProgress, JobFile, Job, JobList, RestoreRequest, RestoreReport,
         ScheduledJob, NewSchedule, Schedule, ScheduleList, RollupTask, Rollup, RollupCreated, RollupStatus,
-        RollupRunStatus
+        RollupRunStatus, User, NewUser, UserUpdate, UserList, Group, NewGroup, GroupUpdate, GroupList, Subject,
+        AclRule, NewRule, RuleList, CheckSubject, AccessCheck, AccessCheckResult, AuditOutcome, AuditEvent, AuditList
     )),
     modifiers(&Security),
     tags(
         (name = "data", description = "Writing, querying and deleting data points"),
         (name = "metadata", description = "Metric and tag names, version, health"),
-        (name = "security", description = "Login, admin password and API keys"),
+        (name = "security", description = "Sign-in, passwords, API keys, users, groups, metric access rules and the audit log"),
         (name = "jobs", description = "Background export, import and configuration backup"),
         (name = "rollups", description = "Queries run on a timer that write their result to another metric")
     )
@@ -65,7 +67,7 @@ impl utoipa::Modify for Security {
             SecurityScheme::Http(
                 HttpBuilder::new()
                     .scheme(HttpAuthScheme::Basic)
-                    .description(Some("admin and the admin password, or any user name and an API key"))
+                    .description(Some("a user name and password (admin or a local user), or any user name and an API key"))
                     .build(),
             ),
         );
@@ -284,8 +286,12 @@ pub enum Permission {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Principal {
     Anonymous,
+    /// The built-in admin account.
     Admin,
-    ApiKey { id: String, permission: Permission },
+    /// A local user; administrators may do everything.
+    User { name: String, admin: bool, groups: Vec<String> },
+    /// `metrics`: patterns the key is limited to; empty means every metric.
+    ApiKey { id: String, permission: Permission, metrics: Vec<String> },
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -303,6 +309,8 @@ pub struct ApiKey {
     pub id: String,
     pub name: String,
     pub permission: Permission,
+    /// Metric patterns the key is limited to; empty means every metric.
+    pub metrics: Vec<String>,
     /// Milliseconds since the epoch.
     pub created: i64,
 }
@@ -316,6 +324,180 @@ pub struct KeyList {
 pub struct NewKey {
     pub name: String,
     pub permission: Permission,
+    /// Limit the key to metrics matching these patterns (`plant1.*`); leave
+    /// out for every metric.
+    #[serde(default)]
+    pub metrics: Option<Vec<String>>,
+}
+
+/// A local user (never the password hash).
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct User {
+    /// 1 to 64 of `a-z 0-9 . _ -`.
+    pub name: String,
+    /// Administrators may do everything the built-in admin can.
+    pub admin: bool,
+    pub groups: Vec<String>,
+    /// A disabled user cannot sign in.
+    pub disabled: bool,
+    /// Milliseconds since the epoch.
+    pub created: i64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct NewUser {
+    pub name: String,
+    /// At least 12 characters.
+    pub password: String,
+    #[serde(default)]
+    pub admin: Option<bool>,
+    #[serde(default)]
+    pub groups: Option<Vec<String>>,
+}
+
+/// Fields left out stay as they are. A new password or disabling ends the
+/// user's sessions.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct UserUpdate {
+    pub password: Option<String>,
+    pub admin: Option<bool>,
+    pub groups: Option<Vec<String>>,
+    pub disabled: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct UserList {
+    pub users: Vec<User>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Group {
+    pub name: String,
+    pub description: String,
+    /// Milliseconds since the epoch.
+    pub created: i64,
+    /// User names (only in lists).
+    #[serde(default)]
+    pub members: Option<Vec<String>>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct NewGroup {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct GroupUpdate {
+    pub description: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct GroupList {
+    pub groups: Vec<Group>,
+}
+
+/// Who a rule is for.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Subject {
+    pub kind: SubjectKind,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SubjectKind {
+    User,
+    Group,
+}
+
+/// A grant: the subject may read and/or write the metrics matching the
+/// pattern. In mixed mode a metric named by any rule is protected; in
+/// authenticated mode users get only what rules grant.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AclRule {
+    pub id: String,
+    pub subject: Subject,
+    /// Exact name, `prefix.*` or a glob with `*`.
+    pub pattern: String,
+    pub permission: Permission,
+    /// Milliseconds since the epoch.
+    pub created: i64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct NewRule {
+    pub subject: Subject,
+    pub pattern: String,
+    pub permission: Permission,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct RuleList {
+    pub rules: Vec<AclRule>,
+}
+
+/// Whose access to test: a user, an API key (by id) or anonymous clients.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct CheckSubject {
+    pub kind: CheckKind,
+    /// User name or key id; leave out for anonymous.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckKind {
+    User,
+    ApiKey,
+    Anonymous,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AccessCheck {
+    pub subject: CheckSubject,
+    pub metric: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AccessCheckResult {
+    pub read: bool,
+    pub write: bool,
+    /// Why, in plain words.
+    pub reason: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditOutcome {
+    Ok,
+    /// Refused: bad credentials or not allowed.
+    Denied,
+    /// Allowed but failed (bad input, storage error).
+    Failed,
+}
+
+/// One audit event.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AuditEvent {
+    /// Milliseconds since the epoch.
+    pub time: i64,
+    /// `admin`, `user:<name>`, `api_key:<id>` or `anonymous`.
+    pub actor: String,
+    /// `auth.login`, `user.create`, `acl.delete`, `metric.delete`, `access.denied`, ...
+    pub action: String,
+    pub target: String,
+    pub outcome: AuditOutcome,
+    pub detail: String,
+    /// Client IP address.
+    pub source: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AuditList {
+    pub events: Vec<AuditEvent>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -758,7 +940,7 @@ fn auth_status() {}
     responses((status = 204, description = "Password set; a session cookie is returned"), (status = 400, body = Errors), (status = 403, body = Errors)))]
 fn auth_setup() {}
 
-/// Log in as admin; returns the `kairox_session` cookie.
+/// Sign in as admin or a local user; returns the `kairox_session` cookie.
 #[utoipa::path(post, path = "/api/v1/auth/login", tag = "security", request_body = Login,
     responses((status = 204, description = "Logged in"), (status = 401, body = Errors)))]
 fn auth_login() {}
@@ -767,7 +949,7 @@ fn auth_login() {}
 #[utoipa::path(post, path = "/api/v1/auth/logout", tag = "security", responses((status = 204, description = "Logged out")))]
 fn auth_logout() {}
 
-/// Change the admin password (ends every session).
+/// Change your own password (admin or a local user); ends your other sessions.
 #[utoipa::path(post, path = "/api/v1/auth/password", tag = "security", request_body = PasswordChange,
     responses((status = 204, description = "Changed"), (status = 400, body = Errors), (status = 403, body = Errors)),
     security(("basic" = [])))]
@@ -788,6 +970,88 @@ fn create_key() {}
     params(("id" = String, Path, description = "Key id")),
     responses((status = 204, description = "Revoked"), (status = 404, body = Errors)), security(("basic" = [])))]
 fn revoke_key() {}
+
+/// Local users (administrators only).
+#[utoipa::path(get, path = "/api/v1/users", tag = "security", responses((status = 200, body = UserList)),
+    security(("basic" = [])))]
+fn list_users() {}
+
+/// Create a local user.
+#[utoipa::path(post, path = "/api/v1/users", tag = "security", request_body = NewUser,
+    responses((status = 201, body = User), (status = 400, body = Errors)), security(("basic" = [])))]
+fn create_user() {}
+
+/// One user.
+#[utoipa::path(get, path = "/api/v1/users/{name}", tag = "security", params(("name" = String, Path)),
+    responses((status = 200, body = User), (status = 404, body = Errors)), security(("basic" = [])))]
+fn get_user() {}
+
+/// Change a user: reset the password, groups, administrator, disabled.
+#[utoipa::path(put, path = "/api/v1/users/{name}", tag = "security", params(("name" = String, Path)),
+    request_body = UserUpdate,
+    responses((status = 200, body = User), (status = 400, body = Errors), (status = 404, body = Errors)),
+    security(("basic" = [])))]
+fn update_user() {}
+
+/// Delete a user and its rules.
+#[utoipa::path(delete, path = "/api/v1/users/{name}", tag = "security", params(("name" = String, Path)),
+    responses((status = 204, description = "Deleted"), (status = 404, body = Errors)), security(("basic" = [])))]
+fn delete_user() {}
+
+/// Groups with their members.
+#[utoipa::path(get, path = "/api/v1/groups", tag = "security", responses((status = 200, body = GroupList)),
+    security(("basic" = [])))]
+fn list_groups() {}
+
+/// Create a group.
+#[utoipa::path(post, path = "/api/v1/groups", tag = "security", request_body = NewGroup,
+    responses((status = 201, body = Group), (status = 400, body = Errors)), security(("basic" = [])))]
+fn create_group() {}
+
+/// Change a group's description.
+#[utoipa::path(put, path = "/api/v1/groups/{name}", tag = "security", params(("name" = String, Path)),
+    request_body = GroupUpdate,
+    responses((status = 200, body = Group), (status = 404, body = Errors)), security(("basic" = [])))]
+fn update_group() {}
+
+/// Delete a group, its rules and its memberships.
+#[utoipa::path(delete, path = "/api/v1/groups/{name}", tag = "security", params(("name" = String, Path)),
+    responses((status = 204, description = "Deleted"), (status = 404, body = Errors)), security(("basic" = [])))]
+fn delete_group() {}
+
+/// Metric access rules.
+#[utoipa::path(get, path = "/api/v1/acl", tag = "security", responses((status = 200, body = RuleList)),
+    security(("basic" = [])))]
+fn list_rules() {}
+
+/// Grant a user or group read and/or write on metrics matching a pattern.
+#[utoipa::path(post, path = "/api/v1/acl", tag = "security", request_body = NewRule,
+    responses((status = 201, body = AclRule), (status = 400, body = Errors)), security(("basic" = [])))]
+fn create_rule() {}
+
+/// Delete a rule.
+#[utoipa::path(delete, path = "/api/v1/acl/{id}", tag = "security", params(("id" = String, Path)),
+    responses((status = 204, description = "Deleted"), (status = 404, body = Errors)), security(("basic" = [])))]
+fn delete_rule() {}
+
+/// What a user, API key or anonymous client may do with one metric, and why.
+#[utoipa::path(post, path = "/api/v1/acl/check", tag = "security", request_body = AccessCheck,
+    responses((status = 200, body = AccessCheckResult), (status = 404, body = Errors)), security(("basic" = [])))]
+fn check_access() {}
+
+/// Audit events, newest first (administrators only). Defaults: the last 7
+/// days, 500 events (at most 5000).
+#[utoipa::path(get, path = "/api/v1/audit", tag = "security",
+    params(
+        ("from" = Option<i64>, Query, description = "Milliseconds since the epoch"),
+        ("to" = Option<i64>, Query, description = "Milliseconds since the epoch; default now"),
+        ("limit" = Option<usize>, Query),
+        ("actor" = Option<String>, Query, description = "Exact actor, e.g. user:bob"),
+        ("action" = Option<String>, Query, description = "Action prefix, e.g. user. or auth.login"),
+        ("outcome" = Option<AuditOutcome>, Query)
+    ),
+    responses((status = 200, body = AuditList), (status = 400, body = Errors)), security(("basic" = [])))]
+fn audit_log() {}
 
 /// Your jobs, newest first (an admin sees every job).
 #[utoipa::path(get, path = "/api/v1/jobs", tag = "jobs", responses((status = 200, body = JobList)),

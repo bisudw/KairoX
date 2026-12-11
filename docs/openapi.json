@@ -10,6 +10,155 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/v1/acl": {
+      "get": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Metric access rules.",
+        "operationId": "list_rules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleList"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Grant a user or group read and/or write on metrics matching a pattern.",
+        "operationId": "create_rule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewRule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AclRule"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/acl/check": {
+      "post": {
+        "tags": [
+          "security"
+        ],
+        "summary": "What a user, API key or anonymous client may do with one metric, and why.",
+        "operationId": "check_access",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccessCheck"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessCheckResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/acl/{id}": {
+      "delete": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Delete a rule.",
+        "operationId": "delete_rule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
     "/api/v1/apikeys": {
       "get": {
         "tags": [
@@ -116,12 +265,103 @@
         ]
       }
     },
+    "/api/v1/audit": {
+      "get": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Audit events, newest first (administrators only). Defaults: the last 7\ndays, 500 events (at most 5000).",
+        "operationId": "audit_log",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Milliseconds since the epoch",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Milliseconds since the epoch; default now",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "actor",
+            "in": "query",
+            "description": "Exact actor, e.g. user:bob",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "description": "Action prefix, e.g. user. or auth.login",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "outcome",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AuditOutcome"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "tags": [
           "security"
         ],
-        "summary": "Log in as admin; returns the `kairox_session` cookie.",
+        "summary": "Sign in as admin or a local user; returns the `kairox_session` cookie.",
         "operationId": "auth_login",
         "requestBody": {
           "content": {
@@ -168,7 +408,7 @@
         "tags": [
           "security"
         ],
-        "summary": "Change the admin password (ends every session).",
+        "summary": "Change your own password (admin or a local user); ends your other sessions.",
         "operationId": "auth_password",
         "requestBody": {
           "content": {
@@ -617,6 +857,163 @@
           {
             "bearer": []
           },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/groups": {
+      "get": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Groups with their members.",
+        "operationId": "list_groups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupList"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Create a group.",
+        "operationId": "create_group",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewGroup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Group"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/groups/{name}": {
+      "put": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Change a group's description.",
+        "operationId": "update_group",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Group"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Delete a group, its rules and its memberships.",
+        "operationId": "delete_group",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
           {
             "basic": []
           }
@@ -2082,6 +2479,214 @@
         ]
       }
     },
+    "/api/v1/users": {
+      "get": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Local users (administrators only).",
+        "operationId": "list_users",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserList"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Create a local user.",
+        "operationId": "create_user",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewUser"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/{name}": {
+      "get": {
+        "tags": [
+          "security"
+        ],
+        "summary": "One user.",
+        "operationId": "get_user",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Change a user: reset the password, groups, administrator, disabled.",
+        "operationId": "update_user",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "security"
+        ],
+        "summary": "Delete a user and its rules.",
+        "operationId": "delete_user",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
     "/api/v1/version": {
       "get": {
         "tags": [
@@ -2134,6 +2739,41 @@
   },
   "components": {
     "schemas": {
+      "AccessCheck": {
+        "type": "object",
+        "required": [
+          "subject",
+          "metric"
+        ],
+        "properties": {
+          "subject": {
+            "$ref": "#/components/schemas/CheckSubject"
+          },
+          "metric": {
+            "type": "string"
+          }
+        }
+      },
+      "AccessCheckResult": {
+        "type": "object",
+        "required": [
+          "read",
+          "write",
+          "reason"
+        ],
+        "properties": {
+          "read": {
+            "type": "boolean"
+          },
+          "write": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why, in plain words."
+          }
+        }
+      },
       "AccessMode": {
         "type": "string",
         "enum": [
@@ -2141,6 +2781,37 @@
           "mixed",
           "authenticated"
         ]
+      },
+      "AclRule": {
+        "type": "object",
+        "description": "A grant: the subject may read and/or write the metrics matching the\npattern. In mixed mode a metric named by any rule is protected; in\nauthenticated mode users get only what rules grant.",
+        "required": [
+          "id",
+          "subject",
+          "pattern",
+          "permission",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/Subject"
+          },
+          "pattern": {
+            "type": "string",
+            "description": "Exact name, `prefix.*` or a glob with `*`."
+          },
+          "permission": {
+            "$ref": "#/components/schemas/Permission"
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since the epoch."
+          }
+        }
       },
       "Aggregator": {
         "type": "object",
@@ -2312,6 +2983,7 @@
           "id",
           "name",
           "permission",
+          "metrics",
           "created"
         ],
         "properties": {
@@ -2324,12 +2996,82 @@
           "permission": {
             "$ref": "#/components/schemas/Permission"
           },
+          "metrics": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Metric patterns the key is limited to; empty means every metric."
+          },
           "created": {
             "type": "integer",
             "format": "int64",
             "description": "Milliseconds since the epoch."
           }
         }
+      },
+      "AuditEvent": {
+        "type": "object",
+        "description": "One audit event.",
+        "required": [
+          "time",
+          "actor",
+          "action",
+          "target",
+          "outcome",
+          "detail",
+          "source"
+        ],
+        "properties": {
+          "time": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since the epoch."
+          },
+          "actor": {
+            "type": "string",
+            "description": "`admin`, `user:<name>`, `api_key:<id>` or `anonymous`."
+          },
+          "action": {
+            "type": "string",
+            "description": "`auth.login`, `user.create`, `acl.delete`, `metric.delete`, `access.denied`, ..."
+          },
+          "target": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/AuditOutcome"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "description": "Client IP address."
+          }
+        }
+      },
+      "AuditList": {
+        "type": "object",
+        "required": [
+          "events"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEvent"
+            }
+          }
+        }
+      },
+      "AuditOutcome": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "denied",
+          "failed"
+        ]
       },
       "AuthStatus": {
         "type": "object",
@@ -2353,6 +3095,33 @@
           },
           "principal": {
             "$ref": "#/components/schemas/Principal"
+          }
+        }
+      },
+      "CheckKind": {
+        "type": "string",
+        "enum": [
+          "user",
+          "api_key",
+          "anonymous"
+        ]
+      },
+      "CheckSubject": {
+        "type": "object",
+        "description": "Whose access to test: a user, an API key (by id) or anonymous clients.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/CheckKind"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "User name or key id; leave out for anonymous."
           }
         }
       },
@@ -2411,6 +3180,37 @@
           "parquet"
         ]
       },
+      "Group": {
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "created"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since the epoch."
+          },
+          "members": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "User names (only in lists)."
+          }
+        }
+      },
       "GroupBy": {
         "type": "object",
         "required": [
@@ -2455,6 +3255,31 @@
               "format": "double"
             },
             "description": "`bin`: bin boundaries; a point's bin is how many are at or below its value."
+          }
+        }
+      },
+      "GroupList": {
+        "type": "object",
+        "required": [
+          "groups"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Group"
+            }
+          }
+        }
+      },
+      "GroupUpdate": {
+        "type": "object",
+        "required": [
+          "description"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
           }
         }
       },
@@ -2801,6 +3626,23 @@
           }
         }
       },
+      "NewGroup": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "NewJob": {
         "oneOf": [
           {
@@ -2994,6 +3836,35 @@
           },
           "permission": {
             "$ref": "#/components/schemas/Permission"
+          },
+          "metrics": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Limit the key to metrics matching these patterns (`plant1.*`); leave\nout for every metric."
+          }
+        }
+      },
+      "NewRule": {
+        "type": "object",
+        "required": [
+          "subject",
+          "pattern",
+          "permission"
+        ],
+        "properties": {
+          "subject": {
+            "$ref": "#/components/schemas/Subject"
+          },
+          "pattern": {
+            "type": "string"
+          },
+          "permission": {
+            "$ref": "#/components/schemas/Permission"
           }
         }
       },
@@ -3024,6 +3895,37 @@
           },
           "job": {
             "$ref": "#/components/schemas/ScheduledJob"
+          }
+        }
+      },
+      "NewUser": {
+        "type": "object",
+        "required": [
+          "name",
+          "password"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string",
+            "description": "At least 12 characters."
+          },
+          "admin": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "groups": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -3068,6 +3970,7 @@
           },
           {
             "type": "object",
+            "description": "The built-in admin account.",
             "required": [
               "kind"
             ],
@@ -3082,9 +3985,41 @@
           },
           {
             "type": "object",
+            "description": "A local user; administrators may do everything.",
+            "required": [
+              "name",
+              "admin",
+              "groups",
+              "kind"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "admin": {
+                "type": "boolean"
+              },
+              "groups": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "user"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`metrics`: patterns the key is limited to; empty means every metric.",
             "required": [
               "id",
               "permission",
+              "metrics",
               "kind"
             ],
             "properties": {
@@ -3093,6 +4028,12 @@
               },
               "permission": {
                 "$ref": "#/components/schemas/Permission"
+              },
+              "metrics": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               },
               "kind": {
                 "type": "string",
@@ -3459,6 +4400,20 @@
           }
         }
       },
+      "RuleList": {
+        "type": "object",
+        "required": [
+          "rules"
+        ],
+        "properties": {
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AclRule"
+            }
+          }
+        }
+      },
       "Schedule": {
         "type": "object",
         "required": [
@@ -3700,6 +4655,29 @@
           }
         }
       },
+      "Subject": {
+        "type": "object",
+        "description": "Who a rule is for.",
+        "required": [
+          "kind",
+          "name"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/SubjectKind"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "SubjectKind": {
+        "type": "string",
+        "enum": [
+          "user",
+          "group"
+        ]
+      },
       "TimeUnit": {
         "type": "string",
         "enum": [
@@ -3712,6 +4690,89 @@
           "months",
           "years"
         ]
+      },
+      "User": {
+        "type": "object",
+        "description": "A local user (never the password hash).",
+        "required": [
+          "name",
+          "admin",
+          "groups",
+          "disabled",
+          "created"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "1 to 64 of `a-z 0-9 . _ -`."
+          },
+          "admin": {
+            "type": "boolean",
+            "description": "Administrators may do everything the built-in admin can."
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "A disabled user cannot sign in."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since the epoch."
+          }
+        }
+      },
+      "UserList": {
+        "type": "object",
+        "required": [
+          "users"
+        ],
+        "properties": {
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/User"
+            }
+          }
+        }
+      },
+      "UserUpdate": {
+        "type": "object",
+        "description": "Fields left out stay as they are. A new password or disabling ends the\nuser's sessions.",
+        "properties": {
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "admin": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "groups": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "disabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
       },
       "Version": {
         "type": "object",
@@ -3729,7 +4790,7 @@
       "basic": {
         "type": "http",
         "scheme": "basic",
-        "description": "admin and the admin password, or any user name and an API key"
+        "description": "a user name and password (admin or a local user), or any user name and an API key"
       },
       "bearer": {
         "type": "http",
@@ -3749,7 +4810,7 @@
     },
     {
       "name": "security",
-      "description": "Login, admin password and API keys"
+      "description": "Sign-in, passwords, API keys, users, groups, metric access rules and the audit log"
     },
     {
       "name": "jobs",
