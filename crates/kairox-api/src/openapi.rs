@@ -67,7 +67,9 @@ impl utoipa::Modify for Security {
             SecurityScheme::Http(
                 HttpBuilder::new()
                     .scheme(HttpAuthScheme::Basic)
-                    .description(Some("a user name and password (admin or a local user), or any user name and an API key"))
+                    .description(Some(
+                        "a user name and password (admin or a local user), or any user name and an API key",
+                    ))
                     .build(),
             ),
         );
@@ -289,9 +291,17 @@ pub enum Principal {
     /// The built-in admin account.
     Admin,
     /// A local user; administrators may do everything.
-    User { name: String, admin: bool, groups: Vec<String> },
+    User {
+        name: String,
+        admin: bool,
+        groups: Vec<String>,
+    },
     /// `metrics`: patterns the key is limited to; empty means every metric.
-    ApiKey { id: String, permission: Permission, metrics: Vec<String> },
+    ApiKey {
+        id: String,
+        permission: Permission,
+        metrics: Vec<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

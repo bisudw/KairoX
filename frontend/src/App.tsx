@@ -4,6 +4,13 @@ import {
   IconCalendarRepeat,
   IconDatabaseExport,
   IconDatabaseImport,
+  IconFileText,
+  IconKey,
+  IconLock,
+  IconShield,
+  IconUser,
+  IconUsers,
+  IconUsersGroup,
   IconListCheck,
   IconPlus,
   IconShieldCheck,
@@ -19,7 +26,15 @@ import NotFound from './pages/NotFound.tsx'
 import Overview from './pages/Overview.tsx'
 import QueryExplorer from './pages/QueryExplorer.tsx'
 import { NewRollupPage, RollupsPage } from './pages/Rollups.tsx'
-import Security from './pages/Security.tsx'
+import {
+  AccountPage,
+  AuditPage,
+  GroupsPage,
+  KeysPage,
+  RulesPage,
+  SecurityOverview,
+  UsersPage,
+} from './pages/Security.tsx'
 import Settings from './pages/Settings.tsx'
 
 /** Pages that are lists and forms scroll inside the main area; the window itself never scrolls. */
@@ -35,6 +50,16 @@ const JOBS: SectionItem[] = [
 const ROLLUPS: SectionItem[] = [
   { to: '', label: 'Roll-up tasks', icon: IconStack2 },
   { to: 'new', label: 'New roll-up', icon: IconPlus, adminOnly: true },
+]
+
+const SECURITY: SectionItem[] = [
+  { to: '', label: 'Overview', icon: IconShield },
+  { to: 'users', label: 'Users', icon: IconUsers, adminOnly: true },
+  { to: 'groups', label: 'Groups', icon: IconUsersGroup, adminOnly: true },
+  { to: 'rules', label: 'Metric access', icon: IconLock, adminOnly: true },
+  { to: 'keys', label: 'API keys', icon: IconKey, adminOnly: true },
+  { to: 'audit', label: 'Audit log', icon: IconFileText, adminOnly: true },
+  { to: 'account', label: 'Your account', icon: IconUser },
 ]
 
 const Scroll = ({ children }: { children: ReactNode }) => <div className="kx-page-scroll">{children}</div>
@@ -59,7 +84,15 @@ export default function App() {
         </Route>
         <Route path="cluster" element={<Scroll><Cluster /></Scroll>} />
         <Route path="monitor" element={<Scroll><Monitor /></Scroll>} />
-        <Route path="security" element={<Scroll><Security /></Scroll>} />
+        <Route path="security" element={<SectionLayout title="Security" base="/security" items={SECURITY} />}>
+          <Route index element={<SecurityOverview />} />
+          <Route path="users" element={<UsersPage />} />
+          <Route path="groups" element={<GroupsPage />} />
+          <Route path="rules" element={<RulesPage />} />
+          <Route path="keys" element={<KeysPage />} />
+          <Route path="audit" element={<AuditPage />} />
+          <Route path="account" element={<AccountPage />} />
+        </Route>
         <Route path="settings" element={<Scroll><Settings /></Scroll>} />
         <Route path="login" element={null} />
         <Route path="*" element={<Scroll><NotFound /></Scroll>} />

@@ -1,96 +1,955 @@
-import { IconCopy, IconKey, IconTrash } from '@tabler/icons-react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
-import { Alert, Badge, Button, Card, Col, Form, InputGroup, Row, Table } from 'react-bootstrap'
-import { api, type Permission } from '../api/client.ts'
-import { useAuth } from '../auth.tsx'
-import { Link } from 'react-router'
+// Security section: one sub-page per part, each a single view (lists scroll inside their card).
+//   /security           overview: access mode, counts, getting started
+//   /security/users     local users
+//   /security/groups    groups of users
+//   /security/rules     metric access rules, and a "test access" tool
+//   /security/keys      API keys for applications
+//   /security/audit     audit log
+//   /security/account   your own password
 
-const MODE_TEXT = {
-  passwordless: 'Anyone who can reach the server can read and write data (KairosDB behaviour).',
-  mixed: 'Open like passwordless for now; per-metric rules arrive in phase 2.',
-  authenticated: 'Every data request needs an API key or the admin password.',
-}
+import { IconCopy, IconDownload, IconKey, IconTrash } from '@tabler/icons-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type ReactNode, useMemo, useState } from 'react'
+import { Alert, Badge, Button, Card, Form, InputGroup, Table } from 'react-bootstrap'
+import { Link } from 'react-router'
+import {
+  type AccessMode,
+  type AclRule,
+  ApiError,
+  type AuditEvent,
+  type AuditOutcome,
+  type CheckSubject,
+  type Permission,
+  type User,
+  api,
+} from '../api/client.ts'
+import { useAuth } from '../auth.tsx'
+import { SubPageHeader } from '../components/SectionLayout.tsx'
+
+const errorText = (e: unknown) => (e instanceof ApiError ? e.errors.join('; ') || e.message : String(e))
 
 const PERMISSIONS: { value: Permission; label: string }[] = [
   { value: 'read', label: 'Read' },
   { value: 'write', label: 'Write' },
   { value: 'read_write', label: 'Read and write' },
 ]
+const permLabel = (p: Permission) => PERMISSIONS.find((x) => x.value === p)?.label ?? p
 
-function ApiKeys() {
+const MODE_TEXT: Record<AccessMode, { title: string; text: string; rules: string }> = {
+  passwordless: {
+    title: 'Passwordless',
+    text: 'Anyone who can reach the server can read and write every metric, like KairosDB. Only the security and admin pages need a sign-in.',
+    rules: 'Rules are kept but not enforced in passwordless mode. Switch to mixed or authenticated mode to use them.',
+  },
+  mixed: {
+    title: 'Mixed',
+    text: 'Metrics are open to everyone, except metrics named by a rule: those need a user or API key the rules allow.',
+    rules: 'A metric becomes protected as soon as any rule names it. Metrics no rule names stay open to everyone.',
+  },
+  authenticated: {
+    title: 'Authenticated',
+    text: 'Every request needs a user or an API key. Users see and write only the metrics their rules (or their groups’ rules) grant.',
+    rules: 'Nothing is allowed until a rule grants it. Administrators and unrestricted API keys can still reach every metric.',
+  },
+}
+
+/** `*` matches any run of characters, like the server's patterns. */
+function patternMatches(pattern: string, metric: string) {
+  const re = new RegExp(`^${pattern.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`)
+  return re.test(metric)
+}
+
+function Dot({ color }: { color: string }) {
+  return <span className="kx-dot d-inline-block me-1" style={{ background: color }} aria-hidden="true" />
+}
+
+/** Renders `children` for administrators only. */
+function AdminOnly({ children }: { children: ReactNode }) {
+  const auth = useAuth()
+  if (!auth.status) return null
+  if (auth.isAdmin) return <>{children}</>
+  return (
+    <div className="kx-glass kx-panel kx-empty">
+      <div className="fw-semibold" style={{ color: 'var(--kx-text)', fontSize: 16 }}>
+        This page needs an administrator
+      </div>
+      {!auth.signedIn && (
+        <Link to="/login" className="btn btn-primary mt-2">
+          Sign in
+        </Link>
+      )}
+    </div>
+  )
+}
+
+/** A table card on the left and forms stacked on the right; both scroll on their own. */
+function Split({ children, side }: { children: ReactNode; side: ReactNode }) {
+  return (
+    <div className="kx-split">
+      <Card className="kx-split-main">{children}</Card>
+      <div className="kx-split-side">{side}</div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- overview
+
+function Count({ label, value, to }: { label: string; value?: number; to: string }) {
+  return (
+    <Link to={to} className="kx-glass kx-panel text-decoration-none">
+      <div className="text-secondary small text-uppercase">{label}</div>
+      <div className="kx-display kx-num" style={{ fontSize: 30, color: 'var(--kx-text)' }}>
+        {value ?? '–'}
+      </div>
+    </Link>
+  )
+}
+
+export function SecurityOverview() {
+  const auth = useAuth()
+  const admin = auth.isAdmin
+  const users = useQuery({ queryKey: ['users'], queryFn: api.users, enabled: admin })
+  const groups = useQuery({ queryKey: ['groups'], queryFn: api.groups, enabled: admin })
+  const rules = useQuery({ queryKey: ['rules'], queryFn: api.rules, enabled: admin })
+  const keys = useQuery({ queryKey: ['apikeys'], queryFn: api.apiKeys, enabled: admin })
+  if (!auth.status) return null
+  const mode = MODE_TEXT[auth.status.access_mode]
+  return (
+    <>
+      <SubPageHeader title="Security">Who may sign in, and who may read or write which metrics.</SubPageHeader>
+      <Card className="mb-3">
+        <Card.Body>
+          <div className="text-secondary small text-uppercase">Access mode</div>
+          <div className="h3 mb-1">{mode.title}</div>
+          <div className="text-secondary">
+            {mode.text} Change it with <code>access_mode</code> in the <code>[security]</code> section of the
+            configuration.
+          </div>
+        </Card.Body>
+      </Card>
+      {admin ? (
+        <>
+          <div className="kx-sec-counts mb-3">
+            <Count label="Users" value={users.data?.length} to="/security/users" />
+            <Count label="Groups" value={groups.data?.length} to="/security/groups" />
+            <Count label="Access rules" value={rules.data?.length} to="/security/rules" />
+            <Count label="API keys" value={keys.data?.length} to="/security/keys" />
+          </div>
+          <Card>
+            <Card.Header>
+              <Card.Title>Getting started</Card.Title>
+            </Card.Header>
+            <Card.Body>
+              <ol className="mb-0">
+                <li>
+                  <Link to="/security/groups">Create groups</Link> for teams that need the same metrics, such as
+                  “operators” or “finance”.
+                </li>
+                <li>
+                  <Link to="/security/users">Add users</Link> and put them in groups. Make someone an administrator
+                  only if they manage KairoX itself.
+                </li>
+                <li>
+                  <Link to="/security/rules">Add access rules</Link>: a group or user, the metrics (
+                  <code>plant1.*</code>), and read, write or both. Use “Test access” to check the result.
+                </li>
+                <li>
+                  Give applications and collectors an <Link to="/security/keys">API key</Link>, limited to the metrics
+                  they write.
+                </li>
+                <li>
+                  Every change and every refused request is in the <Link to="/security/audit">audit log</Link>.
+                </li>
+              </ol>
+            </Card.Body>
+          </Card>
+        </>
+      ) : (
+        <Card>
+          <Card.Body>
+            {auth.signedIn ? (
+              <>
+                You are signed in as <strong>{auth.userName}</strong>.{' '}
+                <Link to="/security/account">Change your password</Link>.
+              </>
+            ) : (
+              <>
+                <Link to="/login">Sign in</Link> as an administrator to manage users, groups, access rules and API
+                keys.
+              </>
+            )}
+          </Card.Body>
+        </Card>
+      )}
+    </>
+  )
+}
+
+// ---------------------------------------------------------------- users
+
+function GroupPicker({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+  const groups = useQuery({ queryKey: ['groups'], queryFn: api.groups })
+  if (groups.data?.length === 0)
+    return (
+      <div className="text-secondary small">
+        No groups yet. <Link to="/security/groups">Create one</Link> first.
+      </div>
+    )
+  return (
+    <div className="kx-checklist">
+      {groups.data?.map((g) => (
+        <Form.Check
+          key={g.name}
+          id={`grp-${g.name}`}
+          label={
+            <>
+              {g.name}
+              {g.description && <span className="text-secondary small"> · {g.description}</span>}
+            </>
+          }
+          checked={value.includes(g.name)}
+          onChange={(e) => onChange(e.target.checked ? [...value, g.name] : value.filter((x) => x !== g.name))}
+        />
+      ))}
+    </div>
+  )
+}
+
+function useRefreshAccounts() {
   const client = useQueryClient()
-  const keys = useQuery({ queryKey: ['apikeys'], queryFn: api.apiKeys })
+  return () => Promise.all(['users', 'groups', 'rules'].map((k) => client.invalidateQueries({ queryKey: [k] })))
+}
+
+function NewUserForm() {
+  const refresh = useRefreshAccounts()
   const [name, setName] = useState('')
-  const [permission, setPermission] = useState<Permission>('write')
-  const [secret, setSecret] = useState<{ name: string; value: string } | null>(null)
-  const [copied, setCopied] = useState(false)
+  const [password, setPassword] = useState('')
+  const [admin, setAdmin] = useState(false)
+  const [groups, setGroups] = useState<string[]>([])
   const create = useMutation({
-    mutationFn: () => api.createApiKey(name.trim(), permission),
-    onSuccess: (r) => {
-      setSecret({ name: r.key.name, value: r.secret })
-      setCopied(false)
+    mutationFn: () => api.createUser({ name: name.trim(), password, admin, groups }),
+    onSuccess: () => {
       setName('')
-      return client.invalidateQueries({ queryKey: ['apikeys'] })
+      setPassword('')
+      setAdmin(false)
+      setGroups([])
+      return refresh()
     },
   })
-  const revoke = useMutation({
-    mutationFn: api.revokeApiKey,
-    onSuccess: () => client.invalidateQueries({ queryKey: ['apikeys'] }),
-  })
-
   return (
-    <Card className="mb-3">
+    <Card>
       <Card.Header>
-        <Card.Title>
-          <IconKey size={18} className="me-1" />
-          API keys
-        </Card.Title>
+        <Card.Title>New user</Card.Title>
       </Card.Header>
       <Card.Body>
-        <p className="text-secondary">
-          Send a key as <code>Authorization: Bearer &lt;key&gt;</code> or as the password of HTTP Basic auth.
-          KairoX stores only a hash: copy the key when it is shown.
-        </p>
         <Form
           onSubmit={(e) => {
             e.preventDefault()
             create.mutate()
           }}
         >
-          <Row className="g-2 align-items-end">
-            <Col md={5}>
-              <Form.Label>Name</Form.Label>
-              <Form.Control
-                value={name}
-                maxLength={100}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. collectd on web-01"
-                required
-              />
-            </Col>
-            <Col md={4}>
-              <Form.Label>Permission</Form.Label>
-              <Form.Select value={permission} onChange={(e) => setPermission(e.target.value as Permission)}>
-                {PERMISSIONS.map((p) => (
-                  <option key={p.value} value={p.value}>
-                    {p.label}
+          <Form.Group className="mb-2" controlId="nu-name">
+            <Form.Label>User name</Form.Label>
+            <Form.Control
+              value={name}
+              onChange={(e) => setName(e.target.value.toLowerCase())}
+              placeholder="e.g. jane.doe"
+              pattern="[a-z0-9][a-z0-9._\-]{0,63}"
+              title="Lowercase letters, digits, '.', '_' or '-'"
+              autoComplete="off"
+              required
+            />
+          </Form.Group>
+          <Form.Group className="mb-2" controlId="nu-pass">
+            <Form.Label>Password (12+ characters)</Form.Label>
+            <Form.Control
+              type="password"
+              value={password}
+              minLength={12}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="new-password"
+              required
+            />
+          </Form.Group>
+          <Form.Label className="mb-1">Groups</Form.Label>
+          <GroupPicker value={groups} onChange={setGroups} />
+          <Form.Check
+            type="switch"
+            id="nu-admin"
+            className="mt-2"
+            label="Administrator (may do everything, including this page)"
+            checked={admin}
+            onChange={(e) => setAdmin(e.target.checked)}
+          />
+          <Button type="submit" className="w-100 mt-3" disabled={create.isPending}>
+            Create user
+          </Button>
+          {create.isError && (
+            <Alert variant="danger" className="mt-2 mb-0">
+              {errorText(create.error)}
+            </Alert>
+          )}
+          {create.isSuccess && (
+            <Alert variant="success" className="mt-2 mb-0">
+              User {create.data.name} created. Give them the password; they can change it under their account.
+            </Alert>
+          )}
+        </Form>
+      </Card.Body>
+    </Card>
+  )
+}
+
+function EditUserForm({ user, onClose }: { user: User; onClose: () => void }) {
+  const refresh = useRefreshAccounts()
+  const auth = useAuth()
+  const [admin, setAdmin] = useState(user.admin)
+  const [disabled, setDisabled] = useState(user.disabled)
+  const [groups, setGroups] = useState<string[]>(user.groups)
+  const [password, setPassword] = useState('')
+  const save = useMutation({
+    mutationFn: () => api.updateUser(user.name, { admin, disabled, groups, password: password || undefined }),
+    onSuccess: () => {
+      setPassword('')
+      return refresh()
+    },
+  })
+  const remove = useMutation({
+    mutationFn: () => api.deleteUser(user.name),
+    onSuccess: async () => {
+      await refresh()
+      onClose()
+    },
+  })
+  const self = auth.userName === user.name
+  return (
+    <Card>
+      <Card.Header className="d-flex justify-content-between align-items-center">
+        <Card.Title className="mb-0">{user.name}</Card.Title>
+        <Button size="sm" variant="link" onClick={onClose}>
+          New user instead
+        </Button>
+      </Card.Header>
+      <Card.Body>
+        <Form
+          onSubmit={(e) => {
+            e.preventDefault()
+            save.mutate()
+          }}
+        >
+          <Form.Label className="mb-1">Groups</Form.Label>
+          <GroupPicker value={groups} onChange={setGroups} />
+          <Form.Check
+            type="switch"
+            id="eu-admin"
+            className="mt-2"
+            label="Administrator"
+            checked={admin}
+            disabled={self}
+            onChange={(e) => setAdmin(e.target.checked)}
+          />
+          <Form.Check
+            type="switch"
+            id="eu-disabled"
+            label="Disabled (cannot sign in; signed out at once)"
+            checked={disabled}
+            disabled={self}
+            onChange={(e) => setDisabled(e.target.checked)}
+          />
+          <Form.Group className="mt-2" controlId="eu-pass">
+            <Form.Label>Reset password (leave empty to keep)</Form.Label>
+            <Form.Control
+              type="password"
+              value={password}
+              minLength={12}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="new-password"
+            />
+          </Form.Group>
+          <div className="d-flex gap-2 mt-3">
+            <Button type="submit" className="flex-fill" disabled={save.isPending}>
+              Save
+            </Button>
+            <Button
+              variant="outline-danger"
+              disabled={remove.isPending || self}
+              onClick={() => {
+                if (confirm(`Delete the user "${user.name}" and the access rules for them? This cannot be undone.`))
+                  remove.mutate()
+              }}
+            >
+              <IconTrash size={16} className="me-1" />
+              Delete
+            </Button>
+          </div>
+          {(save.isError || remove.isError) && (
+            <Alert variant="danger" className="mt-2 mb-0">
+              {errorText(save.error ?? remove.error)}
+            </Alert>
+          )}
+          {save.isSuccess && (
+            <Alert variant="success" className="mt-2 mb-0">
+              Saved.
+            </Alert>
+          )}
+        </Form>
+      </Card.Body>
+    </Card>
+  )
+}
+
+export function UsersPage() {
+  const users = useQuery({ queryKey: ['users'], queryFn: api.users })
+  const [selected, setSelected] = useState<string | null>(null)
+  const user = users.data?.find((u) => u.name === selected)
+  return (
+    <AdminOnly>
+      <SubPageHeader title="Users">
+        People who sign in with a user name and password. Click a user to change them. The built-in{' '}
+        <code>admin</code> account is not listed.
+      </SubPageHeader>
+      <Split
+        side={user ? <EditUserForm key={user.name} user={user} onClose={() => setSelected(null)} /> : <NewUserForm />}
+      >
+        <Table responsive hover className="card-table table-vcenter mb-0">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Role</th>
+              <th>Groups</th>
+              <th>Status</th>
+              <th>Created</th>
+            </tr>
+          </thead>
+          <tbody>
+            {users.data?.length === 0 && (
+              <tr>
+                <td colSpan={5} className="text-secondary">
+                  No users yet. Create the first one on the right.
+                </td>
+              </tr>
+            )}
+            {users.data?.map((u) => (
+              <tr
+                key={u.name}
+                onClick={() => setSelected(u.name)}
+                className={u.name === selected ? 'table-active' : undefined}
+                style={{ cursor: 'pointer' }}
+              >
+                <td className="fw-semibold">{u.name}</td>
+                <td>{u.admin ? <Badge bg="primary-lt">Administrator</Badge> : 'User'}</td>
+                <td className="text-secondary">{u.groups.join(', ') || '–'}</td>
+                <td>
+                  <Dot color={u.disabled ? 'var(--kx-bad)' : 'var(--kx-ok)'} />
+                  {u.disabled ? 'Disabled' : 'Active'}
+                </td>
+                <td className="text-secondary">{new Date(u.created).toLocaleDateString()}</td>
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+      </Split>
+    </AdminOnly>
+  )
+}
+
+// ---------------------------------------------------------------- groups
+
+export function GroupsPage() {
+  const refresh = useRefreshAccounts()
+  const groups = useQuery({ queryKey: ['groups'], queryFn: api.groups })
+  const [name, setName] = useState('')
+  const [description, setDescription] = useState('')
+  const create = useMutation({
+    mutationFn: () => api.createGroup(name.trim(), description.trim()),
+    onSuccess: () => {
+      setName('')
+      setDescription('')
+      return refresh()
+    },
+  })
+  const remove = useMutation({ mutationFn: api.deleteGroup, onSuccess: refresh })
+  return (
+    <AdminOnly>
+      <SubPageHeader title="Groups">
+        Give a group access once, and every member gets it. Add people to groups on the Users page.
+      </SubPageHeader>
+      <Split
+        side={
+          <Card>
+            <Card.Header>
+              <Card.Title>New group</Card.Title>
+            </Card.Header>
+            <Card.Body>
+              <Form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  create.mutate()
+                }}
+              >
+                <Form.Group className="mb-2" controlId="ng-name">
+                  <Form.Label>Name</Form.Label>
+                  <Form.Control
+                    value={name}
+                    onChange={(e) => setName(e.target.value.toLowerCase())}
+                    placeholder="e.g. operators"
+                    pattern="[a-z0-9][a-z0-9._\-]{0,63}"
+                    title="Lowercase letters, digits, '.', '_' or '-'"
+                    required
+                  />
+                </Form.Group>
+                <Form.Group className="mb-2" controlId="ng-desc">
+                  <Form.Label>Description (optional)</Form.Label>
+                  <Form.Control
+                    value={description}
+                    maxLength={500}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="e.g. Line 1 operators"
+                  />
+                </Form.Group>
+                <Button type="submit" className="w-100 mt-2" disabled={create.isPending}>
+                  Create group
+                </Button>
+                {(create.isError || remove.isError) && (
+                  <Alert variant="danger" className="mt-2 mb-0">
+                    {errorText(create.error ?? remove.error)}
+                  </Alert>
+                )}
+              </Form>
+            </Card.Body>
+          </Card>
+        }
+      >
+        <Table responsive className="card-table table-vcenter mb-0">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Description</th>
+              <th>Members</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {groups.data?.length === 0 && (
+              <tr>
+                <td colSpan={4} className="text-secondary">
+                  No groups yet.
+                </td>
+              </tr>
+            )}
+            {groups.data?.map((g) => (
+              <tr key={g.name}>
+                <td className="fw-semibold">{g.name}</td>
+                <td className="text-secondary">{g.description || '–'}</td>
+                <td>
+                  {g.members?.length ? (
+                    <span title={g.members.join(', ')}>
+                      {g.members.length} ·{' '}
+                      <span className="text-secondary">
+                        {g.members.slice(0, 4).join(', ')}
+                        {g.members.length > 4 && '…'}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="text-secondary">none</span>
+                  )}
+                </td>
+                <td className="text-end">
+                  <Button
+                    size="sm"
+                    variant="outline-danger"
+                    disabled={remove.isPending}
+                    onClick={() => {
+                      if (
+                        confirm(
+                          `Delete the group "${g.name}"? Its access rules are deleted and its ${g.members?.length ?? 0} members lose what it gave them.`,
+                        )
+                      )
+                        remove.mutate(g.name)
+                    }}
+                  >
+                    <IconTrash size={16} className="me-1" />
+                    Delete
+                  </Button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+      </Split>
+    </AdminOnly>
+  )
+}
+
+// ---------------------------------------------------------------- rules
+
+function AddRule({ metrics }: { metrics: string[] }) {
+  const client = useQueryClient()
+  const users = useQuery({ queryKey: ['users'], queryFn: api.users })
+  const groups = useQuery({ queryKey: ['groups'], queryFn: api.groups })
+  const [who, setWho] = useState('')
+  const [pattern, setPattern] = useState('')
+  const [permission, setPermission] = useState<Permission>('read')
+  const matching = useMemo(() => {
+    const p = pattern.trim()
+    return p ? metrics.filter((m) => patternMatches(p, m)) : []
+  }, [pattern, metrics])
+  const create = useMutation({
+    mutationFn: () => {
+      const [kind, name] = who.split(':', 2) as ['user' | 'group', string]
+      return api.createRule({ subject: { kind, name }, pattern: pattern.trim(), permission })
+    },
+    onSuccess: () => {
+      setPattern('')
+      return client.invalidateQueries({ queryKey: ['rules'] })
+    },
+  })
+  return (
+    <Card>
+      <Card.Header>
+        <Card.Title>Add a rule</Card.Title>
+      </Card.Header>
+      <Card.Body>
+        <Form
+          onSubmit={(e) => {
+            e.preventDefault()
+            create.mutate()
+          }}
+        >
+          <Form.Group className="mb-2" controlId="ar-who">
+            <Form.Label>Who</Form.Label>
+            <Form.Select value={who} onChange={(e) => setWho(e.target.value)} required>
+              <option value="">Choose a group or user…</option>
+              <optgroup label="Groups">
+                {groups.data?.map((g) => (
+                  <option key={g.name} value={`group:${g.name}`}>
+                    {g.name}
                   </option>
                 ))}
-              </Form.Select>
-            </Col>
-            <Col md={3}>
-              <Button type="submit" className="w-100" disabled={create.isPending || !name.trim()}>
-                Create key
-              </Button>
-            </Col>
-          </Row>
+              </optgroup>
+              <optgroup label="Users">
+                {users.data?.map((u) => (
+                  <option key={u.name} value={`user:${u.name}`}>
+                    {u.name}
+                  </option>
+                ))}
+              </optgroup>
+            </Form.Select>
+          </Form.Group>
+          <Form.Group className="mb-2" controlId="ar-pattern">
+            <Form.Label>Metrics</Form.Label>
+            <Form.Control
+              value={pattern}
+              onChange={(e) => setPattern(e.target.value)}
+              placeholder="e.g. plant1.*"
+              list="kx-metric-names"
+              required
+            />
+            <Form.Text>
+              An exact name (<code>boiler.temp</code>), a prefix (<code>boiler.*</code>) or any pattern with{' '}
+              <code>*</code> (<code>*.temp</code>).
+              {pattern.trim() && (
+                <>
+                  {' '}
+                  Matches <strong>{matching.length}</strong> existing metric{matching.length === 1 ? '' : 's'}
+                  {matching.length > 0 && `: ${matching.slice(0, 3).join(', ')}${matching.length > 3 ? '…' : ''}`}.
+                </>
+              )}
+            </Form.Text>
+          </Form.Group>
+          <Form.Group className="mb-2" controlId="ar-perm">
+            <Form.Label>May</Form.Label>
+            <Form.Select value={permission} onChange={(e) => setPermission(e.target.value as Permission)}>
+              {PERMISSIONS.map((p) => (
+                <option key={p.value} value={p.value}>
+                  {p.label}
+                </option>
+              ))}
+            </Form.Select>
+          </Form.Group>
+          <Button type="submit" className="w-100 mt-2" disabled={create.isPending}>
+            Add rule
+          </Button>
+          {create.isError && (
+            <Alert variant="danger" className="mt-2 mb-0">
+              {errorText(create.error)}
+            </Alert>
+          )}
         </Form>
-        {create.isError && <Alert variant="danger" className="mt-3">{create.error.message}</Alert>}
+      </Card.Body>
+    </Card>
+  )
+}
+
+function Verdict({ label, ok }: { label: string; ok: boolean }) {
+  return (
+    <span className="me-3">
+      <Dot color={ok ? 'var(--kx-ok)' : 'var(--kx-bad)'} />
+      {label}: <strong>{ok ? 'allowed' : 'refused'}</strong>
+    </span>
+  )
+}
+
+function TestAccess() {
+  const users = useQuery({ queryKey: ['users'], queryFn: api.users })
+  const keys = useQuery({ queryKey: ['apikeys'], queryFn: api.apiKeys })
+  const [who, setWho] = useState('anonymous:')
+  const [metric, setMetric] = useState('')
+  const check = useMutation({
+    mutationFn: () => {
+      const [kind, name] = who.split(':', 2) as [CheckSubject['kind'], string]
+      return api.checkAccess(kind === 'anonymous' ? { kind } : { kind, name }, metric.trim())
+    },
+  })
+  return (
+    <Card>
+      <Card.Header>
+        <Card.Title>Test access</Card.Title>
+      </Card.Header>
+      <Card.Body>
+        <Form
+          onSubmit={(e) => {
+            e.preventDefault()
+            check.mutate()
+          }}
+        >
+          <Form.Select className="mb-2" value={who} onChange={(e) => setWho(e.target.value)} aria-label="Who">
+            <option value="anonymous:">Anyone (not signed in)</option>
+            <optgroup label="Users">
+              {users.data?.map((u) => (
+                <option key={u.name} value={`user:${u.name}`}>
+                  {u.name}
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="API keys">
+              {keys.data?.map((k) => (
+                <option key={k.id} value={`api_key:${k.id}`}>
+                  {k.name}
+                </option>
+              ))}
+            </optgroup>
+          </Form.Select>
+          <InputGroup>
+            <Form.Control
+              value={metric}
+              onChange={(e) => setMetric(e.target.value)}
+              placeholder="a metric name"
+              list="kx-metric-names"
+              aria-label="Metric"
+              required
+            />
+            <Button type="submit" variant="outline-primary" disabled={check.isPending}>
+              Check
+            </Button>
+          </InputGroup>
+        </Form>
+        {check.data && (
+          <div className="mt-2">
+            <Verdict label="Read" ok={check.data.read} />
+            <Verdict label="Write" ok={check.data.write} />
+            <div className="text-secondary small mt-1">{check.data.reason}</div>
+          </div>
+        )}
+        {check.isError && (
+          <Alert variant="danger" className="mt-2 mb-0">
+            {errorText(check.error)}
+          </Alert>
+        )}
+      </Card.Body>
+    </Card>
+  )
+}
+
+const subjectText = (r: AclRule) => (
+  <>
+    <Badge bg={r.subject.kind === 'group' ? 'azure-lt' : 'secondary-lt'} className="me-1">
+      {r.subject.kind}
+    </Badge>
+    {r.subject.name}
+  </>
+)
+
+export function RulesPage() {
+  const client = useQueryClient()
+  const auth = useAuth()
+  const rules = useQuery({ queryKey: ['rules'], queryFn: api.rules })
+  const names = useQuery({ queryKey: ['metricnames'], queryFn: () => api.metricNames(), staleTime: 60_000 })
+  const remove = useMutation({
+    mutationFn: api.deleteRule,
+    onSuccess: () => client.invalidateQueries({ queryKey: ['rules'] }),
+  })
+  const mode = auth.status?.access_mode
+  return (
+    <AdminOnly>
+      <SubPageHeader title="Metric access">{mode && MODE_TEXT[mode].rules}</SubPageHeader>
+      <datalist id="kx-metric-names">
+        {names.data?.slice(0, 500).map((n) => (
+          <option key={n} value={n} />
+        ))}
+      </datalist>
+      <Split
+        side={
+          <>
+            <AddRule metrics={names.data ?? []} />
+            <TestAccess />
+          </>
+        }
+      >
+        <Table responsive className="card-table table-vcenter mb-0">
+          <thead>
+            <tr>
+              <th>Who</th>
+              <th>Metrics</th>
+              <th>May</th>
+              <th>Added</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {rules.data?.length === 0 && (
+              <tr>
+                <td colSpan={5} className="text-secondary">
+                  No rules yet. Add one on the right.
+                </td>
+              </tr>
+            )}
+            {rules.data?.map((r) => (
+              <tr key={r.id}>
+                <td>{subjectText(r)}</td>
+                <td className="font-monospace">{r.pattern}</td>
+                <td>{permLabel(r.permission)}</td>
+                <td className="text-secondary">{new Date(r.created).toLocaleDateString()}</td>
+                <td className="text-end">
+                  <Button
+                    size="sm"
+                    variant="outline-danger"
+                    disabled={remove.isPending}
+                    onClick={() => {
+                      if (confirm(`Delete the rule for ${r.subject.kind} ${r.subject.name} on ${r.pattern}?`))
+                        remove.mutate(r.id)
+                    }}
+                  >
+                    <IconTrash size={16} className="me-1" />
+                    Delete
+                  </Button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+      </Split>
+    </AdminOnly>
+  )
+}
+
+// ---------------------------------------------------------------- API keys
+
+function NewKeyForm() {
+  const client = useQueryClient()
+  const [name, setName] = useState('')
+  const [permission, setPermission] = useState<Permission>('write')
+  const [limited, setLimited] = useState(false)
+  const [patterns, setPatterns] = useState('')
+  const [secret, setSecret] = useState<{ name: string; value: string } | null>(null)
+  const [copied, setCopied] = useState(false)
+  const create = useMutation({
+    mutationFn: () =>
+      api.createApiKey(
+        name.trim(),
+        permission,
+        limited
+          ? patterns
+              .split(/[\n,]/)
+              .map((p) => p.trim())
+              .filter(Boolean)
+          : [],
+      ),
+    onSuccess: (r) => {
+      setSecret({ name: r.key.name, value: r.secret })
+      setCopied(false)
+      setName('')
+      setPatterns('')
+      return client.invalidateQueries({ queryKey: ['apikeys'] })
+    },
+  })
+  return (
+    <Card>
+      <Card.Header>
+        <Card.Title>
+          <IconKey size={18} className="me-1" />
+          New API key
+        </Card.Title>
+      </Card.Header>
+      <Card.Body>
+        <Form
+          onSubmit={(e) => {
+            e.preventDefault()
+            create.mutate()
+          }}
+        >
+          <Form.Group className="mb-2" controlId="nk-name">
+            <Form.Label>Name</Form.Label>
+            <Form.Control
+              value={name}
+              maxLength={100}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. collector on line 1"
+              required
+            />
+          </Form.Group>
+          <Form.Group className="mb-2" controlId="nk-perm">
+            <Form.Label>May</Form.Label>
+            <Form.Select value={permission} onChange={(e) => setPermission(e.target.value as Permission)}>
+              {PERMISSIONS.map((p) => (
+                <option key={p.value} value={p.value}>
+                  {p.label}
+                </option>
+              ))}
+            </Form.Select>
+          </Form.Group>
+          <Form.Label className="mb-1">Metrics</Form.Label>
+          <Form.Check
+            type="radio"
+            id="nk-all"
+            name="nk-scope"
+            label="All metrics"
+            checked={!limited}
+            onChange={() => setLimited(false)}
+          />
+          <Form.Check
+            type="radio"
+            id="nk-some"
+            name="nk-scope"
+            label="Only metrics matching (recommended for collectors)"
+            checked={limited}
+            onChange={() => setLimited(true)}
+          />
+          {limited && (
+            <Form.Control
+              as="textarea"
+              rows={3}
+              className="font-monospace mt-1"
+              value={patterns}
+              onChange={(e) => setPatterns(e.target.value)}
+              placeholder={'plant1.line1.*\nplant1.energy'}
+              aria-label="Metric patterns, one per line"
+              required
+            />
+          )}
+          <Button type="submit" className="w-100 mt-3" disabled={create.isPending || !name.trim()}>
+            Create key
+          </Button>
+        </Form>
+        {create.isError && (
+          <Alert variant="danger" className="mt-2 mb-0">
+            {errorText(create.error)}
+          </Alert>
+        )}
         {secret && (
-          <Alert variant="success" className="mt-3" dismissible onClose={() => setSecret(null)}>
+          <Alert variant="success" className="mt-2 mb-0" dismissible onClose={() => setSecret(null)}>
             <div className="mb-2">
-              Key <strong>{secret.name}</strong> created. It is shown only once.
+              Key <strong>{secret.name}</strong> created. Copy it now: it is shown only once.
             </div>
             <InputGroup>
               <Form.Control readOnly value={secret.value} className="font-monospace" onFocus={(e) => e.target.select()} />
@@ -105,54 +964,291 @@ function ApiKeys() {
           </Alert>
         )}
       </Card.Body>
-      <Table responsive className="card-table table-vcenter mb-0">
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Id</th>
-            <th>Permission</th>
-            <th>Created</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {keys.data?.length === 0 && (
-            <tr>
-              <td colSpan={5} className="text-secondary">
-                No API keys yet.
-              </td>
-            </tr>
-          )}
-          {keys.data?.map((k) => (
-            <tr key={k.id}>
-              <td>{k.name}</td>
-              <td className="font-monospace text-secondary">{k.id}</td>
-              <td>
-                <Badge bg="secondary-lt">{PERMISSIONS.find((p) => p.value === k.permission)?.label}</Badge>
-              </td>
-              <td>{new Date(k.created).toLocaleString()}</td>
-              <td className="text-end">
-                <Button
-                  size="sm"
-                  variant="ghost-danger"
-                  disabled={revoke.isPending}
-                  onClick={() => {
-                    if (confirm(`Revoke the key "${k.name}"? Clients using it stop working at once.`)) revoke.mutate(k.id)
-                  }}
-                >
-                  <IconTrash size={16} className="me-1" />
-                  Revoke
-                </Button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </Table>
     </Card>
   )
 }
 
-function ChangePassword() {
+export function KeysPage() {
+  const client = useQueryClient()
+  const keys = useQuery({ queryKey: ['apikeys'], queryFn: api.apiKeys })
+  const revoke = useMutation({
+    mutationFn: api.revokeApiKey,
+    onSuccess: () => client.invalidateQueries({ queryKey: ['apikeys'] }),
+  })
+  return (
+    <AdminOnly>
+      <SubPageHeader title="API keys">
+        For applications and collectors. Send a key as <code>Authorization: Bearer &lt;key&gt;</code> or as the
+        password of HTTP Basic auth.
+      </SubPageHeader>
+      <Split side={<NewKeyForm />}>
+        <Table responsive className="card-table table-vcenter mb-0">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>May</th>
+              <th>Metrics</th>
+              <th>Created</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {keys.data?.length === 0 && (
+              <tr>
+                <td colSpan={5} className="text-secondary">
+                  No API keys yet.
+                </td>
+              </tr>
+            )}
+            {keys.data?.map((k) => (
+              <tr key={k.id}>
+                <td>
+                  <div className="fw-semibold">{k.name}</div>
+                  <div className="font-monospace text-secondary small">{k.id}</div>
+                </td>
+                <td>{permLabel(k.permission)}</td>
+                <td className="font-monospace small">
+                  {k.metrics.length ? k.metrics.join(', ') : <span className="text-secondary">all metrics</span>}
+                </td>
+                <td className="text-secondary">{new Date(k.created).toLocaleDateString()}</td>
+                <td className="text-end">
+                  <Button
+                    size="sm"
+                    variant="outline-danger"
+                    disabled={revoke.isPending}
+                    onClick={() => {
+                      if (confirm(`Revoke the key "${k.name}"? Clients using it stop working at once.`))
+                        revoke.mutate(k.id)
+                    }}
+                  >
+                    <IconTrash size={16} className="me-1" />
+                    Revoke
+                  </Button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+      </Split>
+    </AdminOnly>
+  )
+}
+
+// ---------------------------------------------------------------- audit log
+
+const ACTIONS: Record<string, string> = {
+  'auth.login': 'Signed in',
+  'auth.logout': 'Signed out',
+  'auth.setup': 'Set the admin password',
+  'auth.password': 'Changed own password',
+  'auth.failed': 'Bad credentials',
+  'access.denied': 'Refused request',
+  'user.create': 'Created user',
+  'user.update': 'Changed user',
+  'user.delete': 'Deleted user',
+  'group.create': 'Created group',
+  'group.update': 'Changed group',
+  'group.delete': 'Deleted group',
+  'acl.create': 'Added access rule',
+  'acl.delete': 'Deleted access rule',
+  'apikey.create': 'Created API key',
+  'apikey.revoke': 'Revoked API key',
+  'metric.delete': 'Deleted metric',
+  'datapoints.delete': 'Deleted data points',
+  'job.submit': 'Started job',
+  'job.import': 'Started import',
+  'job.cancel': 'Cancelled job',
+  'job.delete': 'Deleted job',
+  'schedule.create': 'Created schedule',
+  'schedule.delete': 'Deleted schedule',
+  'schedule.run': 'Ran schedule',
+  'rollup.create': 'Created roll-up',
+  'rollup.update': 'Changed roll-up',
+  'rollup.delete': 'Deleted roll-up',
+  'rollup.run': 'Ran roll-up',
+  'query.kill': 'Stopped query',
+  'config.restore': 'Restored configuration',
+}
+
+const CATEGORIES: { value: string; label: string }[] = [
+  { value: '', label: 'Everything' },
+  { value: 'auth.', label: 'Sign-ins and passwords' },
+  { value: 'access.denied', label: 'Refused requests' },
+  { value: 'user.', label: 'Users' },
+  { value: 'group.', label: 'Groups' },
+  { value: 'acl.', label: 'Access rules' },
+  { value: 'apikey.', label: 'API keys' },
+  { value: 'metric.', label: 'Deleted metrics' },
+  { value: 'datapoints.', label: 'Deleted data points' },
+  { value: 'job.', label: 'Jobs' },
+  { value: 'schedule.', label: 'Schedules' },
+  { value: 'rollup.', label: 'Roll-ups' },
+  { value: 'config.', label: 'Configuration restore' },
+]
+
+const PERIODS = [
+  { value: 1, label: 'Last 24 hours' },
+  { value: 7, label: 'Last 7 days' },
+  { value: 30, label: 'Last 30 days' },
+  { value: 90, label: 'Last 90 days' },
+  { value: 365, label: 'Last year' },
+]
+
+const OUTCOME: Record<AuditOutcome, { label: string; color: string }> = {
+  ok: { label: 'Done', color: 'var(--kx-ok)' },
+  denied: { label: 'Refused', color: 'var(--kx-bad)' },
+  failed: { label: 'Failed', color: 'var(--kx-warn)' },
+}
+
+const LIMIT = 2000
+
+const showActor = (a: string) =>
+  a.startsWith('user:') ? a.slice(5) : a.startsWith('api_key:') ? `key ${a.slice(8)}` : a
+
+/** "bob" means the user bob; "admin", "anonymous" and "api_key:..." are taken as they are. */
+const actorFilter = (who: string) =>
+  !who ? undefined : who.includes(':') || who === 'admin' || who === 'anonymous' ? who : `user:${who}`
+
+function csv(events: AuditEvent[]) {
+  const cell = (v: string) => `"${v.replace(/"/g, '""')}"`
+  const head = ['time', 'actor', 'action', 'target', 'outcome', 'detail', 'source']
+  const rows = events.map((e) =>
+    [new Date(e.time).toISOString(), e.actor, e.action, e.target, e.outcome, e.detail, e.source].map(cell).join(','),
+  )
+  return [head.join(','), ...rows].join('\r\n')
+}
+
+export function AuditPage() {
+  const [days, setDays] = useState(7)
+  const [action, setAction] = useState('')
+  const [outcome, setOutcome] = useState<AuditOutcome | ''>('')
+  const [who, setWho] = useState('')
+  const actor = actorFilter(who.trim())
+  const events = useQuery({
+    queryKey: ['audit', days, action, outcome, actor],
+    queryFn: () => api.audit({ from: Date.now() - days * 86_400_000, limit: LIMIT, action, outcome, actor }),
+    refetchInterval: 30_000,
+  })
+  const download = () => {
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([csv(events.data ?? [])], { type: 'text/csv' }))
+    a.download = `kairox-audit-${new Date().toISOString().slice(0, 10)}.csv`
+    a.click()
+    URL.revokeObjectURL(a.href)
+  }
+  return (
+    <AdminOnly>
+      <SubPageHeader title="Audit log">
+        Every change to security, data deletions, jobs, roll-ups and settings, every sign-in, and refused requests.
+      </SubPageHeader>
+      <Card>
+        <Card.Header className="d-flex flex-wrap gap-2 align-items-center">
+          <Form.Select
+            size="sm"
+            style={{ width: 160 }}
+            value={days}
+            onChange={(e) => setDays(Number(e.target.value))}
+            aria-label="Period"
+          >
+            {PERIODS.map((p) => (
+              <option key={p.value} value={p.value}>
+                {p.label}
+              </option>
+            ))}
+          </Form.Select>
+          <Form.Select
+            size="sm"
+            style={{ width: 210 }}
+            value={action}
+            onChange={(e) => setAction(e.target.value)}
+            aria-label="What"
+          >
+            {CATEGORIES.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </Form.Select>
+          <Form.Select
+            size="sm"
+            style={{ width: 140 }}
+            value={outcome}
+            onChange={(e) => setOutcome(e.target.value as AuditOutcome | '')}
+            aria-label="Result"
+          >
+            <option value="">Any result</option>
+            <option value="ok">Done</option>
+            <option value="denied">Refused</option>
+            <option value="failed">Failed</option>
+          </Form.Select>
+          <Form.Control
+            size="sm"
+            style={{ width: 170 }}
+            value={who}
+            onChange={(e) => setWho(e.target.value)}
+            placeholder="Who (user name)"
+            aria-label="Who"
+          />
+          <span className="text-secondary small ms-auto">
+            {events.data && `${events.data.length}${events.data.length >= LIMIT ? '+' : ''} events`}
+          </span>
+          <Button size="sm" variant="outline-secondary" onClick={download} disabled={!events.data?.length}>
+            <IconDownload size={16} className="me-1" />
+            Download CSV
+          </Button>
+        </Card.Header>
+        <Table responsive className="card-table table-vcenter mb-0 small">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Who</th>
+              <th>What</th>
+              <th>On</th>
+              <th>Result</th>
+              <th>Details</th>
+              <th>From</th>
+            </tr>
+          </thead>
+          <tbody>
+            {events.data?.length === 0 && (
+              <tr>
+                <td colSpan={7} className="text-secondary">
+                  Nothing recorded for this filter.
+                </td>
+              </tr>
+            )}
+            {events.isError && (
+              <tr>
+                <td colSpan={7} className="text-danger">
+                  {errorText(events.error)}
+                </td>
+              </tr>
+            )}
+            {events.data?.map((e, i) => (
+              <tr key={`${e.time}-${i}`}>
+                <td className="text-nowrap kx-num">{new Date(e.time).toLocaleString()}</td>
+                <td>{showActor(e.actor)}</td>
+                <td title={e.action}>{ACTIONS[e.action] ?? e.action}</td>
+                <td className="font-monospace">{e.target}</td>
+                <td className="text-nowrap">
+                  <Dot color={OUTCOME[e.outcome].color} />
+                  {OUTCOME[e.outcome].label}
+                </td>
+                <td className="text-secondary">{e.detail}</td>
+                <td className="text-secondary font-monospace">{e.source}</td>
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+      </Card>
+    </AdminOnly>
+  )
+}
+
+// ---------------------------------------------------------------- your account
+
+export function AccountPage() {
+  const auth = useAuth()
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   const change = useMutation({
@@ -162,20 +1258,41 @@ function ChangePassword() {
       setNext('')
     },
   })
+  if (!auth.status) return null
+  if (!auth.signedIn)
+    return (
+      <>
+        <SubPageHeader title="Your account" />
+        <div className="kx-glass kx-panel kx-empty">
+          <div className="fw-semibold" style={{ color: 'var(--kx-text)', fontSize: 16 }}>
+            You are not signed in
+          </div>
+          <Link to="/login" className="btn btn-primary mt-2">
+            Sign in
+          </Link>
+        </div>
+      </>
+    )
+  const p = auth.status.principal
   return (
-    <Card className="mb-3">
-      <Card.Header>
-        <Card.Title>Admin password</Card.Title>
-      </Card.Header>
-      <Card.Body>
-        <Form
-          onSubmit={(e) => {
-            e.preventDefault()
-            change.mutate()
-          }}
-        >
-          <Row className="g-2 align-items-end">
-            <Col md={5}>
+    <>
+      <SubPageHeader title="Your account">
+        Signed in as <strong>{auth.userName}</strong>
+        {auth.isAdmin ? ', an administrator' : ''}
+        {p.kind === 'user' && p.groups.length > 0 && <> · groups: {p.groups.join(', ')}</>}.
+      </SubPageHeader>
+      <Card style={{ maxWidth: 520 }}>
+        <Card.Header>
+          <Card.Title>Change your password</Card.Title>
+        </Card.Header>
+        <Card.Body>
+          <Form
+            onSubmit={(e) => {
+              e.preventDefault()
+              change.mutate()
+            }}
+          >
+            <Form.Group className="mb-2" controlId="ac-current">
               <Form.Label>Current password</Form.Label>
               <Form.Control
                 type="password"
@@ -184,8 +1301,8 @@ function ChangePassword() {
                 autoComplete="current-password"
                 required
               />
-            </Col>
-            <Col md={4}>
+            </Form.Group>
+            <Form.Group className="mb-2" controlId="ac-new">
               <Form.Label>New password (12+ characters)</Form.Label>
               <Form.Control
                 type="password"
@@ -195,54 +1312,23 @@ function ChangePassword() {
                 autoComplete="new-password"
                 required
               />
-            </Col>
-            <Col md={3}>
-              <Button type="submit" className="w-100" disabled={change.isPending}>
-                Change
-              </Button>
-            </Col>
-          </Row>
-        </Form>
-        {change.isSuccess && (
-          <Alert variant="success" className="mt-3">
-            Password changed. Other sessions were logged out.
-          </Alert>
-        )}
-        {change.isError && <Alert variant="danger" className="mt-3">{change.error.message}</Alert>}
-      </Card.Body>
-    </Card>
-  )
-}
-
-export default function Security() {
-  const auth = useAuth()
-  if (!auth.status) return null
-  if (!auth.isAdmin)
-    return (
-      <div className="kx-glass kx-panel kx-empty" style={{ flex: 'none', minHeight: 260 }}>
-        <div className="fw-semibold" style={{ color: 'var(--kx-text)', fontSize: 16 }}>
-          The security settings need the admin password
-        </div>
-        <Link to="/login" className="btn btn-primary mt-2">
-          Sign in as admin
-        </Link>
-      </div>
-    )
-  return (
-    <>
-      <h2 className="page-title mb-3">Security</h2>
-      <Card className="mb-3">
-        <Card.Body>
-          <div className="text-secondary small text-uppercase">Access mode</div>
-          <div className="h3 mb-1">{auth.status.access_mode}</div>
-          <div className="text-secondary">
-            {MODE_TEXT[auth.status.access_mode]} Set it with <code>access_mode</code> in the <code>[security]</code>{' '}
-            section of kairox.toml.
-          </div>
+            </Form.Group>
+            <Button type="submit" className="w-100 mt-2" disabled={change.isPending}>
+              Change password
+            </Button>
+          </Form>
+          {change.isSuccess && (
+            <Alert variant="success" className="mt-2 mb-0">
+              Password changed. Your other sessions were signed out.
+            </Alert>
+          )}
+          {change.isError && (
+            <Alert variant="danger" className="mt-2 mb-0">
+              {errorText(change.error)}
+            </Alert>
+          )}
         </Card.Body>
       </Card>
-      <ApiKeys />
-      <ChangePassword />
     </>
   )
 }

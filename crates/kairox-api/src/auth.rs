@@ -506,7 +506,8 @@ async fn create_key(State(st): State<AuthState>, body: Bytes) -> Response {
     }
     match st.security.create_key(name, b.permission, metrics).await {
         Ok((key, secret)) => {
-            let detail = format!("name '{}', {:?}", key.name, key.permission).to_lowercase();
+            let scope = if key.metrics.is_empty() { "all metrics".to_string() } else { key.metrics.join(", ") };
+            let detail = format!("name '{}', {}, {scope}", key.name, format!("{:?}", key.permission).to_lowercase());
             let id = key.id.clone();
             noted(
                 (StatusCode::CREATED, Json(json!({ "key": key, "secret": secret }))).into_response(),

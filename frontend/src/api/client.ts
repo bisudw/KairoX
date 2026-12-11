@@ -78,6 +78,24 @@ export type Permission = Schemas['Permission']
 export type Principal = Schemas['Principal']
 export type AuthStatus = Schemas['AuthStatus']
 export type ApiKey = Schemas['ApiKey']
+export type User = Schemas['User']
+export type NewUser = Schemas['NewUser']
+export type UserUpdate = Schemas['UserUpdate']
+export type Group = Schemas['Group']
+export type AclRule = Schemas['AclRule']
+export type NewRule = Schemas['NewRule']
+export type CheckSubject = Schemas['CheckSubject']
+export type AccessCheckResult = Schemas['AccessCheckResult']
+export type AuditEvent = Schemas['AuditEvent']
+export type AuditOutcome = Schemas['AuditOutcome']
+export interface AuditFilter {
+  from?: number
+  to?: number
+  limit?: number
+  actor?: string
+  action?: string
+  outcome?: AuditOutcome | ''
+}
 export type Job = Schemas['Job']
 export type NewJob = Schemas['NewJob']
 export type ImportFormat = Schemas['ImportFormat']
@@ -180,8 +198,30 @@ export const api = {
     request<void>('/api/v1/auth/password', post({ current, new: next })),
 
   apiKeys: () => request<{ keys: ApiKey[] }>('/api/v1/apikeys').then((r) => r.keys),
-  createApiKey: (name: string, permission: Permission) =>
-    request<{ key: ApiKey; secret: string }>('/api/v1/apikeys', post({ name, permission })),
+  /** `metrics`: patterns the key is limited to; empty for every metric. */
+  createApiKey: (name: string, permission: Permission, metrics: string[] = []) =>
+    request<{ key: ApiKey; secret: string }>('/api/v1/apikeys', post({ name, permission, metrics })),
+
+  users: () => request<{ users: User[] }>('/api/v1/users').then((r) => r.users),
+  createUser: (u: NewUser) => request<User>('/api/v1/users', post(u)),
+  updateUser: (name: string, u: UserUpdate) =>
+    request<User>(`/api/v1/users/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify(u) }),
+  deleteUser: (name: string) => request<void>(`/api/v1/users/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  groups: () => request<{ groups: Group[] }>('/api/v1/groups').then((r) => r.groups),
+  createGroup: (name: string, description: string) => request<Group>('/api/v1/groups', post({ name, description })),
+  updateGroup: (name: string, description: string) =>
+    request<Group>(`/api/v1/groups/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify({ description }) }),
+  deleteGroup: (name: string) => request<void>(`/api/v1/groups/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  rules: () => request<{ rules: AclRule[] }>('/api/v1/acl').then((r) => r.rules),
+  createRule: (r: NewRule) => request<AclRule>('/api/v1/acl', post(r)),
+  deleteRule: (id: string) => request<void>(`/api/v1/acl/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  checkAccess: (subject: CheckSubject, metric: string) =>
+    request<AccessCheckResult>('/api/v1/acl/check', post({ subject, metric })),
+  audit: (f: AuditFilter) => {
+    const q = new URLSearchParams()
+    for (const [k, v] of Object.entries(f)) if (v !== undefined && v !== '') q.set(k, String(v))
+    return request<{ events: AuditEvent[] }>(`/api/v1/audit?${q}`).then((r) => r.events)
+  },
   revokeApiKey: (id: string) => request<void>(`/api/v1/apikeys/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   jobs: () => request<{ jobs: Job[] }>('/api/v1/jobs').then((r) => r.jobs),
