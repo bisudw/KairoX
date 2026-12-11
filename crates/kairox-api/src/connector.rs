@@ -1,0 +1,520 @@
+//! gRPC endpoint for connectors (ADR 0004).
+//!
+//! Serves `kairox.connector.v1.Connector` (see
+//! `proto/kairox/connector/v1/connector.proto`) on its own listener, off by
+//! default. Points go through [`Api::ingest`], the same path as
+//! `POST /api/v1/datapoints`: clock drift check, metrics, and the
+//! write-ahead log in front of Cassandra.
+//!
+//! Every call is authenticated like a REST request: `authorization: Bearer
+//! <api key>` metadata, write permission needed. Anonymous calls work in the
+//! passwordless and mixed access modes only. A long `Write` stream re-checks
+//! its key every [`RECHECK_AUTH`], so a revoked key stops writing.
+//!
+//! Backpressure: a stream's batches are stored one at a time and each gets
+//! an ack before the next is read; with HTTP/2 flow control a connector
+//! cannot run ahead of storage. When the WAL is full or storage is down the
+//! ack says RETRY.
+
+use crate::Api;
+use kairox_auth::{AuthError, Need, Principal, Security};
+use kairox_connector_sdk::proto::{self, connector_server};
+use kairox_core::{Point, Quality, Tags, Value, WriteBatch};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, watch};
+use tokio_stream::Stream;
+use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
+use tonic::{Request, Response, Status, Streaming};
+
+pub use kairox_connector_sdk::{API_VERSION, SESSION_HEADER};
+
+/// Default of `[connectors] max_batch_points`.
+pub const DEFAULT_MAX_BATCH_POINTS: u32 = 50_000;
+/// Unacknowledged batches a connector may keep on one stream.
+pub const MAX_IN_FLIGHT: u32 = 8;
+/// A `Write` stream re-checks its credentials this often.
+pub const RECHECK_AUTH: Duration = Duration::from_secs(30);
+/// Sessions not heard from for this long are forgotten.
+const SESSION_TTL: Duration = Duration::from_secs(600);
+/// Most sessions remembered; the oldest go first.
+const MAX_SESSIONS: usize = 1000;
+/// Largest gRPC message. 50,000 points with tags fit well below it.
+const MAX_MESSAGE_BYTES: usize = 64 << 20;
+
+/// One connector as the node sees it, for the Connectors page.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConnectorInfo {
+    pub session_id: String,
+    pub name: String,
+    pub version: String,
+    pub instance_id: String,
+    /// API key id, `admin` or `anonymous`.
+    pub principal: String,
+    pub settings_schema: String,
+    pub capabilities: Vec<String>,
+    /// Milliseconds since the epoch.
+    pub connected: i64,
+    pub last_seen: i64,
+    pub healthy: bool,
+    pub message: String,
+    pub samples_per_second: f64,
+    pub points: u64,
+}
+
+/// Connected connectors and the endpoint's counters. Lives in [`Api`] so
+/// `/metrics` and the UI can read it.
+#[derive(Default)]
+pub struct Registry {
+    sessions: Mutex<HashMap<String, (ConnectorInfo, Instant)>>,
+    next: AtomicU64,
+    pub points: AtomicU64,
+    pub batches: AtomicU64,
+    pub batches_rejected: AtomicU64,
+    pub batches_retry: AtomicU64,
+}
+
+impl Registry {
+    /// Connectors heard from recently, newest first.
+    pub fn list(&self) -> Vec<ConnectorInfo> {
+        let s = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut v: Vec<_> = s.values().map(|(i, _)| i.clone()).collect();
+        v.sort_by_key(|a| std::cmp::Reverse(a.last_seen));
+        v
+    }
+
+    fn add(&self, mut info: ConnectorInfo) -> String {
+        // Session ids name a connection for the UI; they are not credentials.
+        let n = self.next.fetch_add(1, Relaxed);
+        let id = format!("{:x}-{n}", crate::now_ms());
+        info.session_id = id.clone();
+        let mut s = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        s.retain(|_, (_, seen)| seen.elapsed() < SESSION_TTL);
+        while s.len() >= MAX_SESSIONS {
+            let Some(oldest) = s.iter().min_by_key(|(_, (_, seen))| *seen).map(|(k, _)| k.clone()) else { break };
+            s.remove(&oldest);
+        }
+        s.insert(id.clone(), (info, Instant::now()));
+        id
+    }
+
+    fn touch(&self, id: &str, f: impl FnOnce(&mut ConnectorInfo)) {
+        let mut s = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((info, seen)) = s.get_mut(id) {
+            *seen = Instant::now();
+            info.last_seen = crate::now_ms();
+            f(info);
+        }
+    }
+
+    pub(crate) fn render(&self, out: &mut String) {
+        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner()).len();
+        for (name, help, counter, v) in [
+            ("kairox_connector_points_total", "Points stored from connectors", true, self.points.load(Relaxed)),
+            ("kairox_connector_batches_total", "Connector write batches received", true, self.batches.load(Relaxed)),
+            (
+                "kairox_connector_batches_rejected_total",
+                "Connector batches rejected as invalid",
+                true,
+                self.batches_rejected.load(Relaxed),
+            ),
+            (
+                "kairox_connector_batches_retry_total",
+                "Connector batches answered RETRY (storage unavailable or WAL full)",
+                true,
+                self.batches_retry.load(Relaxed),
+            ),
+            ("kairox_connector_sessions", "Connector sessions seen in the last 10 minutes", false, sessions as u64),
+        ] {
+            crate::metrics::sample(out, name, help, counter, v as f64);
+        }
+    }
+}
+
+/// Settings of the connector endpoint.
+#[derive(Debug, Clone)]
+pub struct ConnectorOptions {
+    /// Most points in one `WriteRequest`.
+    pub max_batch_points: u32,
+}
+
+impl Default for ConnectorOptions {
+    fn default() -> Self {
+        ConnectorOptions { max_batch_points: DEFAULT_MAX_BATCH_POINTS }
+    }
+}
+
+/// The gRPC service. Build the server with [`serve`], or wrap it yourself
+/// with [`ConnectorService::into_server`].
+#[derive(Clone)]
+pub struct ConnectorService {
+    api: Arc<Api>,
+    security: Arc<Security>,
+    opts: ConnectorOptions,
+    /// Set by [`serve`]: ends open `Write` streams at shutdown, so a
+    /// graceful shutdown does not wait for connectors forever.
+    stop: Option<watch::Receiver<bool>>,
+}
+
+impl ConnectorService {
+    pub fn new(api: Arc<Api>, security: Arc<Security>, opts: ConnectorOptions) -> Self {
+        ConnectorService { api, security, opts, stop: None }
+    }
+
+    async fn stopped(&self) {
+        if let Some(mut rx) = self.stop.clone()
+            && rx.wait_for(|s| *s).await.is_ok()
+        {
+            return;
+        }
+        std::future::pending().await
+    }
+
+    pub fn into_server(self) -> connector_server::ConnectorServer<ConnectorService> {
+        connector_server::ConnectorServer::new(self)
+            .max_decoding_message_size(MAX_MESSAGE_BYTES)
+            .accept_compressed(tonic::codec::CompressionEncoding::Gzip)
+    }
+
+    async fn authorize(&self, authz: Option<&str>) -> Result<Principal, Status> {
+        self.security.reload_if_stale().await;
+        let p = self.security.authenticate(authz, None).await.map_err(auth_status)?;
+        self.security.authorize(&p, Need::Write).map_err(auth_status)?;
+        Ok(p)
+    }
+}
+
+fn auth_status(e: AuthError) -> Status {
+    match e {
+        AuthError::Unauthenticated(m) => Status::unauthenticated(m),
+        AuthError::Forbidden(m) => Status::permission_denied(m),
+    }
+}
+
+fn authorization<T>(req: &Request<T>) -> Option<String> {
+    req.metadata().get("authorization").and_then(|v| v.to_str().ok()).map(str::to_string)
+}
+
+fn principal_name(p: &Principal) -> String {
+    match p {
+        Principal::Anonymous => "anonymous".into(),
+        Principal::Admin => "admin".into(),
+        Principal::ApiKey { id, .. } => id.clone(),
+    }
+}
+
+/// Serve the connector API on `listener` until `shutdown` completes. With
+/// `tls` (PEM certificate chain and key) it is gRPC over TLS.
+pub async fn serve(
+    mut service: ConnectorService,
+    listener: tokio::net::TcpListener,
+    tls: Option<(Vec<u8>, Vec<u8>)>,
+    shutdown: impl Future<Output = ()> + Send,
+) -> Result<(), String> {
+    let mut b =
+        tonic::transport::Server::builder().http2_keepalive_interval(Some(Duration::from_secs(30))).tcp_nodelay(true);
+    let (stop_tx, stop_rx) = watch::channel(false);
+    service.stop = Some(stop_rx);
+    let shutdown = async move {
+        shutdown.await;
+        let _ = stop_tx.send(true);
+    };
+    if let Some((cert, key)) = tls {
+        let id = tonic::transport::Identity::from_pem(cert, key);
+        b = b.tls_config(tonic::transport::ServerTlsConfig::new().identity(id)).map_err(|e| e.to_string())?;
+    }
+    b.add_service(service.into_server())
+        .serve_with_incoming_shutdown(TcpListenerStream::new(listener), shutdown)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+type AckStream = Pin<Box<dyn Stream<Item = Result<proto::WriteAck, Status>> + Send>>;
+
+#[tonic::async_trait]
+impl connector_server::Connector for ConnectorService {
+    async fn handshake(
+        &self,
+        req: Request<proto::HandshakeRequest>,
+    ) -> Result<Response<proto::HandshakeResponse>, Status> {
+        let p = self.authorize(authorization(&req).as_deref()).await?;
+        let r = req.into_inner();
+        if !r.api_version.is_empty() && r.api_version != API_VERSION {
+            return Err(Status::failed_precondition(format!(
+                "this node speaks connector API {API_VERSION}, not {}",
+                r.api_version
+            )));
+        }
+        if r.connector_name.is_empty() {
+            return Err(Status::invalid_argument("connector_name may not be empty"));
+        }
+        let now = crate::now_ms();
+        let session_id = self.api.connectors.add(ConnectorInfo {
+            session_id: String::new(),
+            name: r.connector_name.clone(),
+            version: r.connector_version,
+            instance_id: r.instance_id.clone(),
+            principal: principal_name(&p),
+            settings_schema: r.settings_schema,
+            capabilities: r.capabilities,
+            connected: now,
+            last_seen: now,
+            healthy: true,
+            message: String::new(),
+            samples_per_second: 0.0,
+            points: 0,
+        });
+        tracing::info!(connector = %r.connector_name, instance = %r.instance_id, principal = %principal_name(&p), session = %session_id, "connector connected");
+        Ok(Response::new(proto::HandshakeResponse {
+            api_version: API_VERSION.into(),
+            server_version: crate::VERSION.into(),
+            session_id,
+            capabilities: vec!["quality".into()],
+            max_batch_points: self.opts.max_batch_points,
+            max_in_flight: MAX_IN_FLIGHT,
+        }))
+    }
+
+    async fn report_health(
+        &self,
+        req: Request<proto::HealthReport>,
+    ) -> Result<Response<proto::HealthResponse>, Status> {
+        self.authorize(authorization(&req).as_deref()).await?;
+        let r = req.into_inner();
+        self.api.connectors.touch(&r.session_id, |i| {
+            i.healthy = r.healthy;
+            i.message = r.message;
+            i.samples_per_second = r.samples_per_second;
+        });
+        let (node_healthy, message) = match self.api.store.health().await {
+            Ok(()) => (true, String::new()),
+            Err(e) => (false, e.to_string()),
+        };
+        Ok(Response::new(proto::HealthResponse { node_healthy, message }))
+    }
+
+    type WriteStream = AckStream;
+
+    async fn write(&self, req: Request<Streaming<proto::WriteRequest>>) -> Result<Response<AckStream>, Status> {
+        let authz = authorization(&req);
+        self.authorize(authz.as_deref()).await?;
+        let session = req.metadata().get(SESSION_HEADER).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        let mut inbound = req.into_inner();
+        let (tx, rx) = mpsc::channel(MAX_IN_FLIGHT as usize);
+        let svc = self.clone();
+        tokio::spawn(async move {
+            let mut checked = Instant::now();
+            loop {
+                let msg = tokio::select! {
+                    m = inbound.message() => m,
+                    _ = tx.closed() => break,
+                    _ = svc.stopped() => break,
+                };
+                let w = match msg {
+                    Ok(Some(w)) => w,
+                    Ok(None) => break,
+                    Err(e) => {
+                        tracing::debug!(session, "connector write stream ended: {e}");
+                        break;
+                    }
+                };
+                if checked.elapsed() >= RECHECK_AUTH {
+                    if let Err(s) = svc.authorize(authz.as_deref()).await {
+                        let _ = tx.send(Err(s)).await;
+                        break;
+                    }
+                    checked = Instant::now();
+                }
+                let ack = svc.store(w, &session).await;
+                if tx.send(Ok(ack)).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
+    }
+}
+
+impl ConnectorService {
+    async fn store(&self, w: proto::WriteRequest, session: &str) -> proto::WriteAck {
+        use proto::write_ack::Status as S;
+        let reg = &self.api.connectors;
+        reg.batches.fetch_add(1, Relaxed);
+        let ack = |status: S, message: String, points: u64| proto::WriteAck {
+            sequence: w.sequence,
+            status: status as i32,
+            message,
+            points,
+        };
+        let batches = match convert(&w.series, self.opts.max_batch_points as usize) {
+            Ok(b) => b,
+            Err(errs) => {
+                reg.batches_rejected.fetch_add(1, Relaxed);
+                return ack(S::Rejected, errs, 0);
+            }
+        };
+        match self.api.ingest(batches).await {
+            Ok(points) => {
+                reg.points.fetch_add(points as u64, Relaxed);
+                if !session.is_empty() {
+                    reg.touch(session, |i| i.points += points as u64);
+                }
+                ack(S::Ok, String::new(), points as u64)
+            }
+            Err(e) => {
+                // Storage errors are usually passing (WAL full, Cassandra
+                // down): the connector keeps the batch and sends it again.
+                reg.batches_retry.fetch_add(1, Relaxed);
+                ack(S::Retry, e.to_string(), 0)
+            }
+        }
+    }
+}
+
+/// Check and convert one request, with the same rules as the JSON ingest:
+/// a metric name, 1 to [`kairox_ingest::MAX_TAGS`] non-empty tags, finite
+/// values. Any error rejects the whole batch.
+fn convert(series: &[proto::Series], max_points: usize) -> Result<Vec<WriteBatch>, String> {
+    use kairox_ingest::{MAX_NAME_BYTES, MAX_TAGS};
+    let total: usize = series.iter().map(|s| s.points.len()).sum();
+    if total > max_points {
+        return Err(format!("{total} points in one batch; at most {max_points}"));
+    }
+    let mut errors = Vec::new();
+    let mut out = Vec::with_capacity(series.len());
+    for (i, s) in series.iter().enumerate() {
+        let ctx = format!("series[{i}](metric={})", s.metric.chars().take(100).collect::<String>());
+        if s.metric.is_empty() {
+            errors.push(format!("series[{i}].metric may not be empty"));
+            continue;
+        }
+        if s.metric.len() > MAX_NAME_BYTES {
+            errors.push(format!("series[{i}].metric is longer than {MAX_NAME_BYTES} bytes"));
+            continue;
+        }
+        if s.tags.is_empty() || s.tags.len() > MAX_TAGS {
+            errors.push(format!("{ctx}: needs 1 to {MAX_TAGS} tags"));
+            continue;
+        }
+        let bad_tag = s
+            .tags
+            .iter()
+            .find(|(k, v)| k.is_empty() || v.is_empty() || k.len() > MAX_NAME_BYTES || v.len() > MAX_NAME_BYTES);
+        if let Some((k, _)) = bad_tag {
+            errors.push(format!("{ctx}: tag '{k}' needs a non-empty name and value of at most {MAX_NAME_BYTES} bytes"));
+            continue;
+        }
+        let mut points = Vec::with_capacity(s.points.len());
+        for (j, p) in s.points.iter().enumerate() {
+            let value = match p.value {
+                Some(proto::point::Value::LongValue(v)) => Value::Long(v),
+                Some(proto::point::Value::DoubleValue(v)) if v.is_finite() => Value::Double(v),
+                Some(proto::point::Value::DoubleValue(_)) => {
+                    errors.push(format!("{ctx}.points[{j}]: NaN and infinite values are not stored"));
+                    continue;
+                }
+                None => {
+                    errors.push(format!("{ctx}.points[{j}]: no value"));
+                    continue;
+                }
+            };
+            let quality = match proto::Quality::try_from(p.quality) {
+                Ok(proto::Quality::Good) => Quality::Good,
+                Ok(proto::Quality::Uncertain) => Quality::Uncertain,
+                Ok(proto::Quality::Bad) => Quality::Bad,
+                Err(_) => {
+                    errors.push(format!("{ctx}.points[{j}]: unknown quality {}", p.quality));
+                    continue;
+                }
+            };
+            points.push(Point::with_quality(p.timestamp_ms, value, quality));
+        }
+        if !points.is_empty() {
+            let tags: Tags = s.tags.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            out.push(WriteBatch { name: s.metric.clone(), tags, points });
+        }
+        if errors.len() >= 20 {
+            break;
+        }
+    }
+    if errors.is_empty() {
+        Ok(out)
+    } else {
+        errors.truncate(20);
+        Err(errors.join("; "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn series(metric: &str, tags: &[(&str, &str)], values: &[proto::point::Value]) -> proto::Series {
+        proto::Series {
+            metric: metric.into(),
+            tags: tags.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            points: values
+                .iter()
+                .enumerate()
+                .map(|(i, v)| proto::Point {
+                    timestamp_ms: i as i64,
+                    value: Some(*v),
+                    quality: proto::Quality::Uncertain as i32,
+                    server_time_ms: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn convert_checks_like_json_ingest() {
+        use proto::point::Value::*;
+        let ok = convert(&[series("m", &[("h", "a")], &[LongValue(1), DoubleValue(2.5)])], 10).unwrap();
+        assert_eq!(ok.len(), 1);
+        assert_eq!(ok[0].points[1], Point::with_quality(1, Value::Double(2.5), Quality::Uncertain));
+
+        assert!(convert(&[series("m", &[], &[LongValue(1)])], 10).unwrap_err().contains("tags"));
+        assert!(convert(&[series("", &[("h", "a")], &[LongValue(1)])], 10).unwrap_err().contains("empty"));
+        assert!(convert(&[series("m", &[("h", "")], &[LongValue(1)])], 10).is_err());
+        assert!(convert(&[series("m", &[("h", "a")], &[DoubleValue(f64::NAN)])], 10).unwrap_err().contains("NaN"));
+        assert!(
+            convert(&[series("m", &[("h", "a")], &[LongValue(1), LongValue(2)])], 1).unwrap_err().contains("at most")
+        );
+        let mut s = series("m", &[("h", "a")], &[LongValue(1)]);
+        s.points[0].quality = 9;
+        assert!(convert(&[s], 10).unwrap_err().contains("quality"));
+    }
+
+    #[test]
+    fn registry_keeps_sessions_and_counts() {
+        let r = Registry::default();
+        let info = ConnectorInfo {
+            session_id: String::new(),
+            name: "opcua".into(),
+            version: "1".into(),
+            instance_id: "a".into(),
+            principal: "anonymous".into(),
+            settings_schema: String::new(),
+            capabilities: vec![],
+            connected: 0,
+            last_seen: 0,
+            healthy: true,
+            message: String::new(),
+            samples_per_second: 0.0,
+            points: 0,
+        };
+        let id = r.add(info);
+        r.touch(&id, |i| i.points += 5);
+        r.touch("unknown", |i| i.points += 1);
+        let l = r.list();
+        assert_eq!(l.len(), 1);
+        assert_eq!((l[0].session_id.as_str(), l[0].points), (id.as_str(), 5));
+        let mut out = String::new();
+        r.render(&mut out);
+        assert!(out.contains("kairox_connector_sessions 1"));
+    }
+}

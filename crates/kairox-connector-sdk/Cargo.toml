@@ -1,6 +1,6 @@
 [package]
 name = "kairox-connector-sdk"
-description = "SDK for out-of-process connectors (OPC UA, MQTT, ...) speaking the KairoX gRPC plugin API."
+description = "SDK for out-of-process connectors (OPC UA, MQTT, ...) speaking the KairoX gRPC connector API."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,25 @@ publish.workspace = true
 
 [dependencies]
 kairox-core.workspace = true
+prost.workspace = true
 serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+tracing.workspace = true
+
+[build-dependencies]
+protox.workspace = true
+tonic-prost-build.workspace = true
+
+[dev-dependencies]
+tracing-subscriber.workspace = true
+
+[[example]]
+name = "random_walk"
+path = "examples/random_walk.rs"
 
 [lints]
 workspace = true

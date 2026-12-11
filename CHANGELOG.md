@@ -27,6 +27,14 @@ All notable changes to KairoX are recorded here. The format follows
   passphrase in the `X-Passphrase` header; a missing or wrong passphrase is
   refused with a clear message. An `import` job can read a file straight
   from job storage (`{"type": "import", "source": "<job id>/<file>"}`).
+- Connector API: a gRPC endpoint (`kairox.connector.v1`, `proto/`) for
+  out-of-process connectors, off by default (`[connectors] enabled`, listen
+  `127.0.0.1:8090`, optional TLS). Connectors authenticate with an API key
+  with write permission; batches are acknowledged one by one (OK, RETRY when
+  storage is unavailable, REJECTED when invalid) and go through the same
+  ingest path as `POST /api/v1/datapoints`. `kairox-connector-sdk` is the
+  Rust client: connect, send, flush; batching, backpressure, retries and
+  reconnect; a `random_walk` example. `kairox_connector_*` metrics.
 - Import from KairosDB: an `import_kairosdb` job copies a KairosDB 1.x
   keyspace (same or another Cassandra cluster) into KairoX, with prefix and
   time filters, renaming and a dry run; also on the Jobs page.

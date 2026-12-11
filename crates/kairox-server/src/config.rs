@@ -23,6 +23,33 @@ pub struct Config {
     pub wal: WalSettings,
     pub security: SecurityConfig,
     pub jobs: JobsSettings,
+    pub connectors: ConnectorSettings,
+}
+
+/// gRPC endpoint for connectors (OPC UA, MQTT, ...; ADR 0004).
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConnectorSettings {
+    /// Serve the connector API. Default false.
+    pub enabled: bool,
+    /// Address of the gRPC listener. Default `127.0.0.1:8090` (this host
+    /// only); use `0.0.0.0:8090` for connectors on other machines.
+    pub listen: String,
+    /// gRPC over TLS when set (PEM files, like `[http] tls`).
+    pub tls: Option<TlsFiles>,
+    /// Most points in one write batch. Default 50000.
+    pub max_batch_points: u32,
+}
+
+impl Default for ConnectorSettings {
+    fn default() -> Self {
+        ConnectorSettings {
+            enabled: false,
+            listen: "127.0.0.1:8090".into(),
+            tls: None,
+            max_batch_points: kairox_api::connector::DEFAULT_MAX_BATCH_POINTS,
+        }
+    }
 }
 
 /// Background jobs: export, import, configuration backup.
@@ -211,6 +238,12 @@ impl Config {
         if let Ok(v) = std::env::var("KAIROX_JOBS_STORAGE") {
             cfg.jobs.storage = Some(v).filter(|v| !v.trim().is_empty());
         }
+        if let Ok(v) = std::env::var("KAIROX_CONNECTORS_LISTEN") {
+            cfg.connectors.enabled = !v.is_empty();
+            if !v.is_empty() {
+                cfg.connectors.listen = v;
+            }
+        }
         if let Ok(v) = std::env::var("KAIROX_LISTEN") {
             cfg.http.listen = v;
         }
@@ -327,5 +360,25 @@ mod tests {
         assert_eq!(cfg.jobs.storage.as_deref(), Some("s3://plant-data/kairox"));
         assert_eq!(cfg.jobs.storage_options["region"], "eu-west-1");
         assert!(toml::from_str::<Config>("[jobs]\nschedule = true").is_err(), "unknown keys rejected");
+    }
+
+    #[test]
+    fn connectors_section() {
+        let d = Config::default();
+        assert!(!d.connectors.enabled, "off by default");
+        assert_eq!(d.connectors.listen, "127.0.0.1:8090");
+        assert_eq!(d.connectors.max_batch_points, 50_000);
+        let cfg: Config = toml::from_str(
+            r#"
+            [connectors]
+            enabled = true
+            listen = "0.0.0.0:8090"
+            tls = { cert_file = "/etc/kairox/tls/server.pem", key_file = "/etc/kairox/tls/server.key" }
+            max_batch_points = 1000
+            "#,
+        )
+        .unwrap();
+        assert!(cfg.connectors.enabled && cfg.connectors.tls.is_some());
+        assert_eq!((cfg.connectors.listen.as_str(), cfg.connectors.max_batch_points), ("0.0.0.0:8090", 1000));
     }
 }
