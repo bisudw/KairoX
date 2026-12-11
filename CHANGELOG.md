@@ -13,6 +13,17 @@ All notable changes to KairoX are recorded here. The format follows
 
 ### Added
 
+- Settings page and API: every server setting can be viewed and changed in
+  the web UI (admin only), one side-menu page per group, with search, plain
+  help text, defaults, "changed" badges, reset to default, validation with
+  per-field messages and a "restart required" banner. `GET /api/v1/settings`
+  serves the schema and current values (secrets masked), `PATCH` checks and
+  saves (all or nothing), `POST /api/v1/settings/reset` restores defaults,
+  `POST /api/v1/settings/actions/{id}` runs a section button such as
+  "Test connection" for job storage with unsaved values. Changes are saved
+  per node in `<data_dir>/settings.json`; precedence is defaults < config
+  file < UI changes < environment variables. Query slots, the query wait
+  limit and the clock drift threshold apply at once; the rest on restart.
 - Job files in object storage: set `[jobs] storage` to `s3://bucket/folder`,
   `az://container/folder`, `gs://bucket/folder` or a directory, with
   credentials in `[jobs.storage_options]` or the provider's environment

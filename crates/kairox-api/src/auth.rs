@@ -61,6 +61,8 @@ pub fn need_for(method: &Method, path: &str) -> Need {
         || api.starts_with("schedules/")
         || api == "queries"
         || api.starts_with("queries/")
+        || api == "settings"
+        || api.starts_with("settings/")
     {
         return Need::Admin;
     }
@@ -304,6 +306,8 @@ mod tests {
         assert_eq!(need_for(&Method::POST, "/api/v1/datapoints/query"), Need::Read);
         assert_eq!(need_for(&Method::GET, "/api/v1/metricnames"), Need::Read);
         assert_eq!(need_for(&Method::GET, "/index.html"), Need::Nothing);
+        assert_eq!(need_for(&Method::GET, "/api/v1/settings"), Need::Admin);
+        assert_eq!(need_for(&Method::POST, "/api/v1/settings/reset"), Need::Admin);
     }
 
     #[test]

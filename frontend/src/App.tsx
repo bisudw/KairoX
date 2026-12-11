@@ -20,7 +20,7 @@ import Overview from './pages/Overview.tsx'
 import QueryExplorer from './pages/QueryExplorer.tsx'
 import { NewRollupPage, RollupsPage } from './pages/Rollups.tsx'
 import Security from './pages/Security.tsx'
-import Settings from './pages/Settings.tsx'
+import SettingsSection, { SettingsGroup, SettingsIndex } from './pages/Settings.tsx'
 
 /** Pages that are lists and forms scroll inside the main area; the window itself never scrolls. */
 const JOBS: SectionItem[] = [
@@ -60,7 +60,10 @@ export default function App() {
         <Route path="cluster" element={<Scroll><Cluster /></Scroll>} />
         <Route path="monitor" element={<Scroll><Monitor /></Scroll>} />
         <Route path="security" element={<Scroll><Security /></Scroll>} />
-        <Route path="settings" element={<Scroll><Settings /></Scroll>} />
+        <Route path="settings" element={<SettingsSection />}>
+          <Route index element={<SettingsIndex />} />
+          <Route path=":group" element={<SettingsGroup />} />
+        </Route>
         <Route path="login" element={null} />
         <Route path="*" element={<Scroll><NotFound /></Scroll>} />
       </Route>

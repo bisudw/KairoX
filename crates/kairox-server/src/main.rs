@@ -149,7 +149,7 @@ async fn main() -> ExitCode {
         }
     }
 
-    let (cfg, path) = match Config::load(config_path.as_deref()) {
+    let config::Loaded { cfg, path, settings } = match Config::load(config_path.as_deref()) {
         Ok(c) => c,
         Err(e) => {
             tracing::error!("{e}");
@@ -253,6 +253,8 @@ async fn main() -> ExitCode {
     }
     let access_mode = cfg.security.access_mode;
     let api = kairox_api::Api::new(store, limits);
+    wire_live_settings(&api, &settings);
+    api.set_settings(Arc::new(settings));
     kairox_api::stats::spawn_sampler(api.clone(), cfg.node.data_dir.clone());
     if let Some(dir) = &cfg.http.ui_dir {
         tracing::info!(ui_dir = %dir.display(), "serving the web ui");
@@ -340,6 +342,39 @@ async fn main() -> ExitCode {
         }
     }
     if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// Settings the Settings page may change without a restart.
+fn wire_live_settings(api: &Arc<kairox_api::Api>, settings: &kairox_api::settings::SettingsService) {
+    let secs = |v: &serde_json::Value| v.as_u64().map(Duration::from_secs).ok_or_else(|| "not a number".to_string());
+    let a = api.clone();
+    settings.on_change("http.query_queue_timeout_secs", move |v| {
+        a.set_query_queue_timeout(secs(v)?);
+        Ok(())
+    });
+    let a = api.clone();
+    settings.on_change("http.max_clock_drift_secs", move |v| {
+        a.set_max_clock_drift(secs(v)?);
+        Ok(())
+    });
+    settings.on_action(config::TEST_JOB_STORAGE, |tree| async move {
+        let location = kairox_core::settings::get_path(&tree, "jobs.storage").and_then(|v| v.as_str()).unwrap_or("");
+        if location.trim().is_empty() {
+            return serde_json::json!({"ok": false, "message": "Enter a storage location first."});
+        }
+        let options = kairox_core::settings::get_path(&tree, "jobs.storage_options")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let cfg = kairox_jobs::storage::StorageConfig { location: location.to_string(), options };
+        let r = kairox_jobs::storage::test_connection(&cfg).await;
+        serde_json::to_value(r).unwrap_or_default()
+    });
+    let a = api.clone();
+    settings.on_change("http.max_concurrent_queries", move |v| {
+        let n = v.as_u64().map_or(kairox_api::Limits::default().max_concurrent_queries, |n| n as usize);
+        a.set_max_concurrent_queries(n);
+        Ok(())
+    });
 }
 
 /// Serve one listener until shutdown, over HTTPS when `rustls` is set.

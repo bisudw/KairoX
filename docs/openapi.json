@@ -695,7 +695,7 @@
         "tags": [
           "jobs"
         ],
-        "summary": "Start an export or a configuration backup.",
+        "summary": "Start an export, an import from job storage, or a configuration backup.",
         "operationId": "submit_job",
         "requestBody": {
           "content": {
@@ -752,9 +752,21 @@
         "tags": [
           "jobs"
         ],
-        "summary": "Upload a file and import it (needs write access). The body is the file.",
+        "summary": "Upload a file and import it (needs write access). The body is the file.\nAn encrypted file (from an encrypted export) needs its passphrase in the\n`X-Passphrase` header; a missing or wrong one gives 400.",
         "operationId": "import_job",
         "parameters": [
+          {
+            "name": "X-Passphrase",
+            "in": "header",
+            "description": "Passphrase of an encrypted file",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
           {
             "name": "format",
             "in": "query",
@@ -832,6 +844,40 @@
           {
             "bearer": []
           },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/jobs/storage/test": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Check the job storage location (admin): write, read back and delete a\nsmall test file. `ok` is false with a plain-words `message` when it fails.",
+        "operationId": "test_job_storage",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageTest"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
           {
             "basic": []
           }
@@ -1960,6 +2006,178 @@
         ]
       }
     },
+    "/api/v1/settings": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Every setting with its description and current value (admin).",
+        "operationId": "get_settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsView"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Change settings (admin). All values are checked first; on any error nothing is saved.",
+        "operationId": "update_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsErrors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/settings/actions/{id}": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Run a section action (e.g. test the job storage) with unsaved values;\nnothing is saved (admin). The result depends on the action.",
+        "operationId": "settings_action",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsErrors"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/settings/reset": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Put settings back to their built-in defaults (admin).",
+        "operationId": "reset_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsReset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsErrors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
     "/api/v1/stats": {
       "get": {
         "tags": [
@@ -2530,6 +2748,13 @@
               "$ref": "#/components/schemas/JobFile"
             }
           },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The object storage location holding the files (under `<location>/<id>/`),\nor null when they are on the node's disk."
+          },
           "error": {
             "type": [
               "string",
@@ -2868,10 +3093,60 @@
                   }
                 ]
               },
+              "passphrase": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Encrypt the files (`.kxenc`) with this passphrase, at least 12\ncharacters. Never stored or returned; an import needs it again."
+              },
               "type": {
                 "type": "string",
                 "enum": [
                   "export"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Import a file from the job storage location (`[jobs] storage`);\nneeds write access. Uploads go to `POST /api/v1/jobs/import`.",
+            "required": [
+              "source",
+              "type"
+            ],
+            "properties": {
+              "source": {
+                "type": "string",
+                "description": "File name relative to the location, e.g. `<job id>/data.jsonl.zst`."
+              },
+              "format": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ImportFormat"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "dry_run": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "passphrase": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "For encrypted files. Never stored or returned."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "import"
                 ]
               }
             }
@@ -3589,6 +3864,21 @@
                   }
                 ]
               },
+              "passphrase": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Encrypt each export. Stored with the security records for\nunattended runs; never returned."
+              },
+              "encrypted": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "True when the exports are encrypted.",
+                "readOnly": true
+              },
               "type": {
                 "type": "string",
                 "enum": [
@@ -3684,6 +3974,376 @@
           }
         }
       },
+      "SettingAction": {
+        "type": "object",
+        "description": "A section button, e.g. \"Test connection\".",
+        "required": [
+          "id",
+          "label",
+          "help"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "help": {
+            "type": "string"
+          }
+        }
+      },
+      "SettingChoice": {
+        "type": "object",
+        "description": "One allowed value of a `choice` setting.",
+        "required": [
+          "value",
+          "label",
+          "help"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "help": {
+            "type": "string"
+          }
+        }
+      },
+      "SettingEntry": {
+        "type": "object",
+        "description": "One setting: its description and current value.",
+        "required": [
+          "key",
+          "section",
+          "label",
+          "help",
+          "type",
+          "default",
+          "optional",
+          "restart",
+          "secret",
+          "read_only",
+          "advanced",
+          "value",
+          "source",
+          "modified",
+          "is_set",
+          "pending_restart"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Dotted key as in kairox.toml, e.g. `http.listen`."
+          },
+          "section": {
+            "type": "string",
+            "description": "Id of its section."
+          },
+          "label": {
+            "type": "string"
+          },
+          "help": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/SettingType"
+          },
+          "min": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`integer` only."
+          },
+          "max": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`integer` only."
+          },
+          "options": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/SettingChoice"
+            },
+            "description": "`choice` only."
+          },
+          "suggested": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "`options` only: the usual names."
+          },
+          "secret_keys": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "`options` only: names whose values are never sent back (null; send null to keep them)."
+          },
+          "default": {
+            "$ref": "#/components/schemas/Value",
+            "description": "Built-in default; null when unset by default."
+          },
+          "default_text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "optional": {
+            "type": "boolean"
+          },
+          "restart": {
+            "type": "boolean",
+            "description": "A change applies only after a restart."
+          },
+          "secret": {
+            "type": "boolean",
+            "description": "The value is never sent back (see `is_set`)."
+          },
+          "read_only": {
+            "type": "boolean",
+            "description": "Change it in the config file only."
+          },
+          "env": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Environment variable that overrides it."
+          },
+          "placeholder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "advanced": {
+            "type": "boolean"
+          },
+          "value": {
+            "$ref": "#/components/schemas/Value",
+            "description": "Value in effect (null for secrets and unset values)."
+          },
+          "source": {
+            "$ref": "#/components/schemas/SettingSource"
+          },
+          "modified": {
+            "type": "boolean",
+            "description": "Differs from the default."
+          },
+          "is_set": {
+            "type": "boolean"
+          },
+          "pending_restart": {
+            "type": "boolean",
+            "description": "Changed since start; needs a restart."
+          },
+          "file_value": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Value",
+                "description": "Value in the config file, if any (null for secrets)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "SettingSection": {
+        "type": "object",
+        "description": "A group of settings (one sub-page of the Settings page).",
+        "required": [
+          "id",
+          "title",
+          "help",
+          "actions"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "help": {
+            "type": "string"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingAction"
+            },
+            "description": "Buttons for the section (run with `POST /api/v1/settings/actions/{id}`)."
+          }
+        }
+      },
+      "SettingSource": {
+        "type": "string",
+        "enum": [
+          "default",
+          "file",
+          "ui",
+          "env"
+        ]
+      },
+      "SettingType": {
+        "type": "string",
+        "enum": [
+          "bool",
+          "integer",
+          "text",
+          "path",
+          "address",
+          "choice",
+          "list",
+          "map",
+          "options"
+        ]
+      },
+      "SettingsChange": {
+        "type": "object",
+        "description": "New values by key; null unsets an optional setting.",
+        "required": [
+          "values"
+        ],
+        "properties": {
+          "values": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Value"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        },
+        "example": {
+          "values": {
+            "http.query_queue_timeout_secs": 20
+          }
+        }
+      },
+      "SettingsErrors": {
+        "type": "object",
+        "description": "A refused change: nothing was saved.",
+        "required": [
+          "errors"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "field_errors": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Message per setting key.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "SettingsReset": {
+        "type": "object",
+        "required": [
+          "keys"
+        ],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "example": {
+          "keys": [
+            "http.query_queue_timeout_secs"
+          ]
+        }
+      },
+      "SettingsView": {
+        "type": "object",
+        "required": [
+          "sections",
+          "settings",
+          "restart_required",
+          "overrides_file"
+        ],
+        "properties": {
+          "sections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingSection"
+            }
+          },
+          "settings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingEntry"
+            }
+          },
+          "restart_required": {
+            "type": "boolean"
+          },
+          "overrides_file": {
+            "type": "string",
+            "description": "Where changes made here are saved (`<data_dir>/settings.json`)."
+          },
+          "config_file": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "applied": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Keys the last change applied at once."
+          }
+        }
+      },
       "Setup": {
         "type": "object",
         "required": [
@@ -3700,6 +4360,39 @@
           }
         }
       },
+      "StorageTest": {
+        "type": "object",
+        "required": [
+          "ok",
+          "location",
+          "message",
+          "millis"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "location": {
+            "type": "string"
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`s3`, `azure`, `gcs`, `local` or `memory`; null for the node's disk."
+          },
+          "message": {
+            "type": "string",
+            "description": "\"connected: ...\" or what went wrong (\"bucket not found\", \"access denied\", ...)."
+          },
+          "millis": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "TimeUnit": {
         "type": "string",
         "enum": [
@@ -3713,6 +4406,7 @@
           "years"
         ]
       },
+      "Value": {},
       "Version": {
         "type": "object",
         "required": [
@@ -3758,6 +4452,10 @@
     {
       "name": "rollups",
       "description": "Queries run on a timer that write their result to another metric"
+    },
+    {
+      "name": "settings",
+      "description": "Server settings, viewable and editable by the admin"
     }
   ]
 }

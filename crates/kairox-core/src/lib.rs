@@ -3,6 +3,7 @@
 //! Nothing in here knows about HTTP, Cassandra or the network. Keep it small
 //! and dependency-light so every other crate can depend on it.
 
+pub mod settings;
 pub mod time;
 
 use serde::{Deserialize, Serialize};

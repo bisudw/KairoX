@@ -14,6 +14,7 @@
 //! | `GET    /api/v1/health/check`          | 204 when storage is healthy, else 503          |
 //! | `GET    /api/v1/health/status`         | JSON list of status lines                      |
 //! | `GET    /api/v1/stats`                 | load history for the UI ([`stats`])            |
+//! | `GET    /api/v1/settings`              | server settings, admin only ([`settings`])     |
 //! | `GET    /metrics`                      | Prometheus text format                         |
 //!
 //! Security endpoints and the access rules are in [`auth`]. Anything
@@ -33,6 +34,7 @@ pub mod metrics;
 pub mod openapi;
 pub mod rollups;
 pub mod running;
+pub mod settings;
 pub mod stats;
 pub mod tls;
 
@@ -52,6 +54,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
@@ -99,7 +102,12 @@ pub struct Api {
     metrics: Metrics,
     stats: stats::Stats,
     query_slots: Semaphore,
-    limits: Limits,
+    /// Live copies of [`Limits`] that the settings page can change.
+    query_queue_timeout_ms: AtomicU64,
+    max_clock_drift_ms: AtomicU64,
+    max_concurrent_queries: std::sync::Mutex<usize>,
+    /// Settings API, when the server provides one ([`Api::set_settings`]).
+    settings: std::sync::OnceLock<Arc<settings::SettingsService>>,
     /// Last clock drift warning (ms since epoch), to log at most once a minute.
     last_drift_log: std::sync::atomic::AtomicI64,
     cache: kairox_query::cache::QueryCache,
@@ -115,7 +123,10 @@ impl Api {
             stats: stats::Stats::default(),
             query_slots: Semaphore::new(limits.max_concurrent_queries.max(1)),
             cache: kairox_query::cache::QueryCache::new(limits.query_cache_points),
-            limits,
+            query_queue_timeout_ms: AtomicU64::new(limits.query_queue_timeout.as_millis() as u64),
+            max_clock_drift_ms: AtomicU64::new(limits.max_clock_drift.as_millis() as u64),
+            max_concurrent_queries: std::sync::Mutex::new(limits.max_concurrent_queries.max(1)),
+            settings: Default::default(),
             last_drift_log: Default::default(),
             running: Default::default(),
             connectors: Default::default(),
@@ -153,6 +164,48 @@ impl Api {
 
     pub fn query_cache(&self) -> &kairox_query::cache::QueryCache {
         &self.cache
+    }
+
+    /// Serve the settings API (with the admin endpoints) from this service.
+    pub fn set_settings(&self, s: Arc<settings::SettingsService>) {
+        let _ = self.settings.set(s);
+    }
+
+    /// How long a query waits for a slot; applies to queries that start waiting after this.
+    pub fn set_query_queue_timeout(&self, d: Duration) {
+        self.query_queue_timeout_ms.store(d.as_millis() as u64, Relaxed);
+    }
+
+    /// Clock drift warning threshold.
+    pub fn set_max_clock_drift(&self, d: Duration) {
+        self.max_clock_drift_ms.store(d.as_millis() as u64, Relaxed);
+    }
+
+    /// Queries running at once. Raising it frees slots at once; lowering it
+    /// takes slots away as running queries finish.
+    pub fn set_max_concurrent_queries(self: &Arc<Self>, n: usize) {
+        let n = n.max(1);
+        let mut cur = self.max_concurrent_queries.lock().unwrap_or_else(|e| e.into_inner());
+        if n > *cur {
+            self.query_slots.add_permits(n - *cur);
+        } else if n < *cur {
+            let excess = *cur - n;
+            let gone = self.query_slots.forget_permits(excess);
+            if gone < excess {
+                let api = self.clone();
+                tokio::spawn(async move {
+                    if let Ok(p) = api.query_slots.acquire_many((excess - gone) as u32).await {
+                        p.forget();
+                    }
+                });
+            }
+        }
+        *cur = n;
+    }
+
+    /// Queries allowed to run at once.
+    pub fn max_concurrent_queries(&self) -> usize {
+        *self.max_concurrent_queries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn env(&self) -> kairox_query::QueryEnv<'_> {
@@ -195,9 +248,13 @@ pub fn router(store: AppState) -> Router {
 
 pub fn router_with(api: Arc<Api>, opts: ApiOptions) -> Router {
     let auth_state = auth::AuthState { security: opts.security.clone(), secure_cookie: opts.secure_cookie };
+    let settings = api.settings.get().cloned();
     let mut app = data_routes(api);
     if opts.admin {
         app = app.merge(auth::routes(auth_state.clone()));
+        if let Some(s) = settings {
+            app = app.merge(settings::routes(s));
+        }
         if let Some(j) = opts.jobs {
             app = app.merge(jobs::routes(jobs::JobsState { jobs: j, security: opts.security.clone() }));
         }
@@ -316,7 +373,7 @@ async fn write(State(api): State<Ctx>, body: Bytes) -> Response {
 /// whose clock runs ahead writes data that later queries for "now" miss.
 fn check_clock_drift(api: &Api, batches: &[kairox_core::WriteBatch]) {
     let now = now_ms();
-    let limit = now + api.limits.max_clock_drift.as_millis() as i64;
+    let limit = now + api.max_clock_drift_ms.load(Relaxed) as i64;
     let mut ahead = 0u64;
     let mut worst: Option<(&str, i64)> = None;
     for b in batches {
@@ -346,7 +403,8 @@ fn check_clock_drift(api: &Api, batches: &[kairox_core::WriteBatch]) {
 
 /// Wait for a query slot; 503 when none frees up in time.
 async fn query_slot(api: &Api) -> Result<tokio::sync::SemaphorePermit<'_>, Response> {
-    match tokio::time::timeout(api.limits.query_queue_timeout, api.query_slots.acquire()).await {
+    let wait = Duration::from_millis(api.query_queue_timeout_ms.load(Relaxed));
+    match tokio::time::timeout(wait, api.query_slots.acquire()).await {
         Ok(Ok(p)) => Ok(p),
         _ => {
             api.metrics.queries_rejected.fetch_add(1, Relaxed);

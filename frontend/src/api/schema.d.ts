@@ -287,7 +287,7 @@ export interface paths {
         /** Your jobs, newest first (an admin sees every job). */
         get: operations["list_jobs"];
         put?: never;
-        /** Start an export or a configuration backup. */
+        /** Start an export, an import from job storage, or a configuration backup. */
         post: operations["submit_job"];
         delete?: never;
         options?: never;
@@ -304,8 +304,32 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Upload a file and import it (needs write access). The body is the file. */
+        /**
+         * Upload a file and import it (needs write access). The body is the file.
+         *     An encrypted file (from an encrypted export) needs its passphrase in the
+         *     `X-Passphrase` header; a missing or wrong one gives 400.
+         */
         post: operations["import_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/storage/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Check the job storage location (admin): write, read back and delete a
+         *     small test file. `ok` is false with a plain-words `message` when it fails.
+         */
+        get: operations["test_job_storage"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -617,6 +641,61 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every setting with its description and current value (admin). */
+        get: operations["get_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Change settings (admin). All values are checked first; on any error nothing is saved. */
+        patch: operations["update_settings"];
+        trace?: never;
+    };
+    "/api/v1/settings/actions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run a section action (e.g. test the job storage) with unsaved values;
+         *     nothing is saved (admin). The result depends on the action.
+         */
+        post: operations["settings_action"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Put settings back to their built-in defaults (admin). */
+        post: operations["reset_settings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stats": {
         parameters: {
             query?: never;
@@ -850,6 +929,11 @@ export interface components {
             expires?: number | null;
             progress: components["schemas"]["JobProgress"];
             files: components["schemas"]["JobFile"][];
+            /**
+             * @description The object storage location holding the files (under `<location>/<id>/`),
+             *     or null when they are on the node's disk.
+             */
+            location?: string | null;
             error?: string | null;
             /**
              * @description Export: metrics, points, missing names. Import: points, metrics,
@@ -969,8 +1053,22 @@ export interface components {
             end?: number | null;
             format?: components["schemas"]["ExportFormat"] | null;
             compression?: components["schemas"]["ExportCompression"] | null;
+            /**
+             * @description Encrypt the files (`.kxenc`) with this passphrase, at least 12
+             *     characters. Never stored or returned; an import needs it again.
+             */
+            passphrase?: string | null;
             /** @enum {string} */
             type: "export";
+        } | {
+            /** @description File name relative to the location, e.g. `<job id>/data.jsonl.zst`. */
+            source: string;
+            format?: components["schemas"]["ImportFormat"] | null;
+            dry_run?: boolean | null;
+            /** @description For encrypted files. Never stored or returned. */
+            passphrase?: string | null;
+            /** @enum {string} */
+            type: "import";
         } | {
             /** @description Default `kairosdb`. */
             keyspace?: string | null;
@@ -1196,6 +1294,13 @@ export interface components {
             lookback_hours: number;
             format?: components["schemas"]["ExportFormat"] | null;
             compression?: components["schemas"]["ExportCompression"] | null;
+            /**
+             * @description Encrypt each export. Stored with the security records for
+             *     unattended runs; never returned.
+             */
+            passphrase?: string | null;
+            /** @description True when the exports are encrypted. */
+            readonly encrypted?: boolean | null;
             /** @enum {string} */
             type: "export";
         } | {
@@ -1222,13 +1327,139 @@ export interface components {
             group_by: Record<string, never>[];
             values: components["schemas"]["DataPoint"][];
         };
+        /** @description A section button, e.g. "Test connection". */
+        SettingAction: {
+            id: string;
+            label: string;
+            help: string;
+        };
+        /** @description One allowed value of a `choice` setting. */
+        SettingChoice: {
+            value: string;
+            label: string;
+            help: string;
+        };
+        /** @description One setting: its description and current value. */
+        SettingEntry: {
+            /** @description Dotted key as in kairox.toml, e.g. `http.listen`. */
+            key: string;
+            /** @description Id of its section. */
+            section: string;
+            label: string;
+            help: string;
+            type: components["schemas"]["SettingType"];
+            /**
+             * Format: int64
+             * @description `integer` only.
+             */
+            min?: number | null;
+            /**
+             * Format: int64
+             * @description `integer` only.
+             */
+            max?: number | null;
+            /** @description `choice` only. */
+            options?: components["schemas"]["SettingChoice"][] | null;
+            /** @description `options` only: the usual names. */
+            suggested?: string[] | null;
+            /** @description `options` only: names whose values are never sent back (null; send null to keep them). */
+            secret_keys?: string[] | null;
+            /** @description Built-in default; null when unset by default. */
+            default: components["schemas"]["Value"];
+            default_text?: string | null;
+            unit?: string | null;
+            optional: boolean;
+            /** @description A change applies only after a restart. */
+            restart: boolean;
+            /** @description The value is never sent back (see `is_set`). */
+            secret: boolean;
+            /** @description Change it in the config file only. */
+            read_only: boolean;
+            /** @description Environment variable that overrides it. */
+            env?: string | null;
+            placeholder?: string | null;
+            advanced: boolean;
+            /** @description Value in effect (null for secrets and unset values). */
+            value: components["schemas"]["Value"];
+            source: components["schemas"]["SettingSource"];
+            /** @description Differs from the default. */
+            modified: boolean;
+            is_set: boolean;
+            /** @description Changed since start; needs a restart. */
+            pending_restart: boolean;
+            file_value?: components["schemas"]["Value"] | null;
+        };
+        /** @description A group of settings (one sub-page of the Settings page). */
+        SettingSection: {
+            id: string;
+            title: string;
+            help: string;
+            /** @description Buttons for the section (run with `POST /api/v1/settings/actions/{id}`). */
+            actions: components["schemas"]["SettingAction"][];
+        };
+        /** @enum {string} */
+        SettingSource: "default" | "file" | "ui" | "env";
+        /** @enum {string} */
+        SettingType: "bool" | "integer" | "text" | "path" | "address" | "choice" | "list" | "map" | "options";
+        /**
+         * @description New values by key; null unsets an optional setting.
+         * @example {
+         *       "values": {
+         *         "http.query_queue_timeout_secs": 20
+         *       }
+         *     }
+         */
+        SettingsChange: {
+            values: {
+                [key: string]: components["schemas"]["Value"];
+            };
+        };
+        /** @description A refused change: nothing was saved. */
+        SettingsErrors: {
+            errors: string[];
+            /** @description Message per setting key. */
+            field_errors?: {
+                [key: string]: string;
+            } | null;
+        };
+        /**
+         * @example {
+         *       "keys": [
+         *         "http.query_queue_timeout_secs"
+         *       ]
+         *     }
+         */
+        SettingsReset: {
+            keys: string[];
+        };
+        SettingsView: {
+            sections: components["schemas"]["SettingSection"][];
+            settings: components["schemas"]["SettingEntry"][];
+            restart_required: boolean;
+            /** @description Where changes made here are saved (`<data_dir>/settings.json`). */
+            overrides_file: string;
+            config_file?: string | null;
+            /** @description Keys the last change applied at once. */
+            applied?: string[] | null;
+        };
         Setup: {
             /** @description The one-time token from the server log. */
             token: string;
             password: string;
         };
+        StorageTest: {
+            ok: boolean;
+            location: string;
+            /** @description `s3`, `azure`, `gcs`, `local` or `memory`; null for the node's disk. */
+            provider?: string | null;
+            /** @description "connected: ..." or what went wrong ("bucket not found", "access denied", ...). */
+            message: string;
+            /** Format: int64 */
+            millis: number;
+        };
         /** @enum {string} */
         TimeUnit: "milliseconds" | "seconds" | "minutes" | "hours" | "days" | "weeks" | "months" | "years";
+        Value: unknown;
         Version: {
             version: string;
         };
@@ -1813,7 +2044,10 @@ export interface operations {
                 /** @description Shown on the job */
                 file_name?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Passphrase of an encrypted file */
+                "X-Passphrase"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -1837,6 +2071,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Errors"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    test_job_storage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageTest"];
                 };
             };
             403: {
@@ -2557,6 +2818,128 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    get_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsView"];
+                };
+            };
+        };
+    };
+    update_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsErrors"];
+                };
+            };
+        };
+    };
+    settings_action: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsErrors"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    reset_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsReset"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsErrors"];
                 };
             };
         };
