@@ -81,3 +81,11 @@ run_rollups = true                    # roll-up tasks; with several nodes, true 
 # The admin password is always required for admin pages and APIs. On first
 # start a setup token is written to the log; enter it in the web UI.
 access_mode = "passwordless"
+
+# gRPC endpoint for connectors (OPC UA, MQTT, ...; docs/connectors.md).
+# Connectors authenticate with an API key that has write permission.
+[connectors]
+enabled = false
+listen = "127.0.0.1:8090"             # this host only; 0.0.0.0:8090 for connectors elsewhere
+# tls = { cert_file = "/etc/kairox/tls/server.pem", key_file = "/etc/kairox/tls/server.key" }
+max_batch_points = 50000              # most points in one write batch

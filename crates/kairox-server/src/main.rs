@@ -4,6 +4,7 @@
 //! kairox [--config /etc/kairox/kairox.toml]
 //! ```
 //! Environment: `KAIROX_CONFIG`, `KAIROX_LISTEN`, `KAIROX_ADMIN_LISTEN`,
+//! `KAIROX_CONNECTORS_LISTEN` (enables the connector gRPC listener),
 //! `KAIROX_DATA_DIR`, `KAIROX_CASSANDRA` (comma-separated contact points;
 //! selects the Cassandra backend), `KAIROX_ACCESS_MODE`, `KAIROX_UI_DIR`,
 //! `RUST_LOG`.
@@ -245,6 +246,7 @@ async fn main() -> ExitCode {
     if cfg.jobs.run_rollups {
         kairox_api::rollups::spawn_scheduler(store.clone());
     }
+    let access_mode = cfg.security.access_mode;
     let api = kairox_api::Api::new(store, limits);
     kairox_api::stats::spawn_sampler(api.clone(), cfg.node.data_dir.clone());
     if let Some(dir) = &cfg.http.ui_dir {
@@ -285,6 +287,40 @@ async fn main() -> ExitCode {
         tracing::info!(listen = %addr, tls = rustls.is_some(), "{what} listening");
         let app = kairox_api::router_with(api.clone(), o);
         servers.spawn(serve(listener, app, rustls.clone(), stop_rx.clone()));
+    }
+    if cfg.connectors.enabled {
+        let c = &cfg.connectors;
+        let tls = match &c.tls {
+            Some(f) => match (std::fs::read(&f.cert_file), std::fs::read(&f.key_file)) {
+                (Ok(cert), Ok(key)) => Some((cert, key)),
+                (Err(e), _) | (_, Err(e)) => {
+                    tracing::error!("connectors tls: {e}");
+                    return ExitCode::FAILURE;
+                }
+            },
+            None => None,
+        };
+        let listener = match tokio::net::TcpListener::bind(&c.listen).await {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::error!(listen = %c.listen, "connector grpc bind: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let loopback = listener.local_addr().is_ok_and(|a| a.ip().is_loopback());
+        if tls.is_none() && !loopback && access_mode != kairox_auth::AccessMode::Passwordless {
+            tracing::warn!(listen = %c.listen, "connector api without tls on a network address: api keys travel in clear text; set [connectors] tls");
+        }
+        tracing::info!(listen = %c.listen, tls = tls.is_some(), "connector grpc listening");
+        let svc = kairox_api::connector::ConnectorService::new(
+            api.clone(),
+            security.clone(),
+            kairox_api::connector::ConnectorOptions { max_batch_points: c.max_batch_points.max(1) },
+        );
+        let mut stop = stop_rx.clone();
+        servers.spawn(kairox_api::connector::serve(svc, listener, tls, async move {
+            let _ = stop.wait_for(|s| *s).await;
+        }));
     }
     tracing::info!(data_dir = %cfg.node.data_dir.display(), "ready");
     tokio::spawn(async move {
