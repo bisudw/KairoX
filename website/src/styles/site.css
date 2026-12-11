@@ -928,3 +928,7 @@ pre .p {
     animation: none !important;
   }
 }
+
+#benchmarks {
+  scroll-margin-top: 96px;
+}
