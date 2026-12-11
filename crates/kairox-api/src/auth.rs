@@ -1,41 +1,64 @@
-//! Authentication middleware and the security endpoints.
+//! Authentication middleware, audit recording and the sign-in endpoints.
 //!
-//! | Endpoint                         | Needs  | Notes                                         |
-//! |----------------------------------|--------|-----------------------------------------------|
-//! | `GET    /api/v1/auth/status`     | -      | mode, whether setup is needed, who you are    |
-//! | `POST   /api/v1/auth/setup`      | -      | `{token, password}`: first admin password     |
-//! | `POST   /api/v1/auth/login`      | -      | `{username, password}`: sets session cookie   |
-//! | `POST   /api/v1/auth/logout`     | -      | clears the session                            |
-//! | `POST   /api/v1/auth/password`   | admin  | `{current, new}`                              |
-//! | `GET    /api/v1/apikeys`         | admin  | list (never the secret)                       |
-//! | `POST   /api/v1/apikeys`         | admin  | `{name, permission}`: returns the key once    |
-//! | `DELETE /api/v1/apikeys/{id}`    | admin  | revoke                                        |
+//! | Endpoint                         | Needs   | Notes                                         |
+//! |----------------------------------|---------|-----------------------------------------------|
+//! | `GET    /api/v1/auth/status`     | -       | mode, whether setup is needed, who you are    |
+//! | `POST   /api/v1/auth/setup`      | -       | `{token, password}`: first admin password     |
+//! | `POST   /api/v1/auth/login`      | -       | `{username, password}`: sets session cookie   |
+//! | `POST   /api/v1/auth/logout`     | -       | clears the session                            |
+//! | `POST   /api/v1/auth/password`   | sign-in | `{current, new}`: change your own password    |
+//! | `GET    /api/v1/apikeys`         | admin   | list (never the secret)                       |
+//! | `POST   /api/v1/apikeys`         | admin   | `{name, permission, metrics?}`: key shown once |
+//! | `DELETE /api/v1/apikeys/{id}`    | admin   | revoke                                        |
+//!
+//! Users, groups, ACL rules and the audit log are in [`crate::accounts`].
 //!
 //! Credentials: `Authorization: Bearer <api key>`, `Authorization: Basic`
-//! (admin password, or any user name with an API key as the password), or
-//! the `kairox_session` cookie set by login.
+//! (a user name and password, or any user name with an API key as the
+//! password), or the `kairox_session` cookie set by login.
+//!
+//! The middleware checks what the route needs ([`need_for`]); handlers
+//! check individual metrics with the [`Access`] it leaves in the request.
+//! Afterwards it records changes (anything that is not a read) in the audit
+//! log ([`audit_action`]), and refused requests at most once a minute per
+//! caller and path.
 
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path, Request, State},
+    extract::{ConnectInfo, Path, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
-use kairox_auth::{AuthError, Need, Permission, Principal, Security};
+use kairox_auth::acl::check_pattern;
+use kairox_auth::{AuditEvent, AuthError, Need, Outcome, Permission, Principal, Security};
 use serde::Deserialize;
 use serde_json::json;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const SESSION_COOKIE: &str = "kairox_session";
+
+/// Refused requests are audited at most this often per caller and path.
+const DENIED_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct AuthState {
     pub security: Arc<Security>,
     /// Mark the session cookie `Secure` (HTTPS listeners).
     pub secure_cookie: bool,
+    /// Last audit of a refused request, by caller and path.
+    pub denied: Arc<Mutex<HashMap<String, Instant>>>,
+}
+
+impl AuthState {
+    pub fn new(security: Arc<Security>, secure_cookie: bool) -> Self {
+        AuthState { security, secure_cookie, denied: Default::default() }
+    }
 }
 
 /// What a request needs, from its method and path.
@@ -51,20 +74,15 @@ pub fn need_for(method: &Method, path: &str) -> Need {
     if api == "version" || api == "openapi.json" || api.starts_with("health/") {
         return Need::Nothing;
     }
-    if let Some(a) = api.strip_prefix("auth/") {
-        return if a == "password" { Need::Admin } else { Need::Nothing };
+    if api.starts_with("auth/") {
+        // `auth/password` checks that the caller signed in.
+        return Need::Nothing;
     }
-    if api == "apikeys"
-        || api.starts_with("apikeys/")
-        || api.starts_with("config/")
-        || api == "schedules"
-        || api.starts_with("schedules/")
-        || api == "queries"
-        || api.starts_with("queries/")
-    {
+    let first = api.split('/').next().unwrap_or("");
+    if matches!(first, "apikeys" | "users" | "groups" | "acl" | "audit" | "config" | "schedules" | "queries") {
         return Need::Admin;
     }
-    if (api == "rollups" || api.starts_with("rollups/")) && method != Method::GET {
+    if first == "rollups" && method != Method::GET {
         return Need::Admin;
     }
     if let Some(m) = api.strip_prefix("metadata/")
@@ -86,6 +104,65 @@ pub fn need_for(method: &Method, path: &str) -> Need {
     }
 }
 
+/// The audit action and target of a request, or `None` for reads and
+/// ingest (not audited unless refused). Sign-ins are audited by the login
+/// handler, which knows the user name.
+pub fn audit_action(method: &Method, path: &str) -> Option<(String, String)> {
+    if *method == Method::GET || *method == Method::HEAD || *method == Method::OPTIONS {
+        return None;
+    }
+    let api = path.strip_prefix("/api/v1/")?.trim_end_matches('/');
+    let parts: Vec<&str> = api.split('/').collect();
+    let verb = match *method {
+        Method::POST => "create",
+        Method::PUT | Method::PATCH => "update",
+        Method::DELETE => "delete",
+        _ => "change",
+    };
+    let target = |i: usize| parts.get(i).map(|s| s.to_string()).unwrap_or_default();
+    let named = |what: &str| Some((format!("{what}.{verb}"), target(1)));
+    match parts.as_slice() {
+        ["datapoints"] | ["datapoints", "query"] | ["datapoints", "query", "tags"] => None,
+        ["auth", "login"] | ["acl", "check"] => None,
+        ["auth", a] => Some((format!("auth.{a}"), String::new())),
+        ["apikeys"] => Some(("apikey.create".into(), String::new())),
+        ["apikeys", id] => Some(("apikey.revoke".into(), id.to_string())),
+        ["users", ..] => named("user"),
+        ["groups", ..] => named("group"),
+        ["acl", ..] => named("acl"),
+        ["datapoints", "delete"] => Some(("datapoints.delete".into(), String::new())),
+        ["metric", name] => Some(("metric.delete".into(), name.to_string())),
+        ["metadata", ..] => None,
+        ["jobs"] => Some(("job.submit".into(), String::new())),
+        ["jobs", "import"] => Some(("job.import".into(), String::new())),
+        ["jobs", id, "cancel"] => Some(("job.cancel".into(), id.to_string())),
+        ["jobs", id] => Some(("job.delete".into(), id.to_string())),
+        ["schedules", id, "run"] => Some(("schedule.run".into(), id.to_string())),
+        ["schedules", ..] => named("schedule"),
+        ["rollups", id, "run"] => Some(("rollup.run".into(), id.to_string())),
+        ["rollups", ..] => named("rollup"),
+        ["queries", id] => Some(("query.kill".into(), id.to_string())),
+        ["config", "restore"] => Some(("config.restore".into(), String::new())),
+        // Anything else that changes something (settings and future admin
+        // endpoints) is recorded with its method and path.
+        _ => Some((format!("{} /api/v1/{api}", method.as_str().to_lowercase()), String::new())),
+    }
+}
+
+/// Extra facts a handler adds to its audit event (a response extension).
+#[derive(Clone, Debug, Default)]
+pub struct AuditNote {
+    /// Replaces the target taken from the path, when set.
+    pub target: Option<String>,
+    pub detail: String,
+}
+
+/// Attach an [`AuditNote`] to a response.
+pub fn noted(mut r: Response, target: Option<String>, detail: impl Into<String>) -> Response {
+    r.extensions_mut().insert(AuditNote { target, detail: detail.into() });
+    r
+}
+
 fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
@@ -97,7 +174,7 @@ fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .map(|(_, v)| v)
 }
 
-fn auth_error(e: AuthError) -> Response {
+pub fn auth_error(e: AuthError) -> Response {
     match e {
         AuthError::Unauthenticated(m) => {
             let mut r = (StatusCode::UNAUTHORIZED, Json(json!({ "errors": [m] }))).into_response();
@@ -113,26 +190,140 @@ fn auth_error(e: AuthError) -> Response {
 #[derive(Clone, Copy, Debug)]
 pub struct MayWrite(pub bool);
 
-/// Identify the caller, check it may do what the route needs, and store
-/// the [`Principal`] in the request extensions.
+/// The caller and the rules, for per-metric checks in handlers. Without the
+/// auth layer (embedded use, tests) handlers get none and allow everything.
+#[derive(Clone)]
+pub struct Access {
+    pub security: Arc<Security>,
+    pub principal: Principal,
+}
+
+impl Access {
+    /// 401 or 403 naming the first metric `perm` is refused on.
+    pub fn check<'a>(&self, metrics: impl IntoIterator<Item = &'a str>, perm: Permission) -> Result<(), Response> {
+        self.security.check_metrics(&self.principal, metrics, perm).map_err(auth_error)
+    }
+
+    pub fn readable(&self, names: Vec<String>) -> Vec<String> {
+        self.security.readable(&self.principal, names)
+    }
+
+    pub fn unrestricted(&self, perm: Permission) -> bool {
+        self.security.unrestricted(&self.principal, perm)
+    }
+}
+
+/// [`Access::check`] when the auth layer is present.
+pub fn check_access<'a>(
+    access: &Option<axum::Extension<Access>>,
+    metrics: impl IntoIterator<Item = &'a str>,
+    perm: Permission,
+) -> Result<(), Response> {
+    match access {
+        Some(a) => a.check(metrics, perm),
+        None => Ok(()),
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+fn source(req: &Request) -> String {
+    req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip().to_string()).unwrap_or_default()
+}
+
+impl AuthState {
+    /// Audit a refused request, at most once a minute per caller and path.
+    async fn audit_denied(&self, actor: String, action: &str, path: &str, src: String, why: String) {
+        let key = format!("{actor}\0{action}\0{path}\0{src}");
+        {
+            let mut d = self.denied.lock().unwrap_or_else(|e| e.into_inner());
+            if d.get(&key).is_some_and(|t| t.elapsed() < DENIED_EVERY) {
+                return;
+            }
+            if d.len() > 10_000 {
+                d.retain(|_, t| t.elapsed() < DENIED_EVERY);
+            }
+            d.insert(key, Instant::now());
+        }
+        self.security
+            .audit(AuditEvent {
+                time: now_ms(),
+                actor,
+                action: action.into(),
+                target: path.into(),
+                outcome: Outcome::Denied,
+                detail: why,
+                source: src,
+            })
+            .await;
+    }
+}
+
+fn error_text(r: &Response) -> String {
+    r.status().canonical_reason().unwrap_or("").to_string()
+}
+
+/// Identify the caller, check it may do what the route needs, store the
+/// [`Principal`] and [`Access`] in the request, and audit the outcome.
 pub async fn middleware(State(st): State<AuthState>, mut req: Request, next: Next) -> Response {
     st.security.reload_if_stale().await;
-    let need = need_for(req.method(), req.uri().path());
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let need = need_for(&method, &path);
+    let src = source(&req);
     let authz = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
     let session = cookie(req.headers(), SESSION_COOKIE);
     let principal = match st.security.authenticate(authz, session).await {
         Ok(p) => p,
         // Open routes still work with bad credentials (login, health).
         Err(_) if need == Need::Nothing => Principal::Anonymous,
-        Err(e) => return auth_error(e),
+        Err(e) => {
+            let why = match &e {
+                AuthError::Unauthenticated(m) | AuthError::Forbidden(m) => m.clone(),
+            };
+            st.audit_denied("anonymous".into(), "auth.failed", &path, src, why).await;
+            return auth_error(e);
+        }
     };
     if let Err(e) = st.security.authorize(&principal, need) {
+        if let AuthError::Forbidden(m) = &e {
+            st.audit_denied(principal.label(), "access.denied", &path, src, m.clone()).await;
+        }
         return auth_error(e);
     }
     let may_write = st.security.authorize(&principal, Need::Write).is_ok();
     req.extensions_mut().insert(MayWrite(may_write));
-    req.extensions_mut().insert(principal);
-    next.run(req).await
+    req.extensions_mut().insert(Access { security: st.security.clone(), principal: principal.clone() });
+    req.extensions_mut().insert(principal.clone());
+    let res = next.run(req).await;
+
+    let status = res.status().as_u16();
+    if let Some((action, target)) = audit_action(&method, &path) {
+        let note = res.extensions().get::<AuditNote>().cloned().unwrap_or_default();
+        let outcome = Outcome::from_status(status);
+        let detail = if outcome == Outcome::Ok || !note.detail.is_empty() {
+            note.detail
+        } else {
+            format!("{status} {}", error_text(&res))
+        };
+        st.security
+            .audit(AuditEvent {
+                time: now_ms(),
+                actor: principal.label(),
+                action,
+                target: note.target.unwrap_or(target),
+                outcome,
+                detail,
+                source: src,
+            })
+            .await;
+    } else if status == 403 || (status == 401 && principal == Principal::Anonymous && need != Need::Nothing) {
+        // A metric refused by the ACL on a read or a write.
+        st.audit_denied(principal.label(), "access.denied", &path, src, format!("{status} {}", error_text(&res))).await;
+    }
+    res
 }
 
 pub fn routes(st: AuthState) -> Router {
@@ -147,15 +338,15 @@ pub fn routes(st: AuthState) -> Router {
         .with_state(st)
 }
 
-fn bad_request(m: String) -> Response {
+pub(crate) fn bad_request(m: String) -> Response {
     (StatusCode::BAD_REQUEST, Json(json!({ "errors": [m] }))).into_response()
 }
 
-fn parse<T: for<'de> Deserialize<'de>>(body: &Bytes) -> Result<T, Response> {
+pub(crate) fn parse<T: for<'de> Deserialize<'de>>(body: &Bytes) -> Result<T, Response> {
     serde_json::from_slice(body).map_err(|e| bad_request(format!("Invalid json: {e}")))
 }
 
-fn internal(e: kairox_core::Error) -> Response {
+pub(crate) fn internal(e: impl std::fmt::Display) -> Response {
     tracing::error!(error = %e, "security store");
     (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "errors": [e.to_string()] }))).into_response()
 }
@@ -165,7 +356,13 @@ async fn status(State(st): State<AuthState>, req: Request) -> Response {
     let who = match principal {
         Principal::Anonymous => json!({ "kind": "anonymous" }),
         Principal::Admin => json!({ "kind": "admin" }),
-        Principal::ApiKey { id, permission } => json!({ "kind": "api_key", "id": id, "permission": permission }),
+        Principal::User { name, admin } => {
+            let groups = st.security.get_user(&name).map(|u| u.groups).unwrap_or_default();
+            json!({ "kind": "user", "name": name, "admin": admin, "groups": groups })
+        }
+        Principal::ApiKey { id, permission, metrics } => {
+            json!({ "kind": "api_key", "id": id, "permission": permission, "metrics": metrics })
+        }
     };
     Json(json!({
         "access_mode": st.security.mode(),
@@ -210,12 +407,35 @@ fn session_cookie(st: &AuthState, value: &str, max_age: u64) -> HeaderValue {
     HeaderValue::from_str(&c).unwrap_or_else(|_| HeaderValue::from_static(""))
 }
 
-async fn login(State(st): State<AuthState>, body: Bytes) -> Response {
+async fn login(State(st): State<AuthState>, req: Request) -> Response {
+    let src = source(&req);
+    let body = match axum::body::to_bytes(req.into_body(), 64 << 10).await {
+        Ok(b) => b,
+        Err(e) => return bad_request(e.to_string()),
+    };
     let b: LoginBody = match parse(&body) {
         Ok(b) => b,
         Err(r) => return r,
     };
-    match st.security.login(&b.username, &b.password).await {
+    let user = b.username.trim().to_string();
+    let r = st.security.login(&user, &b.password).await;
+    let (outcome, detail) = match &r {
+        Ok(_) => (Outcome::Ok, String::new()),
+        Err(_) => (Outcome::Denied, "wrong user name or password, or the account is disabled".to_string()),
+    };
+    // The user name, cut short in case a password was typed into it.
+    let target: String = user.chars().take(64).collect();
+    let actor = if r.is_ok() && user != kairox_auth::security::ADMIN_USER {
+        format!("user:{user}")
+    } else if r.is_ok() {
+        "admin".into()
+    } else {
+        "anonymous".into()
+    };
+    st.security
+        .audit(AuditEvent { time: now_ms(), actor, action: "auth.login".into(), target, outcome, detail, source: src })
+        .await;
+    match r {
         Ok(token) => {
             let mut r = StatusCode::NO_CONTENT.into_response();
             let ttl = kairox_auth::security::SESSION_TTL.as_secs();
@@ -241,12 +461,20 @@ struct PasswordBody {
     new: String,
 }
 
-async fn change_password(State(st): State<AuthState>, body: Bytes) -> Response {
+async fn change_password(State(st): State<AuthState>, req: Request) -> Response {
+    let principal = req.extensions().get::<Principal>().cloned().unwrap_or(Principal::Anonymous);
+    if !matches!(principal, Principal::Admin | Principal::User { .. }) {
+        return auth_error(AuthError::Unauthenticated("sign in with your user name and password first".into()));
+    }
+    let body = match axum::body::to_bytes(req.into_body(), 64 << 10).await {
+        Ok(b) => b,
+        Err(e) => return bad_request(e.to_string()),
+    };
     let b: PasswordBody = match parse(&body) {
         Ok(b) => b,
         Err(r) => return r,
     };
-    match st.security.change_password(&b.current, &b.new).await {
+    match st.security.change_password(&principal, &b.current, &b.new).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => auth_error(e),
     }
@@ -260,6 +488,9 @@ async fn list_keys(State(st): State<AuthState>) -> Response {
 struct CreateKeyBody {
     name: String,
     permission: Permission,
+    /// Metric patterns the key is limited to; empty or absent: every metric.
+    #[serde(default)]
+    metrics: Vec<String>,
 }
 
 async fn create_key(State(st): State<AuthState>, body: Bytes) -> Response {
@@ -271,8 +502,25 @@ async fn create_key(State(st): State<AuthState>, body: Bytes) -> Response {
     if name.is_empty() || name.len() > 100 {
         return bad_request("name must be 1 to 100 characters".into());
     }
-    match st.security.create_key(name, b.permission).await {
-        Ok((key, secret)) => (StatusCode::CREATED, Json(json!({ "key": key, "secret": secret }))).into_response(),
+    let mut metrics: Vec<String> = b.metrics.iter().map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect();
+    metrics.dedup();
+    if metrics.len() > 100 {
+        return bad_request("a key may name at most 100 metric patterns".into());
+    }
+    if let Some(e) = metrics.iter().find_map(|m| check_pattern(m).err()) {
+        return bad_request(e);
+    }
+    match st.security.create_key(name, b.permission, metrics).await {
+        Ok((key, secret)) => {
+            let scope = if key.metrics.is_empty() { "all metrics".to_string() } else { key.metrics.join(", ") };
+            let detail = format!("name '{}', {}, {scope}", key.name, format!("{:?}", key.permission).to_lowercase());
+            let id = key.id.clone();
+            noted(
+                (StatusCode::CREATED, Json(json!({ "key": key, "secret": secret }))).into_response(),
+                Some(id),
+                detail,
+            )
+        }
         Err(e) => internal(e),
     }
 }
@@ -294,9 +542,14 @@ mod tests {
         assert_eq!(need_for(&Method::GET, "/api/v1/version"), Need::Nothing);
         assert_eq!(need_for(&Method::GET, "/api/v1/health/check"), Need::Nothing);
         assert_eq!(need_for(&Method::POST, "/api/v1/auth/login"), Need::Nothing);
-        assert_eq!(need_for(&Method::POST, "/api/v1/auth/password"), Need::Admin);
+        assert_eq!(need_for(&Method::POST, "/api/v1/auth/password"), Need::Nothing);
         assert_eq!(need_for(&Method::GET, "/api/v1/apikeys"), Need::Admin);
         assert_eq!(need_for(&Method::DELETE, "/api/v1/apikeys/abc"), Need::Admin);
+        assert_eq!(need_for(&Method::GET, "/api/v1/users"), Need::Admin);
+        assert_eq!(need_for(&Method::PUT, "/api/v1/users/bob"), Need::Admin);
+        assert_eq!(need_for(&Method::POST, "/api/v1/groups"), Need::Admin);
+        assert_eq!(need_for(&Method::POST, "/api/v1/acl/check"), Need::Admin);
+        assert_eq!(need_for(&Method::GET, "/api/v1/audit"), Need::Admin);
         assert_eq!(need_for(&Method::POST, "/api/v1/datapoints"), Need::Write);
         assert_eq!(need_for(&Method::POST, "/api/v1/datapoints/delete"), Need::Write);
         assert_eq!(need_for(&Method::DELETE, "/api/v1/metric/x"), Need::Write);
@@ -310,6 +563,25 @@ mod tests {
         assert_eq!(need_for(&Method::POST, "/api/v1/datapoints/query"), Need::Read);
         assert_eq!(need_for(&Method::GET, "/api/v1/metricnames"), Need::Read);
         assert_eq!(need_for(&Method::GET, "/index.html"), Need::Nothing);
+    }
+
+    #[test]
+    fn audit_actions() {
+        let a = |m: Method, p: &str| audit_action(&m, p).map(|(a, t)| format!("{a} {t}").trim().to_string());
+        assert_eq!(a(Method::GET, "/api/v1/users"), None);
+        assert_eq!(a(Method::POST, "/api/v1/datapoints"), None);
+        assert_eq!(a(Method::POST, "/api/v1/datapoints/query"), None);
+        assert_eq!(a(Method::POST, "/api/v1/auth/login"), None);
+        assert_eq!(a(Method::POST, "/api/v1/auth/password").as_deref(), Some("auth.password"));
+        assert_eq!(a(Method::POST, "/api/v1/users").as_deref(), Some("user.create"));
+        assert_eq!(a(Method::PUT, "/api/v1/users/bob").as_deref(), Some("user.update bob"));
+        assert_eq!(a(Method::DELETE, "/api/v1/groups/ops").as_deref(), Some("group.delete ops"));
+        assert_eq!(a(Method::DELETE, "/api/v1/apikeys/ab12").as_deref(), Some("apikey.revoke ab12"));
+        assert_eq!(a(Method::POST, "/api/v1/acl/check"), None);
+        assert_eq!(a(Method::DELETE, "/api/v1/metric/cpu").as_deref(), Some("metric.delete cpu"));
+        assert_eq!(a(Method::POST, "/api/v1/jobs/j1/cancel").as_deref(), Some("job.cancel j1"));
+        assert_eq!(a(Method::POST, "/api/v1/rollups/r1/run").as_deref(), Some("rollup.run r1"));
+        assert_eq!(a(Method::PUT, "/api/v1/settings").as_deref(), Some("put /api/v1/settings"));
     }
 
     #[test]

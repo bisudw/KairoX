@@ -47,7 +47,7 @@ level), 🚧 in progress, ⏳ planned.
 | App shell (React, Vite, Tabler, light/dark) | 0 | 🚧 |
 | Query explorer replacing KairosDB `index.html` | 1 | ✅ (tag filters, group by, aggregator chain, uPlot charts, shareable URL) |
 | Rollups pages | 2 | ✅ |
-| Security page: API keys, admin password | 1 | ✅ |
+| Security section: users, groups, metric access, API keys, audit log, your password | 2 | ✅ |
 | Jobs page: export, import, backup, progress, downloads | 2 | ✅ |
 | Settings and connectors pages | 2 | ⏳ |
 | Cluster page (nodes, shards, buffers) | 3 | ⏳ |
@@ -56,12 +56,13 @@ level), 🚧 in progress, ⏳ planned.
 
 | Feature | Phase | Status |
 |---|---|---|
-| Access modes: passwordless, mixed, authenticated | 1 | ✅ (mixed acts as passwordless until ACLs, phase 2) |
+| Access modes: passwordless, mixed, authenticated | 1 | ✅ |
 | Mandatory admin password (Argon2id), setup token on first start | 1 | ✅ |
 | API keys (Bearer or Basic on REST) | 1 | ✅ |
 | HTTPS (reload on SIGHUP), Cassandra TLS with optional client certificate | 1 | ✅ |
-| Users, groups, per-metric ACL (exact, prefix, glob) | 2 | 🚧 (pattern matcher) |
-| Audit log | 2 | ⏳ |
+| Users, groups, per-metric ACL (exact, prefix, glob), with a test-access check | 2 | ✅ |
+| API keys limited to metric patterns | 2 | ✅ |
+| Audit log (Cassandra or file, filters and CSV download in the UI) | 2 | ✅ |
 | Node-to-node mTLS, client-certificate login | 3–4 | ⏳ |
 
 ## Cluster

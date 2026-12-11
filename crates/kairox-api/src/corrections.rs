@@ -2,12 +2,13 @@
 //! originals; `POST /api/v1/datapoints/corrections/query`: read the
 //! history. See [`kairox_query::corrections`].
 
-use crate::{Caller, Ctx, errors, now_ms, parse_json, storage_error};
+use crate::{AccessExt, Caller, Ctx, auth, errors, now_ms, parse_json, storage_error};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use kairox_auth::Permission;
 use kairox_query::corrections::{self, Author};
 use kairox_storage::TagFilter;
 use serde_json::{Value as J, json};
@@ -15,7 +16,7 @@ use serde_json::{Value as J, json};
 /// Longest `reason`, in bytes.
 const MAX_REASON: usize = 4096;
 
-pub async fn correct(State(api): State<Ctx>, caller: Caller, body: Bytes) -> Response {
+pub async fn correct(State(api): State<Ctx>, caller: Caller, access: AccessExt, body: Bytes) -> Response {
     let body = match parse_json(&body) {
         Ok(b) => b,
         Err(r) => return r,
@@ -34,6 +35,9 @@ pub async fn correct(State(api): State<Ctx>, caller: Caller, body: Bytes) -> Res
     if let Some(e) = batches.iter().find_map(|b| corrections::check_name(&b.name).err()) {
         return errors(StatusCode::BAD_REQUEST, vec![e]);
     }
+    if let Err(r) = auth::check_access(&access, batches.iter().map(|b| b.name.as_str()), Permission::Write) {
+        return r;
+    }
     let by = caller.map(|axum::Extension(p)| crate::jobs::owner(&p)).unwrap_or_else(|| "anonymous".into());
     let who = Author { by: &by, reason, at: now_ms() };
     let mut corrected = 0;
@@ -50,7 +54,7 @@ pub async fn correct(State(api): State<Ctx>, caller: Caller, body: Bytes) -> Res
     Json(json!({"corrected": corrected})).into_response()
 }
 
-pub async fn history(State(api): State<Ctx>, body: Bytes) -> Response {
+pub async fn history(State(api): State<Ctx>, access: AccessExt, body: Bytes) -> Response {
     let body = match parse_json(&body) {
         Ok(b) => b,
         Err(r) => return r,
@@ -58,6 +62,9 @@ pub async fn history(State(api): State<Ctx>, body: Bytes) -> Response {
     let Some(metric) = body.get("metric").and_then(J::as_str).filter(|m| !m.is_empty()) else {
         return errors(StatusCode::BAD_REQUEST, vec!["metric may not be empty".into()]);
     };
+    if let Err(r) = auth::check_access(&access, [metric], Permission::Read) {
+        return r;
+    }
     let start = body.get("start_absolute").and_then(J::as_i64).unwrap_or(0);
     let end = body.get("end_absolute").and_then(J::as_i64).unwrap_or_else(now_ms);
     let mut filter = TagFilter::all();

@@ -115,11 +115,11 @@ function StorageLine() {
   )
 }
 
-/** Sign in as the admin. `optional` adds a way back when the data pages are open without a login. */
+/** Sign in as admin or a local user. `optional` adds a way back when the data pages are open without a login. */
 export function LoginScreen({ optional = false }: { optional?: boolean }) {
   const { refresh } = useAuth()
   const navigate = useNavigate()
-  const [username, setUsername] = useState('admin')
+  const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [show, setShow] = useState(false)
   const login = useMutation({
@@ -151,6 +151,7 @@ export function LoginScreen({ optional = false }: { optional?: boolean }) {
             value={username}
             onChange={(e) => setUsername(e.target.value)}
             autoComplete="username"
+            placeholder="admin or your user name"
             required
           />
         </Field>

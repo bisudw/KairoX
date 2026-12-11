@@ -25,6 +25,7 @@
 //! The API is described in OpenAPI 3.1 ([`openapi`]), served at
 //! `GET /api/v1/openapi.json`.
 
+pub mod accounts;
 pub mod annotations;
 pub mod auth;
 pub mod corrections;
@@ -45,7 +46,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
-use kairox_auth::{AccessMode, Security};
+use kairox_auth::{AccessMode, Permission, Security};
 use kairox_query::QueryError;
 use kairox_storage::Storage;
 use metrics::Metrics;
@@ -171,10 +172,10 @@ pub fn router(store: AppState) -> Router {
 }
 
 pub fn router_with(api: Arc<Api>, opts: ApiOptions) -> Router {
-    let auth_state = auth::AuthState { security: opts.security.clone(), secure_cookie: opts.secure_cookie };
+    let auth_state = auth::AuthState::new(opts.security.clone(), opts.secure_cookie);
     let mut app = data_routes(api);
     if opts.admin {
-        app = app.merge(auth::routes(auth_state.clone()));
+        app = app.merge(auth::routes(auth_state.clone())).merge(accounts::routes(auth_state.clone()));
         if let Some(j) = opts.jobs {
             app = app.merge(jobs::routes(jobs::JobsState { jobs: j, security: opts.security.clone() }));
         }
@@ -275,7 +276,10 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-async fn write(State(api): State<Ctx>, body: Bytes) -> Response {
+/// The caller's per-metric access, when the auth layer is present.
+pub(crate) type AccessExt = Option<axum::Extension<auth::Access>>;
+
+async fn write(State(api): State<Ctx>, access: AccessExt, body: Bytes) -> Response {
     let m = &api.metrics;
     m.write_requests.fetch_add(1, Relaxed);
     let mut batches = match parse_json(&body)
@@ -290,6 +294,11 @@ async fn write(State(api): State<Ctx>, body: Bytes) -> Response {
     if let Some(e) = batches.iter().find_map(|b| kairox_query::corrections::check_name(&b.name).err()) {
         m.write_rejected.fetch_add(1, Relaxed);
         return errors(StatusCode::BAD_REQUEST, vec![e]);
+    }
+    // The whole batch is refused if any metric in it is (nothing is half written).
+    if let Err(r) = auth::check_access(&access, batches.iter().map(|b| b.name.as_str()), Permission::Write) {
+        m.write_rejected.fetch_add(1, Relaxed);
+        return r;
     }
     let points: usize = batches.iter().map(|b| b.points.len()).sum();
     check_clock_drift(&api, &batches);
@@ -372,9 +381,22 @@ impl QueryInfo {
         QueryInfo {
             kind,
             metrics: req.metrics.iter().map(|m| m.name.clone()).collect(),
-            principal: caller.map_or_else(|| "anonymous".into(), |p| jobs::owner(&p.0)),
+            principal: caller.map_or_else(|| "anonymous".into(), |p| p.0.label()),
         }
     }
+}
+
+/// Check the caller may `perm` every metric of a query; `save_as` targets
+/// also need write access.
+fn check_query(access: &AccessExt, req: &kairox_query::QueryRequest, perm: Permission) -> Result<(), Response> {
+    auth::check_access(access, req.metrics.iter().map(|m| m.name.as_str()), perm)?;
+    let targets = req
+        .metrics
+        .iter()
+        .flat_map(|m| m.aggregators.iter())
+        .filter(|a| a.name == "save_as")
+        .filter_map(|a| a.metric_name.as_deref());
+    auth::check_access(access, targets, Permission::Write)
 }
 
 /// Run one query under a slot, with metrics, listed as running until it
@@ -412,12 +434,16 @@ async fn query(
     State(api): State<Ctx>,
     may_write: Option<axum::Extension<auth::MayWrite>>,
     caller: Caller,
+    access: AccessExt,
     body: Bytes,
 ) -> Response {
     let req = match parse_query(&body) {
         Ok(r) => r,
         Err(r) => return r,
     };
+    if let Err(r) = check_query(&access, &req, Permission::Read) {
+        return r;
+    }
     // save_as writes a new metric, so it needs write access. Without the
     // auth layer (embedded use, tests) everything is allowed.
     if req.writes() && matches!(may_write, Some(axum::Extension(auth::MayWrite(false)))) {
@@ -430,11 +456,14 @@ async fn query(
     }
 }
 
-async fn query_tags(State(api): State<Ctx>, caller: Caller, body: Bytes) -> Response {
+async fn query_tags(State(api): State<Ctx>, caller: Caller, access: AccessExt, body: Bytes) -> Response {
     let req = match parse_query(&body) {
         Ok(r) => r,
         Err(r) => return r,
     };
+    if let Err(r) = check_query(&access, &req, Permission::Read) {
+        return r;
+    }
     let info = QueryInfo::new("query_tags", &req, caller);
     match run_query(&api, info, kairox_query::query_tags(api.store.as_ref(), req, now_ms())).await {
         Ok(v) => Json(v).into_response(),
@@ -442,23 +471,30 @@ async fn query_tags(State(api): State<Ctx>, caller: Caller, body: Bytes) -> Resp
     }
 }
 
-async fn delete_points(State(api): State<Ctx>, caller: Caller, body: Bytes) -> Response {
+async fn delete_points(State(api): State<Ctx>, caller: Caller, access: AccessExt, body: Bytes) -> Response {
     let req = match parse_query(&body) {
         Ok(r) => r,
         Err(r) => return r,
     };
-    let admin = matches!(&caller, Some(axum::Extension(kairox_auth::Principal::Admin)));
+    let admin = caller.as_ref().is_some_and(|axum::Extension(p)| p.is_admin());
     if !admin && req.metrics.iter().any(|m| m.name.starts_with(kairox_query::corrections::RESERVED)) {
         return errors(StatusCode::FORBIDDEN, vec!["deleting KairoX's own metrics needs admin".into()]);
     }
+    if let Err(r) = check_query(&access, &req, Permission::Write) {
+        return r;
+    }
+    let names: Vec<String> = req.metrics.iter().map(|m| m.name.clone()).collect();
     let info = QueryInfo::new("delete", &req, caller);
     match run_query(&api, info, kairox_query::delete_with(api.store.as_ref(), req, now_ms(), api.env())).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => auth::noted(StatusCode::NO_CONTENT.into_response(), Some(names.join(", ")), ""),
         Err(r) => r,
     }
 }
 
-async fn delete_metric(State(api): State<Ctx>, Path(name): Path<String>) -> Response {
+async fn delete_metric(State(api): State<Ctx>, access: AccessExt, Path(name): Path<String>) -> Response {
+    if let Err(r) = auth::check_access(&access, [name.as_str()], Permission::Write) {
+        return r;
+    }
     match api.store.delete_metric(&name).await {
         Ok(()) => {
             api.cache.invalidate(&name);
@@ -475,14 +511,18 @@ fn results(r: kairox_core::Result<Vec<String>>) -> Response {
     }
 }
 
-async fn metric_names(State(api): State<Ctx>, Query(q): Query<HashMap<String, String>>) -> Response {
+async fn metric_names(State(api): State<Ctx>, access: AccessExt, Query(q): Query<HashMap<String, String>>) -> Response {
     let r = api.store.metric_names().await.map(|mut names| {
         match q.get("prefix") {
             Some(prefix) => names.retain(|n| n.starts_with(prefix.as_str())),
             // KairoX's own metrics (correction history) only when asked for.
             None => names.retain(|n| !n.starts_with(kairox_query::corrections::RESERVED)),
         }
-        names
+        // Only the metrics the caller may read are listed.
+        match &access {
+            Some(a) => a.readable(names),
+            None => names,
+        }
     });
     results(r)
 }

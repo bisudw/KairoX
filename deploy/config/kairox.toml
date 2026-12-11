@@ -77,8 +77,12 @@ run_rollups = true                    # roll-up tasks; with several nodes, true 
 
 [security]
 # passwordless: anyone who can reach the port reads and writes (KairosDB behaviour)
-# mixed:        same as passwordless until per-metric ACLs arrive (phase 2)
-# authenticated: every data request needs an API key or the admin password
+# mixed:        open, except metrics named by an access rule (Security > Metric access)
+# authenticated: every data request needs a user or API key; rules grant access
 # The admin password is always required for admin pages and APIs. On first
 # start a setup token is written to the log; enter it in the web UI.
 access_mode = "passwordless"
+# Days audit events are kept in Cassandra.
+audit_retention_days = 365
+# Memory backend: size of audit.jsonl in data_dir before it is rotated.
+audit_file_mb = 64

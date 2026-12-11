@@ -28,7 +28,7 @@ use axum::{
 };
 use base64::Engine;
 use futures::StreamExt;
-use kairox_auth::{Need, Principal, Security};
+use kairox_auth::{Need, Permission, Principal, Security};
 use kairox_jobs::import::{ImportFormat, ImportSpec, UPLOAD};
 use kairox_jobs::schedule::NewSchedule;
 use kairox_jobs::{Job, JobSpec, Jobs, SubmitError};
@@ -77,11 +77,7 @@ fn principal(req: &Request) -> Principal {
 
 /// The owner label stored on a job.
 pub fn owner(p: &Principal) -> String {
-    match p {
-        Principal::Admin => "admin".into(),
-        Principal::ApiKey { id, .. } => format!("api_key:{id}"),
-        Principal::Anonymous => "anonymous".into(),
-    }
+    p.label()
 }
 
 fn allowed(st: &JobsState, p: &Principal, need: Need) -> Result<(), Response> {
@@ -91,18 +87,36 @@ fn allowed(st: &JobsState, p: &Principal, need: Need) -> Result<(), Response> {
     })
 }
 
+/// An export by a caller limited to some metrics may name only metrics it
+/// may read, and no patterns (they could match more later).
+fn export_allowed(st: &JobsState, p: &Principal, metrics: &[String]) -> Result<(), Response> {
+    if st.security.unrestricted(p, Permission::Read) {
+        return Ok(());
+    }
+    if let Some(m) = metrics.iter().find(|m| m.contains('*')) {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            format!("'{m}': your access covers only some metrics, so list metric names instead of patterns"),
+        ));
+    }
+    st.security.check_metrics(p, metrics.iter().map(|m| m.trim()), Permission::Read).map_err(|e| match e {
+        kairox_auth::AuthError::Unauthenticated(m) => err(StatusCode::UNAUTHORIZED, m),
+        kairox_auth::AuthError::Forbidden(m) => err(StatusCode::FORBIDDEN, m),
+    })
+}
+
 /// The job, if `p` may see it (404 otherwise, so ids do not leak).
 fn visible(st: &JobsState, p: &Principal, id: &str) -> Result<Job, Response> {
     st.jobs
         .get(id)
-        .filter(|j| *p == Principal::Admin || j.owner == owner(p))
+        .filter(|j| p.is_admin() || j.owner == owner(p))
         .ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no such job: {id}")))
 }
 
 async fn list(State(st): State<JobsState>, req: Request) -> Response {
     let p = principal(&req);
     let me = owner(&p);
-    let jobs: Vec<Job> = st.jobs.list().into_iter().filter(|j| p == Principal::Admin || j.owner == me).collect();
+    let jobs: Vec<Job> = st.jobs.list().into_iter().filter(|j| p.is_admin() || j.owner == me).collect();
     Json(json!({ "jobs": jobs })).into_response()
 }
 
@@ -125,8 +139,17 @@ async fn submit(State(st): State<JobsState>, req: Request) -> Response {
     if let Err(r) = allowed(&st, &p, need) {
         return r;
     }
+    if let JobSpec::Export(e) = &spec
+        && let Err(r) = export_allowed(&st, &p, &e.metrics)
+    {
+        return r;
+    }
     match st.jobs.submit(spec, &owner(&p)).await {
-        Ok(j) => (StatusCode::ACCEPTED, Json(j)).into_response(),
+        Ok(j) => {
+            let detail = format!("{} job", j.spec.kind());
+            let id = j.id.clone();
+            crate::auth::noted((StatusCode::ACCEPTED, Json(j)).into_response(), Some(id), detail)
+        }
         Err(e) => submit_error(e),
     }
 }
@@ -194,8 +217,16 @@ struct ImportParams {
 
 async fn import(State(st): State<JobsState>, Query(q): Query<ImportParams>, req: Request) -> Response {
     let p = principal(&req);
-    if let Err(r) = allowed(&st, &p, Need::Write) {
+    if let Err(r) = allowed(&st, &p, if q.dry_run { Need::Read } else { Need::Write }) {
         return r;
+    }
+    // The metrics in the file are known only once it is read, so a caller
+    // limited to some metrics may only try a file (dry run).
+    if !q.dry_run && !st.security.unrestricted(&p, Permission::Write) {
+        return err(
+            StatusCode::FORBIDDEN,
+            "importing writes any metric in the file: it needs an administrator or a key or user allowed to write every metric (a dry run is fine)",
+        );
     }
     let (id, dir) = match st.jobs.new_id() {
         Ok(x) => x,

@@ -326,6 +326,30 @@ struct KvStmts {
     del: PreparedStatement,
 }
 
+struct AuditStmts {
+    insert: PreparedStatement,
+    select: PreparedStatement,
+}
+
+/// One row of `kairos_security.audit_log` (the auth crate owns the meaning).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditRow {
+    /// Milliseconds since the epoch.
+    pub time: i64,
+    /// Unique within the millisecond.
+    pub id: String,
+    pub actor: String,
+    pub action: String,
+    pub target: String,
+    pub outcome: String,
+    pub detail: String,
+    pub source: String,
+}
+
+/// Audit rows are partitioned by UTC day (days since the epoch).
+pub fn audit_day(time_ms: i64) -> i64 {
+    time_ms.div_euclid(86_400_000)
+}
 #[derive(Default)]
 struct Caches {
     since: Option<Instant>,
@@ -359,6 +383,8 @@ pub struct CassandraStore {
     jobs: OnceCell<KvStmts>,
     /// KairosDB metadata (`<keyspace>.metadata`), prepared on first use.
     meta: OnceCell<MetaStmts>,
+    /// Audit log (`<security keyspace>.audit_log`), prepared on first use.
+    audit: OnceCell<AuditStmts>,
     caches: Mutex<Caches>,
 }
 
@@ -371,6 +397,7 @@ impl CassandraStore {
             kv: OnceCell::new(),
             jobs: OnceCell::new(),
             meta: OnceCell::new(),
+            audit: OnceCell::new(),
             caches: Mutex::new(Caches::default()),
         }
     }
@@ -487,6 +514,73 @@ impl CassandraStore {
 
     pub async fn kv_delete(&self, key: &str) -> Result<()> {
         self.table_delete(false, key).await
+    }
+
+    async fn audit_stmts<'a>(&'a self, c: &Connected) -> Result<&'a AuditStmts> {
+        let t = format!("{}.audit_log", self.cfg.security_keyspace);
+        self.audit
+            .get_or_try_init(|| async {
+                let prep = |q: String| async {
+                    let mut p = c.session.prepare(q).await.map_err(|e| {
+                        Error::Storage(format!("table {t}: {e} (create it or set create_schema = true)"))
+                    })?;
+                    p.set_execution_profile_handle(Some(c.write.clone()));
+                    Ok::<_, Error>(p)
+                };
+                Ok(AuditStmts {
+                    insert: prep(format!(
+                        "INSERT INTO {t} (day, time, id, actor, action, target, outcome, detail, source) \
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?"
+                    ))
+                    .await?,
+                    select: prep(format!(
+                        "SELECT time, id, actor, action, target, outcome, detail, source FROM {t} \
+                         WHERE day = ? AND time >= ? AND time <= ?"
+                    ))
+                    .await?,
+                })
+            })
+            .await
+    }
+
+    /// Store an audit row; it expires after `ttl_secs` (0: never).
+    pub async fn audit_append(&self, r: &AuditRow, ttl_secs: i32) -> Result<()> {
+        let c = self.conn().await?;
+        let st = &self.audit_stmts(c).await?.insert;
+        let v = (
+            audit_day(r.time),
+            r.time,
+            &r.id,
+            &r.actor,
+            &r.action,
+            &r.target,
+            &r.outcome,
+            &r.detail,
+            &r.source,
+            ttl_secs.max(0),
+        );
+        c.session.execute_unpaged(st, v).await.map_err(unavailable)?;
+        Ok(())
+    }
+
+    /// Audit rows of one day between `from` and `to`, newest first.
+    pub async fn audit_rows(&self, day: i64, from: i64, to: i64) -> Result<Vec<AuditRow>> {
+        let c = self.conn().await?;
+        let st = self.audit_stmts(c).await?.select.clone();
+        type Row = (i64, String, String, String, String, String, String, String);
+        let mut rows = c
+            .session
+            .execute_iter(st, (day, from, to))
+            .await
+            .map_err(unavailable)?
+            .rows_stream::<Row>()
+            .map_err(err)?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next().await {
+            let (time, id, actor, action, target, outcome, detail, source) = r.map_err(unavailable)?;
+            out.push(AuditRow { time, id, actor, action, target, outcome, detail, source });
+        }
+        Ok(out)
     }
 
     /// Every background job record (`<keyspace>.jobs`).
@@ -826,6 +920,11 @@ async fn create_schema(session: &Session, cfg: &CassandraConfig) -> Result<()> {
             repl.join(", ")
         ),
         format!("CREATE TABLE IF NOT EXISTS {sks}.kv (k text PRIMARY KEY, v text)"),
+        format!(
+            "CREATE TABLE IF NOT EXISTS {sks}.audit_log (day bigint, time bigint, id text, actor text, \
+             action text, target text, outcome text, detail text, source text, \
+             PRIMARY KEY ((day), time, id)) WITH CLUSTERING ORDER BY (time DESC, id ASC)"
+        ),
     ];
     for q in ddl {
         session.query_unpaged(q, &[]).await.map_err(err)?;

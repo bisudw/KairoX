@@ -14,8 +14,8 @@ Set with `[security] access_mode` or `KAIROX_ACCESS_MODE`.
 | Mode | Data reads and writes | Use when |
 |---|---|---|
 | `passwordless` (default) | Open to anyone who can reach the port, like KairosDB | Migrating existing clients; trusted networks |
-| `mixed` | Open, except metrics protected by an ACL (ACLs arrive in phase 2; until then this acts like `passwordless`) | Protecting sensitive metrics while legacy clients keep working |
-| `authenticated` | Every request needs an API key, the admin password or a UI session | Production on shared or untrusted networks |
+| `mixed` | Open, except metrics named by an [access rule](../../security/acl/) | Protecting sensitive metrics while legacy clients keep working |
+| `authenticated` | Every request needs a user, an API key or a UI session; [rules](../../security/acl/) say which metrics | Production on shared or untrusted networks |
 
 Version and health endpoints are open in every mode so load balancers can
 probe them.
@@ -38,18 +38,20 @@ the security pages, API key management and password changes.
 
 | Where | How |
 |---|---|
-| REST | `Authorization: Bearer kx_...`, or Basic with the admin password, or Basic with any user and an API key as the password |
+| REST | `Authorization: Bearer kx_...`, or Basic with `admin` or a [user](../../security/acl/#users) and their password, or Basic with any user name and an API key as the password |
 | Web UI | Login form, then the `kairox_session` cookie |
 
 ## Where security data lives
 
-Security records (the admin password hash and API key records) are JSON
+Security records (the admin password hash, users, groups, rules and API key records) are JSON
 values in the Cassandra table `kairos_security.kv`, read and written at
 LOCAL_QUORUM in the write datacenter. With the memory backend they live in
 `<data_dir>/security.json` (mode 0600).
 
 Every node caches the records and reloads them every 30 seconds, so a key
 revoked on one node stops working on every node within 30 seconds.
+
+Changes, sign-ins and refused requests go to the [audit log](../../security/audit/).
 
 ## Defence in depth
 
@@ -62,7 +64,6 @@ revoked on one node stops working on every node within 30 seconds.
 
 | Phase | Feature |
 |---|---|
-| 2 | Users, groups and [per-metric ACLs](../../security/acl/); `mixed` mode enforcement; audit log |
 | 3 | Node-to-node mutual TLS |
 | 4 | Tag conditions in ACL rules, client-certificate login, per-user query limits, electronic signatures, IEC 62443 SL2 readiness review |
 

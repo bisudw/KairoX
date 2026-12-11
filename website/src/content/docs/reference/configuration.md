@@ -101,6 +101,8 @@ Background jobs: [export, import and backup](../../api/jobs/).
 | Key | Default | Meaning |
 |---|---|---|
 | `access_mode` | `"passwordless"` | `passwordless`, `mixed` or `authenticated`. See [Security model](../../security/overview/). |
+| `audit_retention_days` | `365` | Days [audit events](../../security/audit/) are kept in Cassandra. |
+| `audit_file_mb` | `64` | Memory backend: size of `audit.jsonl` before it is rotated. |
 
 ## Production example
 

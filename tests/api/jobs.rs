@@ -139,7 +139,7 @@ async fn ownership_and_permissions() {
     let n = node(AccessMode::Authenticated).await;
     n.security.setup(&n.security.setup_token().unwrap(), PASSWORD).await.unwrap();
     let admin = basic("admin", PASSWORD);
-    let (_, reader) = n.security.create_key("reader", Permission::Read).await.unwrap();
+    let (_, reader) = n.security.create_key("reader", Permission::Read, vec![]).await.unwrap();
     let reader = format!("Bearer {reader}");
 
     let spec = json!({"type": "export", "metrics": ["x"], "start": 0, "end": 1});
@@ -178,7 +178,7 @@ async fn config_backup_and_restore() {
     let n = node(AccessMode::Authenticated).await;
     n.security.setup(&n.security.setup_token().unwrap(), PASSWORD).await.unwrap();
     let admin = basic("admin", PASSWORD);
-    let (key, secret) = n.security.create_key("k1", Permission::ReadWrite).await.unwrap();
+    let (key, secret) = n.security.create_key("k1", Permission::ReadWrite, vec![]).await.unwrap();
 
     let pass = "a long backup passphrase";
     let (s, _, job) = send_full(
@@ -227,7 +227,7 @@ async fn schedules_are_admin_only() {
     let n = node(AccessMode::Authenticated).await;
     n.security.setup(&n.security.setup_token().unwrap(), PASSWORD).await.unwrap();
     let admin = basic("admin", PASSWORD);
-    let (_, secret) = n.security.create_key("k1", Permission::ReadWrite).await.unwrap();
+    let (_, secret) = n.security.create_key("k1", Permission::ReadWrite, vec![]).await.unwrap();
     let key = format!("Bearer {secret}");
     let body = json!({"name": "nightly", "every_hours": 24,
         "job": {"type": "config_backup", "passphrase": "nightly backup passphrase"}});

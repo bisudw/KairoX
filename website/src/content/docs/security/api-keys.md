@@ -13,15 +13,24 @@ touching the others.
 - It is shown **once**, when created. KairoX stores only its SHA-256 hash,
   name and permission.
 - Each key has one permission: `read`, `write` or `read_write`.
+- A key can be limited to metric patterns (`plant1.line1.*`), the same
+  patterns as [access rules](../../security/acl/). Give collectors a key
+  limited to the metrics they write. A key with no patterns reaches every
+  metric.
 
 ## Create a key
 
-In the web UI, open **Security → API keys → New key**. Or with curl:
+In the web UI, open **Security → API keys**. Or with curl:
 
 ```sh
 curl -u admin:"$ADMIN_PASSWORD" -X POST localhost:8080/api/v1/apikeys \
   -H 'Content-Type: application/json' \
   -d '{"name":"grafana-readonly","permission":"read"}'
+
+# A collector that may only write line 1
+curl -u admin:"$ADMIN_PASSWORD" -X POST localhost:8080/api/v1/apikeys \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"line1-collector","permission":"write","metrics":["plant1.line1.*"]}'
 ```
 
 ## Use a key

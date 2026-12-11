@@ -42,7 +42,7 @@ export default function Layout() {
   if (auth.loading) return <div className="kx-auth" />
   if (auth.status?.setup_required) return <SetupScreen />
   if (auth.needsLogin) return <LoginScreen />
-  if (location.pathname === '/login') return <LoginScreen optional={!auth.isAdmin} />
+  if (location.pathname === '/login') return <LoginScreen optional={!auth.signedIn} />
 
   return (
     <div className="kx-shell">
@@ -72,11 +72,16 @@ export default function Layout() {
             {theme === 'dark' ? <IconSun size={18} /> : <IconMoon size={18} />}
           </button>
           <span aria-hidden="true" className="kx-vsep" />
-          {auth.isAdmin ? (
+          {auth.signedIn ? (
             <>
-              <span className="kx-avatar" title="admin · Administrator">
-                A
-              </span>
+              <Link
+                to="/security/account"
+                className="kx-avatar text-decoration-none"
+                title={`${auth.userName} · ${auth.isAdmin ? 'Administrator' : 'User'} · your account`}
+                aria-label="Your account"
+              >
+                {(auth.userName ?? '?').charAt(0).toUpperCase()}
+              </Link>
               <button
                 type="button"
                 className="kx-icon-btn plain"
@@ -88,7 +93,7 @@ export default function Layout() {
               </button>
             </>
           ) : (
-            <Link to="/login" className="kx-icon-btn plain" aria-label="Sign in as admin" title="Sign in as admin">
+            <Link to="/login" className="kx-icon-btn plain" aria-label="Sign in" title="Sign in">
               <IconLogin size={18} />
             </Link>
           )}

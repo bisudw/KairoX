@@ -4,6 +4,58 @@
  */
 
 export interface paths {
+    "/api/v1/acl": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Metric access rules. */
+        get: operations["list_rules"];
+        put?: never;
+        /** Grant a user or group read and/or write on metrics matching a pattern. */
+        post: operations["create_rule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/acl/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** What a user, API key or anonymous client may do with one metric, and why. */
+        post: operations["check_access"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/acl/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a rule. */
+        delete: operations["delete_rule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/annotations": {
         parameters: {
             query?: never;
@@ -90,6 +142,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Audit events, newest first (administrators only). Defaults: the last 7
+         *     days, 500 events (at most 5000).
+         */
+        get: operations["audit_log"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -99,7 +171,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Log in as admin; returns the `kairox_session` cookie. */
+        /** Sign in as admin or a local user; returns the `kairox_session` cookie. */
         post: operations["auth_login"];
         delete?: never;
         options?: never;
@@ -133,7 +205,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Change the admin password (ends every session). */
+        /** Change your own password (admin or a local user); ends your other sessions. */
         post: operations["auth_password"];
         delete?: never;
         options?: never;
@@ -326,6 +398,42 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Groups with their members. */
+        get: operations["list_groups"];
+        put?: never;
+        /** Create a group. */
+        post: operations["create_group"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/groups/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Change a group's description. */
+        put: operations["update_group"];
+        post?: never;
+        /** Delete a group, its rules and its memberships. */
+        delete: operations["delete_group"];
         options?: never;
         head?: never;
         patch?: never;
@@ -760,6 +868,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Local users (administrators only). */
+        get: operations["list_users"];
+        put?: never;
+        /** Create a local user. */
+        post: operations["create_user"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One user. */
+        get: operations["get_user"];
+        /** Change a user: reset the password, groups, administrator, disabled. */
+        put: operations["update_user"];
+        post?: never;
+        /** Delete a user and its rules. */
+        delete: operations["delete_user"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/version": {
         parameters: {
             query?: never;
@@ -798,8 +943,35 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AccessCheck: {
+            subject: components["schemas"]["CheckSubject"];
+            metric: string;
+        };
+        AccessCheckResult: {
+            read: boolean;
+            write: boolean;
+            /** @description Why, in plain words. */
+            reason: string;
+        };
         /** @enum {string} */
         AccessMode: "passwordless" | "mixed" | "authenticated";
+        /**
+         * @description A grant: the subject may read and/or write the metrics matching the
+         *     pattern. In mixed mode a metric named by any rule is protected; in
+         *     authenticated mode users get only what rules grant.
+         */
+        AclRule: {
+            id: string;
+            subject: components["schemas"]["Subject"];
+            /** @description Exact name, `prefix.*` or a glob with `*`. */
+            pattern: string;
+            permission: components["schemas"]["Permission"];
+            /**
+             * Format: int64
+             * @description Milliseconds since the epoch.
+             */
+            created: number;
+        };
         /**
          * @description One step of the aggregator chain; fields beyond `name` depend on the
          *     aggregator (see the aggregator reference).
@@ -906,12 +1078,36 @@ export interface components {
             id: string;
             name: string;
             permission: components["schemas"]["Permission"];
+            /** @description Metric patterns the key is limited to; empty means every metric. */
+            metrics: string[];
             /**
              * Format: int64
              * @description Milliseconds since the epoch.
              */
             created: number;
         };
+        /** @description One audit event. */
+        AuditEvent: {
+            /**
+             * Format: int64
+             * @description Milliseconds since the epoch.
+             */
+            time: number;
+            /** @description `admin`, `user:<name>`, `api_key:<id>` or `anonymous`. */
+            actor: string;
+            /** @description `auth.login`, `user.create`, `acl.delete`, `metric.delete`, `access.denied`, ... */
+            action: string;
+            target: string;
+            outcome: components["schemas"]["AuditOutcome"];
+            detail: string;
+            /** @description Client IP address. */
+            source: string;
+        };
+        AuditList: {
+            events: components["schemas"]["AuditEvent"][];
+        };
+        /** @enum {string} */
+        AuditOutcome: "ok" | "denied" | "failed";
         AuthStatus: {
             access_mode: components["schemas"]["AccessMode"];
             /** @description True until the admin password is set. */
@@ -919,6 +1115,14 @@ export interface components {
             /** @description False while the security records cannot be read. */
             ready: boolean;
             principal: components["schemas"]["Principal"];
+        };
+        /** @enum {string} */
+        CheckKind: "user" | "api_key" | "anonymous";
+        /** @description Whose access to test: a user, an API key (by id) or anonymous clients. */
+        CheckSubject: {
+            kind: components["schemas"]["CheckKind"];
+            /** @description User name or key id; leave out for anonymous. */
+            name?: string | null;
         };
         Corrected: {
             /** Format: int64 */
@@ -1027,6 +1231,17 @@ export interface components {
         ExportCompression: "zstd" | "gzip" | "none";
         /** @enum {string} */
         ExportFormat: "jsonl" | "csv" | "parquet";
+        Group: {
+            name: string;
+            description: string;
+            /**
+             * Format: int64
+             * @description Milliseconds since the epoch.
+             */
+            created: number;
+            /** @description User names (only in lists). */
+            members?: string[] | null;
+        };
         GroupBy: {
             /** @description `tag`, `time`, `value` or `bin`. */
             name: string;
@@ -1041,6 +1256,12 @@ export interface components {
             group_count?: number | null;
             /** @description `bin`: bin boundaries; a point's bin is how many are at or below its value. */
             bins?: number[] | null;
+        };
+        GroupList: {
+            groups: components["schemas"]["Group"][];
+        };
+        GroupUpdate: {
+            description: string;
         };
         /** @enum {string} */
         ImportFormat: "auto" | "jsonl" | "json" | "csv" | "parquet";
@@ -1211,6 +1432,10 @@ export interface components {
                 [key: string]: string;
             } | null;
         };
+        NewGroup: {
+            name: string;
+            description?: string | null;
+        };
         /**
          * @description A job to start. `export` needs read access; `import_kairosdb` and
          *     `config_backup` need admin.
@@ -1268,6 +1493,16 @@ export interface components {
         NewKey: {
             name: string;
             permission: components["schemas"]["Permission"];
+            /**
+             * @description Limit the key to metrics matching these patterns (`plant1.*`); leave
+             *     out for every metric.
+             */
+            metrics?: string[] | null;
+        };
+        NewRule: {
+            subject: components["schemas"]["Subject"];
+            pattern: string;
+            permission: components["schemas"]["Permission"];
         };
         NewSchedule: {
             name: string;
@@ -1283,6 +1518,13 @@ export interface components {
             first_run?: number | null;
             job: components["schemas"]["ScheduledJob"];
         };
+        NewUser: {
+            name: string;
+            /** @description At least 12 characters. */
+            password: string;
+            admin?: boolean | null;
+            groups?: string[] | null;
+        };
         PasswordChange: {
             current: string;
             new: string;
@@ -1296,8 +1538,15 @@ export interface components {
             /** @enum {string} */
             kind: "admin";
         } | {
+            name: string;
+            admin: boolean;
+            groups: string[];
+            /** @enum {string} */
+            kind: "user";
+        } | {
             id: string;
             permission: components["schemas"]["Permission"];
+            metrics: string[];
             /** @enum {string} */
             kind: "api_key";
         };
@@ -1428,6 +1677,9 @@ export interface components {
             execution_interval: components["schemas"]["RelativeTime"];
             rollups: components["schemas"]["Rollup"][];
         };
+        RuleList: {
+            rules: components["schemas"]["AclRule"][];
+        };
         Schedule: {
             id: string;
             name: string;
@@ -1492,8 +1744,43 @@ export interface components {
             token: string;
             password: string;
         };
+        /** @description Who a rule is for. */
+        Subject: {
+            kind: components["schemas"]["SubjectKind"];
+            name: string;
+        };
+        /** @enum {string} */
+        SubjectKind: "user" | "group";
         /** @enum {string} */
         TimeUnit: "milliseconds" | "seconds" | "minutes" | "hours" | "days" | "weeks" | "months" | "years";
+        /** @description A local user (never the password hash). */
+        User: {
+            /** @description 1 to 64 of `a-z 0-9 . _ -`. */
+            name: string;
+            /** @description Administrators may do everything the built-in admin can. */
+            admin: boolean;
+            groups: string[];
+            /** @description A disabled user cannot sign in. */
+            disabled: boolean;
+            /**
+             * Format: int64
+             * @description Milliseconds since the epoch.
+             */
+            created: number;
+        };
+        UserList: {
+            users: components["schemas"]["User"][];
+        };
+        /**
+         * @description Fields left out stay as they are. A new password or disabling ends the
+         *     user's sessions.
+         */
+        UserUpdate: {
+            password?: string | null;
+            admin?: boolean | null;
+            groups?: string[] | null;
+            disabled?: boolean | null;
+        };
         Version: {
             version: string;
         };
@@ -1506,6 +1793,115 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_rules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleList"];
+                };
+            };
+        };
+    };
+    create_rule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewRule"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AclRule"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    check_access: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccessCheck"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessCheckResult"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    delete_rule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
     create_annotation: {
         parameters: {
             query?: never;
@@ -1685,6 +2081,44 @@ export interface operations {
                 content?: never;
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    audit_log: {
+        parameters: {
+            query?: {
+                /** @description Milliseconds since the epoch */
+                from?: number;
+                /** @description Milliseconds since the epoch; default now */
+                to?: number;
+                limit?: number;
+                /** @description Exact actor, e.g. user:bob */
+                actor?: string;
+                /** @description Action prefix, e.g. user. or auth.login */
+                action?: string;
+                outcome?: components["schemas"]["AuditOutcome"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditList"];
+                };
+            };
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2134,6 +2568,117 @@ export interface operations {
                 content: {
                     "application/json": Record<string, never>[];
                 };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    list_groups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupList"];
+                };
+            };
+        };
+    };
+    create_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewGroup"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Group"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    update_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupUpdate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Group"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    delete_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             404: {
                 headers: {
@@ -3095,6 +3640,154 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Results"];
+                };
+            };
+        };
+    };
+    list_users: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserList"];
+                };
+            };
+        };
+    };
+    create_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewUser"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    get_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    update_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserUpdate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    delete_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
                 };
             };
         };
