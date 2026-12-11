@@ -26,7 +26,8 @@ use utoipa::{OpenApi, ToSchema};
         health_check, health_status, stats, metrics, auth_status, auth_setup, auth_login, auth_logout, auth_password,
         list_keys, create_key, revoke_key, list_jobs, submit_job, import_job, get_job, cancel_job, delete_job,
         job_file, list_schedules, create_schedule, delete_schedule, run_schedule, config_restore,
-        list_rollups, create_rollup, get_rollup, update_rollup, delete_rollup, rollup_status, run_rollup
+        list_rollups, create_rollup, get_rollup, update_rollup, delete_rollup, rollup_status, run_rollup,
+        list_queries, kill_query
     ),
     components(schemas(
         Metric, DataPoint, Quality, QueryRequest, MetricQuery, RelativeTime, TimeUnit, GroupBy, Aggregator,
@@ -218,7 +219,8 @@ pub struct QueryRequest {
     pub end_relative: Option<RelativeTime>,
     /// IANA time zone for calendar buckets, e.g. `Europe/Berlin`.
     pub time_zone: Option<String>,
-    /// Accepted for compatibility.
+    /// Seconds a cached read of the same metric, range, time zone and tags
+    /// may be reused (KairosDB's query cache). `0` refreshes the entry.
     pub cache_time: Option<i64>,
     /// KairoX extension: split reads on (`true`) or off (`false`) for this
     /// query, overriding the `split_reads` setting. Results are the same.
@@ -587,10 +589,31 @@ fn write() {}
     responses(
         (status = 200, body = QueryResponse),
         (status = 400, description = "Invalid query", body = Errors),
+        (status = 409, description = "Cancelled with DELETE /api/v1/queries/{id}", body = Errors),
         (status = 503, description = "Every query slot is busy, or storage is down: retry", body = Errors)
     ),
     security((), ("bearer" = []), ("basic" = [])))]
 fn query() {}
+
+/// Queries running on this node now (KairoX extension, admin): query,
+/// query/tags and delete requests, oldest first.
+#[utoipa::path(get, path = "/api/v1/queries", tag = "metadata",
+    responses(
+        (status = 200, description = "Running queries", body = Object, example = json!({"queries": [
+            {"id": 7, "kind": "query", "metrics": ["energy.meter.voltage"], "principal": "api_key:3f2a", "started": 1_796_918_400_000_i64}
+        ]})),
+        (status = 401, body = Errors), (status = 403, body = Errors)
+    ),
+    security(("bearer" = []), ("basic" = [])))]
+fn list_queries() {}
+
+/// Cancel a running query (KairoX extension, admin). Its storage reads stop
+/// and its client gets 409 "query cancelled".
+#[utoipa::path(delete, path = "/api/v1/queries/{id}", tag = "metadata", params(("id" = u64, Path)),
+    responses((status = 204, description = "Cancelled"), (status = 404, description = "Not running", body = Errors),
+        (status = 401, body = Errors), (status = 403, body = Errors)),
+    security(("bearer" = []), ("basic" = [])))]
+fn kill_query() {}
 
 /// Tags of the series a query matches, without values.
 #[utoipa::path(post, path = "/api/v1/datapoints/query/tags", tag = "data", request_body = QueryRequest,

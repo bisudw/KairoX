@@ -21,8 +21,8 @@ level), 🚧 in progress, ⏳ planned.
 | Exact KairosDB bucketing rules, calendar months and years, `time_zone` | 1 | 🚧 (calendar units and `time_zone` done; golden verification pending) |
 | Rollups (API and UI) | 2 | ✅ |
 | Metadata and features APIs | 2 | ✅ |
-| Query cache, kill query | 2 | ⏳ |
-| Golden tests against a real KairosDB 1.3 | 0 | ⏳ |
+| Query cache (`cache_time`), kill query | 2 | ✅ |
+| Golden tests against a real KairosDB 1.3 (192 cases, also on Cassandra with split reads on and off) | 0 | ✅ |
 | Import from an existing KairosDB keyspace | 2 | ⏳ |
 | Export to JSON lines (KairosDB export format), CSV or Parquet as a background job | 2 | ✅ |
 | Import KairoX and KairosDB export files, write bodies, CSV and Parquet, with dry run | 2 | ✅ |

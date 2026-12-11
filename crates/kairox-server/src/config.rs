@@ -87,6 +87,9 @@ pub struct HttpConfig {
     /// Warn when written points are this many seconds ahead of the server
     /// clock. Default 300.
     pub max_clock_drift_secs: u64,
+    /// Points the query cache (`cache_time`) holds in all. Default
+    /// 2,000,000 (about 50 MB); 0 turns the cache off.
+    pub query_cache_points: usize,
 }
 
 /// PEM certificate chain and private key. Reloaded on SIGHUP.
@@ -164,6 +167,7 @@ impl Default for HttpConfig {
             max_concurrent_queries: None,
             query_queue_timeout_secs: 10,
             max_clock_drift_secs: 300,
+            query_cache_points: kairox_api::DEFAULT_QUERY_CACHE_POINTS,
         }
     }
 }

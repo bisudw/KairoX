@@ -40,7 +40,7 @@ Give a start, and optionally an end. Each may be absolute or relative to now.
 | `end_absolute` | integer | Default: now |
 | `end_relative` | `{ "value": n, "unit": u }` | |
 | `time_zone` | string | IANA name, e.g. `Asia/Kolkata`. Used for calendar bucketing. Default UTC. |
-| `cache_time` | integer | Accepted for compatibility; the query cache arrives in phase 2 |
+| `cache_time` | integer | Seconds a cached read may be reused, as in KairosDB. The points read for each metric are cached under the metric name, the start and end as written (a relative start is the same key later on), the time zone and the tags. A later query with the same key reuses them if they are at most `cache_time` seconds old; aggregators, group by and limits still run fresh. `0` always reads storage and refreshes the entry. Cached points do not see later writes; deletes drop them. Unset: no cache. |
 | `split_reads` | boolean | KairoX extension: split reads on or off for this query, overriding the Cassandra `split_reads` setting. The results are the same either way. |
 
 Units: `milliseconds`, `seconds`, `minutes`, `hours`, `days`, `weeks`,

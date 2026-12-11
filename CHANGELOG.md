@@ -13,6 +13,12 @@ All notable changes to KairoX are recorded here. The format follows
 
 ### Added
 
+- Query cache: `cache_time` works as in KairosDB. Reads are cached per metric,
+  range as written, time zone and tags, in memory up to `query_cache_points`
+  (default 2 million). Deletes drop the metric's entries.
+- Kill query: `GET /api/v1/queries` lists running queries and
+  `DELETE /api/v1/queries/{id}` cancels one (admin). Cache counters in `/metrics`.
+- One query reads at most 16 of its metrics at once.
 - Split reads (opt-in): `split_reads = true` under `[storage.cassandra]`, or
   `"split_reads": true` in a query, reads each series as `split_slices` time
   slices side by side and joins them in order before aggregating. All golden

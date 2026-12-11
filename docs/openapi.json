@@ -460,6 +460,16 @@
               }
             }
           },
+          "409": {
+            "description": "Cancelled with DELETE /api/v1/queries/{id}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Every query slot is busy, or storage is down: retry",
             "content": {
@@ -1350,6 +1360,128 @@
         },
         "security": [
           {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/queries": {
+      "get": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Queries running on this node now (KairoX extension, admin): query,\nquery/tags and delete requests, oldest first.",
+        "operationId": "list_queries",
+        "responses": {
+          "200": {
+            "description": "Running queries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "queries": [
+                    {
+                      "id": 7,
+                      "kind": "query",
+                      "metrics": [
+                        "energy.meter.voltage"
+                      ],
+                      "principal": "api_key:3f2a",
+                      "started": 1796918400000
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/queries/{id}": {
+      "delete": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Cancel a running query (KairoX extension, admin). Its storage reads stop\nand its client gets 409 \"query cancelled\".",
+        "operationId": "kill_query",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Cancelled"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
           {
             "bearer": []
           },
@@ -2958,7 +3090,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Accepted for compatibility."
+            "description": "Seconds a cached read of the same metric, range, time zone and tags\nmay be reused (KairosDB's query cache). `0` refreshes the entry."
           },
           "split_reads": {
             "type": [

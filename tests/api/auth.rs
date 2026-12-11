@@ -129,6 +129,7 @@ async fn authenticated_mode() {
     let (_, _, q) = send_full(&app, req("POST", "/api/v1/datapoints/query", Some(&bearer_r), None, Some(copy))).await;
     assert_eq!(q["queries"][0]["results"][0]["tags"]["saved_from"], json!(["m"]));
     assert_eq!(send_full(&app, req("GET", "/api/v1/apikeys", Some(&bearer_r), None, None)).await.0, 403);
+    assert_eq!(send_full(&app, req("GET", "/api/v1/queries", Some(&bearer_r), None, None)).await.0, 403);
     assert_eq!(send_full(&app, req("GET", "/api/v1/metricnames", Some("Bearer kx_bad"), None, None)).await.0, 401);
 
     // Basic with the admin password.

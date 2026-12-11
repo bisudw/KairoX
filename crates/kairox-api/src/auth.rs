@@ -59,6 +59,8 @@ pub fn need_for(method: &Method, path: &str) -> Need {
         || api.starts_with("config/")
         || api == "schedules"
         || api.starts_with("schedules/")
+        || api == "queries"
+        || api.starts_with("queries/")
     {
         return Need::Admin;
     }

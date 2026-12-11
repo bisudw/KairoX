@@ -8,17 +8,20 @@
 //! `[timestamp, value, quality]`.
 
 pub mod agg;
+pub mod cache;
 pub mod group;
 pub mod rollup;
 pub mod time;
 
 use agg::{Aggregator, AggregatorSpec, is_gap};
+use futures::{StreamExt, TryStreamExt};
 use group::Grouper;
 use kairox_core::{Point, Quality, RelTime, Tags, Value, WriteBatch};
-use kairox_storage::{ScanOptions, Storage, TagFilter};
+use kairox_storage::{ScanOptions, SeriesData, Storage, TagFilter};
 use serde::Deserialize;
 use serde_json::{Map, Value as J, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Why a query failed.
 #[derive(Debug)]
@@ -43,8 +46,8 @@ pub struct QueryRequest {
     pub end_relative: Option<RelTime>,
     #[serde(default)]
     pub metrics: Vec<MetricQuery>,
-    /// Accepted for compatibility; the query cache arrives in phase 2.
-    #[allow(dead_code)]
+    /// Seconds a cached read of the same metric, range and tags may be
+    /// reused (see [`cache`]). Unset: no cache.
     pub cache_time: Option<i64>,
     pub time_zone: Option<String>,
     /// KairoX extension: split reads on or off for this query (see the
@@ -194,16 +197,63 @@ fn plan(req: &QueryRequest, now: i64, check_aggregators: bool) -> Result<Plan<'_
 
 /// Run a query. `now` is the current time in ms (passed in for testability).
 pub async fn execute<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: i64) -> Result<J, QueryError> {
+    execute_with(store, req, now, QueryEnv::default()).await
+}
+
+/// Node services a query may use.
+#[derive(Default, Clone, Copy)]
+pub struct QueryEnv<'a> {
+    /// The query cache, for queries that set `cache_time`.
+    pub cache: Option<&'a cache::QueryCache>,
+}
+
+/// Metrics of one query read at once. Each runs its own series reads side
+/// by side, so this bounds what one large query asks of the storage at once.
+pub const METRICS_AT_ONCE: usize = 16;
+
+/// How the metrics of one query read their points.
+struct Read<'a> {
+    opts: ScanOptions,
+    /// Cache, `range` part of the key, `cache_time` in ms.
+    cache: Option<(&'a cache::QueryCache, String, i64)>,
+    now: i64,
+}
+
+/// [`execute`] with node services.
+pub async fn execute_with<S: Storage + ?Sized>(
+    store: &S,
+    req: QueryRequest,
+    now: i64,
+    env: QueryEnv<'_>,
+) -> Result<J, QueryError> {
     let p = plan(&req, now, true)?;
-    let opts = ScanOptions { split_reads: req.split_reads };
-    // The metrics of one query are independent: read them side by side, as KairosDB does.
-    let queries = futures::future::try_join_all(
-        p.metrics
-            .iter()
-            .map(|(m, filter, aggs, groupers)| run_metric(store, m, filter, aggs, groupers, p.start, p.end, opts)),
-    )
-    .await?;
+    let read = Read {
+        opts: ScanOptions { split_reads: req.split_reads },
+        cache: match (env.cache, req.cache_time) {
+            (Some(c), Some(secs)) => Some((c, range_key(&req), secs.max(0).saturating_mul(1000))),
+            _ => None,
+        },
+        now,
+    };
+    // The metrics of one query are independent: read them side by side, as
+    // KairosDB does, at most METRICS_AT_ONCE at a time, answers in order.
+    // (Futures collected first: a stream with a borrowing closure in it is
+    // not provably Send, which spawned callers such as roll-ups need.)
+    let reads: Vec<_> = p
+        .metrics
+        .iter()
+        .map(|(m, filter, aggs, groupers)| run_metric(store, m, filter, aggs, groupers, p.start, p.end, &read))
+        .collect();
+    let queries: Vec<J> = futures::stream::iter(reads).buffered(METRICS_AT_ONCE).try_collect().await?;
     Ok(object([("queries", J::Array(queries))]))
+}
+
+/// The time range as written in the query (cache key part).
+fn range_key(req: &QueryRequest) -> String {
+    format!(
+        "{:?}|{:?}|{:?}|{:?}|{:?}",
+        req.start_absolute, req.start_relative, req.end_absolute, req.end_relative, req.time_zone
+    )
 }
 
 /// `POST /api/v1/datapoints/query/tags`: the tags of matching series, one
@@ -227,9 +277,22 @@ pub async fn query_tags<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: 
 /// `POST /api/v1/datapoints/delete`: delete the points the query matches.
 /// Aggregators, group_by and limit are ignored, as in KairosDB.
 pub async fn delete<S: Storage + ?Sized>(store: &S, req: QueryRequest, now: i64) -> Result<(), QueryError> {
+    delete_with(store, req, now, QueryEnv::default()).await
+}
+
+/// [`delete`]; also drops the cached reads of the metrics it touches.
+pub async fn delete_with<S: Storage + ?Sized>(
+    store: &S,
+    req: QueryRequest,
+    now: i64,
+    env: QueryEnv<'_>,
+) -> Result<(), QueryError> {
     let p = plan(&req, now, false)?;
     for (m, filter, _, _) in &p.metrics {
         store.delete_range(&m.name, p.start, p.end, filter).await?;
+        if let Some(c) = env.cache {
+            c.invalidate(&m.name);
+        }
     }
     Ok(())
 }
@@ -252,14 +315,28 @@ async fn run_metric<S: Storage + ?Sized>(
     groupers: &[Grouper],
     start: i64,
     end: i64,
-    opts: ScanOptions,
+    read: &Read<'_>,
 ) -> Result<J, QueryError> {
     let group_tags: Vec<String> =
         m.group_by.iter().filter(|g| g.name == "tag").flat_map(|g| g.tags.iter().cloned()).collect();
 
     let mut groups: BTreeMap<Vec<Option<String>>, Group> = BTreeMap::new();
     let mut sample_size = 0usize;
-    for sd in store.scan_with(&m.name, start, end, filter, opts).await? {
+    let data: Arc<Vec<SeriesData>> = match &read.cache {
+        Some((c, range, max_age)) => {
+            let key = cache::CacheKey { metric: m.name.clone(), range: range.clone(), filter: filter.clone() };
+            match c.get(&key, read.now, *max_age) {
+                Some(d) => d,
+                None => {
+                    let d = Arc::new(store.scan_with(&m.name, start, end, filter, read.opts).await?);
+                    c.put(key, read.now, d.clone());
+                    d
+                }
+            }
+        }
+        None => Arc::new(store.scan_with(&m.name, start, end, filter, read.opts).await?),
+    };
+    for sd in data.iter() {
         let tags = &sd.tags;
         let key: Vec<Option<String>> = group_tags.iter().map(|g| tags.get(g).cloned()).collect();
         let g = groups.entry(key).or_insert_with(|| Group {
@@ -273,7 +350,7 @@ async fn run_metric<S: Storage + ?Sized>(
         }
         let rank = g.series;
         g.series += 1;
-        g.points.extend(sd.points.into_iter().map(|p| (p.ts, rank, p.value, p.quality)));
+        g.points.extend(sd.points.iter().map(|p| (p.ts, rank, p.value, p.quality)));
     }
 
     let desc = m.order.as_deref() == Some("desc");

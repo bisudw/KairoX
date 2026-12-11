@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 /// Which series of a metric to read: for every tag key listed, the series
 /// must carry one of the listed values (AND across keys, OR within a key).
 /// An empty filter matches every series.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct TagFilter {
     pub tags: BTreeMap<String, Vec<String>>,
 }

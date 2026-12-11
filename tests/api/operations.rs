@@ -233,3 +233,79 @@ async fn rollups_api() {
     let (s, e) = get(&app, &format!("/api/v1/rollups/{id}")).await;
     assert_eq!((s, e), (404, json!({"errors": [format!("Resource not found for id {id}")]})));
 }
+
+#[tokio::test]
+async fn query_cache_follows_cache_time() {
+    let app = app_with(Arc::new(MemoryStore::new()), Limits::default(), true);
+    let write = |pts: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let body = json!([{"name": "c", "tags": {"h": "a"}, "datapoints": pts}]);
+            assert_eq!(post_json(&app, "/api/v1/datapoints", body).await.0, 204);
+        }
+    };
+    let count = |cache_time: Option<i64>, aggs: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let mut q = json!({"start_relative": {"value": 100, "unit": "years"}, "metrics": [{"name": "c", "aggregators": aggs}]});
+            if let Some(c) = cache_time {
+                q["cache_time"] = json!(c);
+            }
+            let (s, r) = post_json(&app, "/api/v1/datapoints/query", q).await;
+            assert_eq!(s, 200, "{r}");
+            r["queries"][0]["sample_size"].as_u64().unwrap()
+        }
+    };
+    write(json!([[1000, 1], [2000, 2]])).await;
+    assert_eq!(count(Some(60), json!([])).await, 2, "fills the cache");
+    write(json!([[3000, 3]])).await;
+    // Within cache_time the cached read is used, whatever the aggregators.
+    assert_eq!(count(Some(60), json!([])).await, 2);
+    assert_eq!(count(Some(60), json!([{"name": "sum", "sampling": {"value": 1, "unit": "hours"}}])).await, 2);
+    // Without cache_time the query reads storage; 0 reads it and refreshes the entry.
+    assert_eq!(count(None, json!([])).await, 3);
+    assert_eq!(count(Some(0), json!([])).await, 3);
+    write(json!([[4000, 4]])).await;
+    assert_eq!(count(Some(60), json!([])).await, 3);
+    // A delete drops the metric's cached reads.
+    let del = json!({"start_absolute": 0, "end_absolute": 1500, "metrics": [{"name": "c"}]});
+    assert_eq!(post_json(&app, "/api/v1/datapoints/delete", del).await.0, 204);
+    assert_eq!(count(Some(60), json!([])).await, 3, "points 2000, 3000 and 4000");
+    let t = metrics_text(&app).await;
+    assert_eq!(value(&t, "kairox_query_cache_hits_total"), 3.0);
+    assert_eq!(value(&t, "kairox_query_cache_misses_total"), 3.0);
+    assert_eq!(value(&t, "kairox_query_cache_points"), 3.0);
+}
+
+#[tokio::test]
+async fn running_queries_can_be_listed_and_killed() {
+    use kairox_integration_tests::send_full;
+    let security = Arc::new(Security::in_memory(AccessMode::Passwordless));
+    security.setup(&security.setup_token().unwrap(), "rollup-test-pass").await.unwrap();
+    let opts = ApiOptions { security, secure_cookie: false, ui_dir: None, admin: true, jobs: None };
+    let app = router_with(Api::new(Arc::new(Slow(MemoryStore::new())), Limits::default()), opts);
+    // The first admin call checks the password (slow in debug builds); later ones are cached.
+    assert_eq!(send_full(&app, admin_req("GET", "/api/v1/queries", None)).await.2["queries"], json!([]));
+    let q = json!({"start_absolute": 0, "metrics": [{"name": "m"}, {"name": "n"}]});
+    let running = tokio::spawn({
+        let app = app.clone();
+        async move { post_json(&app, "/api/v1/datapoints/query", q).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Admin only: listing shows what others query.
+    assert_eq!(get(&app, "/api/v1/queries").await.0, 401);
+    let (s, _, list) = send_full(&app, admin_req("GET", "/api/v1/queries", None)).await;
+    assert_eq!(s, 200);
+    let qs = list["queries"].as_array().unwrap();
+    assert_eq!(qs.len(), 1, "{list}");
+    assert_eq!(qs[0]["kind"], "query");
+    assert_eq!(qs[0]["metrics"], json!(["m", "n"]));
+    let id = qs[0]["id"].as_u64().unwrap();
+    let kill = || send_full(&app, admin_req("DELETE", &format!("/api/v1/queries/{id}"), None));
+    assert_eq!(kill().await.0, 204);
+    let (s, r) = running.await.unwrap();
+    assert_eq!(s, 409, "{r}");
+    assert_eq!(r["errors"][0], "query cancelled");
+    assert_eq!(send_full(&app, admin_req("GET", "/api/v1/queries", None)).await.2["queries"], json!([]));
+    assert_eq!(kill().await.0, 404);
+}

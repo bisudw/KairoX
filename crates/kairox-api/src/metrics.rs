@@ -21,7 +21,7 @@ pub struct Metrics {
     pub max_future_ms: AtomicI64,
 }
 
-fn sample(out: &mut String, name: &str, help: &str, counter: bool, value: f64) {
+pub(crate) fn sample(out: &mut String, name: &str, help: &str, counter: bool, value: f64) {
     let kind = if counter { "counter" } else { "gauge" };
     let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} {kind}\n{name} {value}");
 }

@@ -26,6 +26,7 @@ In phase 2 every setting will also be editable in the web UI.
 | `admin_listen` | not set | Separate address for the web UI and the login, password and API key endpoints, e.g. `"127.0.0.1:8081"`. When set, `listen` serves only the data API and `/metrics` |
 | `max_concurrent_queries` | 2 × CPUs | Queries running at once; writes never wait for a slot |
 | `query_queue_timeout_secs` | `10` | How long a query waits for a slot before it gets 503 |
+| `query_cache_points` | `2000000` | Points the query cache (`cache_time`) holds in all, about 50 MB; oldest entries go first. `0` turns the cache off |
 | `max_clock_drift_secs` | `300` | Points further ahead of the server clock are counted (`kairox_future_points_total`) and logged once a minute |
 
 ### `[http.tls]`

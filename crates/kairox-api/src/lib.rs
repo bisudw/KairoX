@@ -31,6 +31,7 @@ pub mod jobs;
 pub mod metrics;
 pub mod openapi;
 pub mod rollups;
+pub mod running;
 pub mod stats;
 pub mod tls;
 
@@ -62,6 +63,9 @@ const BODY_LIMIT: usize = 64 << 20;
 
 pub const VERSION: &str = concat!("KairoX ", env!("CARGO_PKG_VERSION"));
 
+/// Default size of the query cache: 2 million points, about 50 MB.
+pub const DEFAULT_QUERY_CACHE_POINTS: usize = 2_000_000;
+
 /// Query admission and ingest checks.
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -72,6 +76,8 @@ pub struct Limits {
     /// Points further ahead of the server clock than this are counted and
     /// logged as clock drift (they are still stored).
     pub max_clock_drift: Duration,
+    /// Points the query cache (`cache_time`) holds in all; 0 turns it off.
+    pub query_cache_points: usize,
 }
 
 impl Default for Limits {
@@ -81,6 +87,7 @@ impl Default for Limits {
             max_concurrent_queries: cpus * 2,
             query_queue_timeout: Duration::from_secs(10),
             max_clock_drift: Duration::from_secs(300),
+            query_cache_points: DEFAULT_QUERY_CACHE_POINTS,
         }
     }
 }
@@ -94,6 +101,8 @@ pub struct Api {
     limits: Limits,
     /// Last clock drift warning (ms since epoch), to log at most once a minute.
     last_drift_log: std::sync::atomic::AtomicI64,
+    cache: kairox_query::cache::QueryCache,
+    running: running::Running,
 }
 
 impl Api {
@@ -103,13 +112,23 @@ impl Api {
             metrics: Metrics::default(),
             stats: stats::Stats::default(),
             query_slots: Semaphore::new(limits.max_concurrent_queries.max(1)),
+            cache: kairox_query::cache::QueryCache::new(limits.query_cache_points),
             limits,
             last_drift_log: Default::default(),
+            running: Default::default(),
         })
     }
 
     pub fn metrics(&self) -> &Metrics {
         &self.metrics
+    }
+
+    pub fn query_cache(&self) -> &kairox_query::cache::QueryCache {
+        &self.cache
+    }
+
+    fn env(&self) -> kairox_query::QueryEnv<'_> {
+        kairox_query::QueryEnv { cache: Some(&self.cache) }
     }
 }
 
@@ -203,6 +222,8 @@ fn data_routes(api: Ctx) -> Router {
         .route("/api/v1/health/check", get(health))
         .route("/api/v1/health/status", get(status))
         .route("/api/v1/stats", get(stats::get))
+        .route("/api/v1/queries", get(running::list))
+        .route("/api/v1/queries/{id}", delete(running::kill))
         .route("/metrics", get(prometheus))
         .with_state(api)
 }
@@ -316,15 +337,50 @@ async fn query_slot(api: &Api) -> Result<tokio::sync::SemaphorePermit<'_>, Respo
     }
 }
 
-/// Run one query under a slot, with metrics.
-async fn run_query<T>(api: &Api, f: impl Future<Output = Result<T, QueryError>>) -> Result<T, Response> {
+/// Who sent a request, for the running query list.
+type Caller = Option<axum::Extension<kairox_auth::Principal>>;
+
+/// What a query is, for the running query list.
+struct QueryInfo {
+    kind: &'static str,
+    metrics: Vec<String>,
+    principal: String,
+}
+
+impl QueryInfo {
+    fn new(kind: &'static str, req: &kairox_query::QueryRequest, caller: Caller) -> Self {
+        QueryInfo {
+            kind,
+            metrics: req.metrics.iter().map(|m| m.name.clone()).collect(),
+            principal: caller.map_or_else(|| "anonymous".into(), |p| jobs::owner(&p.0)),
+        }
+    }
+}
+
+/// Run one query under a slot, with metrics, listed as running until it
+/// ends; `DELETE /api/v1/queries/{id}` stops it.
+async fn run_query<T>(
+    api: &Api,
+    info: QueryInfo,
+    f: impl Future<Output = Result<T, QueryError>>,
+) -> Result<T, Response> {
     let _slot = query_slot(api).await?;
     let m = &api.metrics;
     m.queries.fetch_add(1, Relaxed);
     m.queries_in_flight.fetch_add(1, Relaxed);
+    let reg = api.running.register(info.kind, info.metrics, info.principal, now_ms());
     let t = Instant::now();
-    let r = f.await;
+    let r = tokio::select! {
+        r = f => Some(r),
+        _ = reg.cancel.notified() => None,
+    };
+    drop(reg);
     m.queries_in_flight.fetch_sub(1, Relaxed);
+    let Some(r) = r else {
+        m.query_micros.fetch_add(t.elapsed().as_micros() as u64, Relaxed);
+        m.query_errors.fetch_add(1, Relaxed);
+        return Err(errors(StatusCode::CONFLICT, vec!["query cancelled".into()]));
+    };
     m.query_micros.fetch_add(t.elapsed().as_micros() as u64, Relaxed);
     r.map_err(|e| {
         m.query_errors.fetch_add(1, Relaxed);
@@ -332,7 +388,12 @@ async fn run_query<T>(api: &Api, f: impl Future<Output = Result<T, QueryError>>)
     })
 }
 
-async fn query(State(api): State<Ctx>, may_write: Option<axum::Extension<auth::MayWrite>>, body: Bytes) -> Response {
+async fn query(
+    State(api): State<Ctx>,
+    may_write: Option<axum::Extension<auth::MayWrite>>,
+    caller: Caller,
+    body: Bytes,
+) -> Response {
     let req = match parse_query(&body) {
         Ok(r) => r,
         Err(r) => return r,
@@ -342,29 +403,32 @@ async fn query(State(api): State<Ctx>, may_write: Option<axum::Extension<auth::M
     if req.writes() && matches!(may_write, Some(axum::Extension(auth::MayWrite(false)))) {
         return errors(StatusCode::FORBIDDEN, vec!["save_as needs write access".into()]);
     }
-    match run_query(&api, kairox_query::execute(api.store.as_ref(), req, now_ms())).await {
+    let info = QueryInfo::new("query", &req, caller);
+    match run_query(&api, info, kairox_query::execute_with(api.store.as_ref(), req, now_ms(), api.env())).await {
         Ok(v) => Json(v).into_response(),
         Err(r) => r,
     }
 }
 
-async fn query_tags(State(api): State<Ctx>, body: Bytes) -> Response {
+async fn query_tags(State(api): State<Ctx>, caller: Caller, body: Bytes) -> Response {
     let req = match parse_query(&body) {
         Ok(r) => r,
         Err(r) => return r,
     };
-    match run_query(&api, kairox_query::query_tags(api.store.as_ref(), req, now_ms())).await {
+    let info = QueryInfo::new("query_tags", &req, caller);
+    match run_query(&api, info, kairox_query::query_tags(api.store.as_ref(), req, now_ms())).await {
         Ok(v) => Json(v).into_response(),
         Err(r) => r,
     }
 }
 
-async fn delete_points(State(api): State<Ctx>, body: Bytes) -> Response {
+async fn delete_points(State(api): State<Ctx>, caller: Caller, body: Bytes) -> Response {
     let req = match parse_query(&body) {
         Ok(r) => r,
         Err(r) => return r,
     };
-    match run_query(&api, kairox_query::delete(api.store.as_ref(), req, now_ms())).await {
+    let info = QueryInfo::new("delete", &req, caller);
+    match run_query(&api, info, kairox_query::delete_with(api.store.as_ref(), req, now_ms(), api.env())).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(r) => r,
     }
@@ -372,7 +436,10 @@ async fn delete_points(State(api): State<Ctx>, body: Bytes) -> Response {
 
 async fn delete_metric(State(api): State<Ctx>, Path(name): Path<String>) -> Response {
     match api.store.delete_metric(&name).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            api.cache.invalidate(&name);
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => storage_error(e),
     }
 }
@@ -472,6 +539,14 @@ async fn status(State(api): State<Ctx>) -> Json<serde_json::Value> {
 }
 
 async fn prometheus(State(api): State<Ctx>) -> Response {
-    let body = api.metrics.render(&api.store.metrics());
+    let mut body = api.metrics.render(&api.store.metrics());
+    let c = api.cache.stats();
+    for (name, help, counter, v) in [
+        ("kairox_query_cache_hits_total", "Metric reads answered from the query cache", true, c.hits as f64),
+        ("kairox_query_cache_misses_total", "Metric reads with cache_time that read storage", true, c.misses as f64),
+        ("kairox_query_cache_points", "Points held in the query cache", false, c.points as f64),
+    ] {
+        metrics::sample(&mut body, name, help, counter, v);
+    }
     ([(axum::http::header::CONTENT_TYPE, "text/plain; version=0.0.4")], body).into_response()
 }
