@@ -10,6 +10,171 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/v1/annotations": {
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Add an annotation. Needs write access.",
+        "operationId": "create_annotation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAnnotation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Annotation"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/annotations/query": {
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Annotations that overlap a time range, by start time.",
+        "operationId": "query_annotations",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnnotationQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/annotations/{id}": {
+      "delete": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Delete an annotation. Needs write access.",
+        "operationId": "delete_annotation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "metric",
+            "in": "query",
+            "description": "The annotated metric; leave out for annotations on every metric",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
     "/api/v1/apikeys": {
       "get": {
         "tags": [
@@ -2423,6 +2588,133 @@
           }
         }
       },
+      "Annotation": {
+        "type": "object",
+        "required": [
+          "id",
+          "metric",
+          "start",
+          "text",
+          "labels",
+          "tags",
+          "by",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Needed to delete it."
+          },
+          "metric": {
+            "type": "string",
+            "description": "`*` for every metric."
+          },
+          "start": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "end": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "text": {
+            "type": "string"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "by": {
+            "type": "string",
+            "description": "`admin`, `api_key:<id>` or `anonymous`."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "AnnotationList": {
+        "type": "object",
+        "required": [
+          "annotations"
+        ],
+        "properties": {
+          "annotations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Annotation"
+            }
+          }
+        }
+      },
+      "AnnotationQuery": {
+        "type": "object",
+        "properties": {
+          "metrics": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Annotations on every metric are always included."
+          },
+          "start_absolute": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "end_absolute": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Default now."
+          },
+          "labels": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Only annotations carrying all of these."
+          },
+          "tags": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Leave out annotations about other series.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "ApiKey": {
         "type": "object",
         "required": [
@@ -3073,6 +3365,74 @@
               "$ref": "#/components/schemas/SeriesResult"
             }
           }
+        }
+      },
+      "NewAnnotation": {
+        "type": "object",
+        "description": "A note on a moment or a span (at most 31 days), on one metric or all.",
+        "required": [
+          "start",
+          "text"
+        ],
+        "properties": {
+          "metric": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Leave out for every metric."
+          },
+          "start": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "end": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Leave out for a moment."
+          },
+          "text": {
+            "type": "string",
+            "description": "1 to 4,096 bytes."
+          },
+          "labels": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Up to 32 labels to filter on."
+          },
+          "tags": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The series it is about; empty: every series.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        },
+        "example": {
+          "end": 1700003600000,
+          "labels": [
+            "maintenance"
+          ],
+          "metric": "flow",
+          "start": 1700000000000,
+          "tags": {
+            "pump": "P3"
+          },
+          "text": "pump P3 replaced"
         }
       },
       "NewJob": {

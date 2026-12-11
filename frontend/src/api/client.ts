@@ -89,6 +89,8 @@ export type NewSchedule = Schemas['NewSchedule']
 /** The query uses the client's own (looser) QueryRequest. */
 export type RollupTask = Omit<Schemas['RollupTask'], 'rollups'> & { rollups: { save_as: string; query: QueryRequest }[] }
 export type RollupStatus = Schemas['RollupStatus']
+export type Annotation = Schemas['Annotation']
+export type NewAnnotation = Schemas['NewAnnotation']
 
 /** GET /api/v1/stats: host resources and load history (see crates/kairox-api/src/stats.rs). */
 export interface StatsSample {
@@ -188,6 +190,12 @@ export const api = {
 
   jobs: () => request<{ jobs: Job[] }>('/api/v1/jobs').then((r) => r.jobs),
   startJob: (job: NewJob) => request<Job>('/api/v1/jobs', post(job)),
+  annotations: (metrics: string[], start: number, end: number) =>
+    request<{ annotations: Annotation[] }>(
+      '/api/v1/annotations/query',
+      post({ metrics, start_absolute: start, end_absolute: end }),
+    ).then((r) => r.annotations),
+  addAnnotation: (a: NewAnnotation) => request<Annotation>('/api/v1/annotations', post(a)),
   importFile: (file: File, format: ImportFormat, dryRun: boolean) =>
     request<Job>(
       `/api/v1/jobs/import?${new URLSearchParams({ format, dry_run: String(dryRun), file_name: file.name })}`,

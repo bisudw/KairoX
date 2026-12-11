@@ -9,13 +9,15 @@ import {
   IconPlus,
   IconSearch,
   IconX,
+  IconNote,
 } from '@tabler/icons-react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { Alert, Button, Form, Modal } from 'react-bootstrap'
 import { useSearchParams } from 'react-router'
-import { api } from '../api/client.ts'
+import { api, type PointValue } from '../api/client.ts'
 import { Combobox, MultiCombobox } from '../components/Combobox.tsx'
-import TimeChart, { type SeriesStyle } from '../components/TimeChart.tsx'
+import TimeChart, { type Mark, type SeriesStyle } from '../components/TimeChart.tsx'
 import {
   AGGREGATORS,
   type AggRow,
@@ -29,6 +31,7 @@ import {
   newAggregator,
   newGroup,
   qualityFlags,
+  rawValues,
   type Range,
   rangeLabel,
   seriesLabel,
@@ -479,11 +482,94 @@ function AggDialog({
 type View = 'Line' | 'Area' | 'Table'
 
 /** Query explorer: the query on the left (collapsible), the answer on the right. */
+/** datetime-local value for a time in ms, in local time. */
+function noteInput(ms: number): string {
+  const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60_000)
+  return d.toISOString().slice(0, 16)
+}
+
+/** Add an annotation to the charted metric (or to every metric). */
+function NoteDialog(props: { metric: string; defaultTime?: number; onClose: () => void; onSaved: () => void }) {
+  const [text, setText] = useState('')
+  const [start, setStart] = useState(() => noteInput(props.defaultTime ?? Date.now()))
+  const [end, setEnd] = useState('')
+  const [all, setAll] = useState(false)
+  const [labels, setLabels] = useState('')
+  const save = useMutation({
+    mutationFn: () =>
+      api.addAnnotation({
+        metric: all ? null : props.metric,
+        start: new Date(start).getTime(),
+        end: end ? new Date(end).getTime() : null,
+        text,
+        labels: labels.split(',').map((l) => l.trim()).filter(Boolean),
+      }),
+    onSuccess: props.onSaved,
+  })
+  return (
+    <Modal show onHide={props.onClose} centered>
+      <Form
+        onSubmit={(e) => {
+          e.preventDefault()
+          save.mutate()
+        }}
+      >
+        <Modal.Header closeButton>
+          <Modal.Title>Add a note</Modal.Title>
+        </Modal.Header>
+        <Modal.Body>
+          <Form.Group className="mb-2">
+            <Form.Label className="small">Note</Form.Label>
+            <Form.Control value={text} onChange={(e) => setText(e.target.value)} maxLength={4096} required autoFocus />
+          </Form.Group>
+          <div className="d-flex gap-2 mb-2">
+            <Form.Group className="flex-fill">
+              <Form.Label className="small">From</Form.Label>
+              <Form.Control type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} required />
+            </Form.Group>
+            <Form.Group className="flex-fill">
+              <Form.Label className="small">To (optional)</Form.Label>
+              <Form.Control type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} />
+            </Form.Group>
+          </div>
+          <Form.Group className="mb-2">
+            <Form.Label className="small">Labels, comma separated</Form.Label>
+            <Form.Control value={labels} placeholder="maintenance" onChange={(e) => setLabels(e.target.value)} />
+          </Form.Group>
+          <Form.Check
+            id="note-all"
+            label="On every metric, not only this one"
+            checked={all}
+            onChange={(e) => setAll(e.target.checked)}
+          />
+          {save.isError && <Alert variant="danger" className="mt-2 mb-0">{save.error.message}</Alert>}
+        </Modal.Body>
+        <Modal.Footer>
+          <Button variant="link" onClick={props.onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={save.isPending || !text.trim()}>
+            Save note
+          </Button>
+        </Modal.Footer>
+      </Form>
+    </Modal>
+  )
+}
+
+/** A table cell: text and booleans as they are, numbers formatted. */
+function cell(raw: PointValue | undefined, y: number | null): string {
+  if (typeof raw === 'string') return raw
+  if (typeof raw === 'boolean') return String(raw)
+  return y == null ? '' : y.toLocaleString(undefined, { maximumFractionDigits: 3 })
+}
+
 export default function QueryExplorer() {
   const [params, setParams] = useSearchParams()
   const [state, setState] = useState<ExplorerState>(() => decodeState(params.get('q')))
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('kairox-query-collapsed') === '1')
   const [view, setView] = useState<View>('Line')
+  const [noteOpen, setNoteOpen] = useState(false)
   const [dialog, setDialog] = useState<{ idx: number; row: AggRow } | null>(null)
   const update = (patch: Partial<ExplorerState>) => setState((s) => ({ ...s, ...patch }))
   useEffect(() => localStorage.setItem('kairox-query-collapsed', collapsed ? '1' : '0'), [collapsed])
@@ -517,6 +603,17 @@ export default function QueryExplorer() {
     [results, view],
   )
   const flags = useMemo(() => qualityFlags(results), [results])
+  const raw = useMemo(() => rawValues(results), [results])
+  const span = data[0].length ? [data[0][0] * 1000, data[0][data[0].length - 1] * 1000] : null
+  const notes = useQuery({
+    queryKey: ['annotations', run.data?.state.metric, span?.[0], span?.[1]],
+    queryFn: () => api.annotations([run.data!.state.metric], span![0], span![1]),
+    enabled: !!span && !!run.data,
+  })
+  const marks = useMemo<Mark[]>(
+    () => (notes.data ?? []).map((a) => ({ start: a.start / 1000, end: a.end == null ? undefined : a.end / 1000, label: a.text })),
+    [notes.data],
+  )
   const points = data[0].length
   const summary = useMemo(() => {
     let n = 0
@@ -756,6 +853,17 @@ export default function QueryExplorer() {
         </form>
       )}
 
+      {noteOpen && run.data && (
+        <NoteDialog
+          metric={run.data.state.metric}
+          defaultTime={span?.[1]}
+          onClose={() => setNoteOpen(false)}
+          onSaved={() => {
+            setNoteOpen(false)
+            void notes.refetch()
+          }}
+        />
+      )}
       <section className="kx-glass kx-q-result" aria-label="Query result">
         <div className="d-flex flex-wrap align-items-center gap-3">
           <div className="d-flex flex-column gap-1 me-auto min-w-0">
@@ -768,6 +876,13 @@ export default function QueryExplorer() {
                 : 'Pick a metric and press Run query (Ctrl+Enter).'}
             </span>
           </div>
+          {run.data && (
+            <div className="kx-seg big">
+              <button type="button" onClick={() => setNoteOpen(true)} title="Add an annotation to this chart">
+                <IconNote size={15} /> Note
+              </button>
+            </div>
+          )}
           <div role="group" aria-label="Chart style" className="kx-seg big">
             {(['Line', 'Area', 'Table'] as View[]).map((v) => (
               <button key={v} type="button" className={view === v ? 'on' : ''} onClick={() => setView(v)}>
@@ -791,7 +906,7 @@ export default function QueryExplorer() {
           </div>
         )}
         {result && points === 0 && <div className="kx-empty">No data in this time range.</div>}
-        {result && points > 0 && view !== 'Table' && <TimeChart data={data} series={series} />}
+        {result && points > 0 && view !== 'Table' && <TimeChart data={data} series={series} marks={marks} />}
         {result && points > 0 && view === 'Table' && (
           <div className="kx-table-wrap">
             <table className="table table-sm mb-0">
@@ -813,7 +928,7 @@ export default function QueryExplorer() {
                       const q = flags[j]?.get(t * 1000)
                       return (
                         <td key={j} className="text-end kx-num">
-                          {ys[i] == null ? '' : ys[i].toLocaleString(undefined, { maximumFractionDigits: 3 })}
+                          {cell(raw[j]?.get(t * 1000), ys[i])}
                           {q && (
                             <span
                               className="kx-badge ms-2"

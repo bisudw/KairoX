@@ -13,6 +13,9 @@ All notable changes to KairoX are recorded here. The format follows
 
 ### Added
 
+- Annotations: notes on a moment or span, on one metric or all, with labels
+  and series tags (`/api/v1/annotations`); the Explorer draws them on the
+  chart, has a Note button, and its table shows text and boolean values.
 - Corrections that keep originals: `POST /api/v1/datapoints/corrections`
   replaces values and records the old ones with who, when and why;
   `.../corrections/query` reads the history.

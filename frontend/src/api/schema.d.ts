@@ -4,6 +4,57 @@
  */
 
 export interface paths {
+    "/api/v1/annotations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add an annotation. Needs write access. */
+        post: operations["create_annotation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/annotations/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Annotations that overlap a time range, by start time. */
+        post: operations["query_annotations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/annotations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete an annotation. Needs write access. */
+        delete: operations["delete_annotation"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/apikeys": {
         parameters: {
             query?: never;
@@ -812,6 +863,45 @@ export interface components {
             /** @description `duration_in_state`: the state to time: a number, boolean or string. */
             state: Record<string, never>;
         };
+        Annotation: {
+            /** @description Needed to delete it. */
+            id: string;
+            /** @description `*` for every metric. */
+            metric: string;
+            /** Format: int64 */
+            start: number;
+            /** Format: int64 */
+            end?: number | null;
+            text: string;
+            labels: string[];
+            tags: {
+                [key: string]: string;
+            };
+            /** @description `admin`, `api_key:<id>` or `anonymous`. */
+            by: string;
+            /** Format: int64 */
+            created: number;
+        };
+        AnnotationList: {
+            annotations: components["schemas"]["Annotation"][];
+        };
+        AnnotationQuery: {
+            /** @description Annotations on every metric are always included. */
+            metrics?: string[] | null;
+            /** Format: int64 */
+            start_absolute?: number | null;
+            /**
+             * Format: int64
+             * @description Default now.
+             */
+            end_absolute?: number | null;
+            /** @description Only annotations carrying all of these. */
+            labels?: string[] | null;
+            /** @description Leave out annotations about other series. */
+            tags?: {
+                [key: string]: string;
+            } | null;
+        };
         ApiKey: {
             id: string;
             name: string;
@@ -1086,6 +1176,40 @@ export interface components {
              */
             sample_size: number;
             results: components["schemas"]["SeriesResult"][];
+        };
+        /**
+         * @description A note on a moment or a span (at most 31 days), on one metric or all.
+         * @example {
+         *       "end": 1700003600000,
+         *       "labels": [
+         *         "maintenance"
+         *       ],
+         *       "metric": "flow",
+         *       "start": 1700000000000,
+         *       "tags": {
+         *         "pump": "P3"
+         *       },
+         *       "text": "pump P3 replaced"
+         *     }
+         */
+        NewAnnotation: {
+            /** @description Leave out for every metric. */
+            metric?: string | null;
+            /** Format: int64 */
+            start: number;
+            /**
+             * Format: int64
+             * @description Leave out for a moment.
+             */
+            end?: number | null;
+            /** @description 1 to 4,096 bytes. */
+            text: string;
+            /** @description Up to 32 labels to filter on. */
+            labels?: string[] | null;
+            /** @description The series it is about; empty: every series. */
+            tags?: {
+                [key: string]: string;
+            } | null;
         };
         /**
          * @description A job to start. `export` needs read access; `import_kairosdb` and
@@ -1382,6 +1506,115 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    create_annotation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewAnnotation"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Annotation"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    query_annotations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnnotationQuery"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnnotationList"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    delete_annotation: {
+        parameters: {
+            query?: {
+                /** @description The annotated metric; leave out for annotations on every metric */
+                metric?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
     list_keys: {
         parameters: {
             query?: never;

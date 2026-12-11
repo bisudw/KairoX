@@ -94,7 +94,7 @@ All 21 aggregators, all groupers, rollups, metadata/admin APIs, import, users/gr
 - [ ] Connector gRPC interface and kairox-connector-sdk
 - [x] Source and server timestamps
 - [x] Corrections that keep originals
-- [ ] Annotations
+- [x] Annotations
 - [x] Historian aggregates: twa, interpolate, at_time, duration_in_state
 - [x] String, boolean and state values
 

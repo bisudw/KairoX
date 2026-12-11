@@ -74,6 +74,8 @@ pub fn need_for(method: &Method, path: &str) -> Need {
         return if m.starts_with('_') { Need::Admin } else { Need::Write };
     }
     match (method, api) {
+        (&Method::POST, "annotations") => Need::Write,
+        (&Method::DELETE, a) if a.starts_with("annotations/") => Need::Write,
         // KairoX's own metrics (correction history) are kept from writers.
         (&Method::DELETE, a) if a.starts_with("metric/_kairox.") => Need::Admin,
         (&Method::POST, "datapoints")

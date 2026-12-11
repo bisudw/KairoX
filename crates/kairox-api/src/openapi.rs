@@ -27,7 +27,8 @@ use utoipa::{OpenApi, ToSchema};
         list_keys, create_key, revoke_key, list_jobs, submit_job, import_job, get_job, cancel_job, delete_job,
         job_file, list_schedules, create_schedule, delete_schedule, run_schedule, config_restore,
         list_rollups, create_rollup, get_rollup, update_rollup, delete_rollup, rollup_status, run_rollup,
-        list_queries, kill_query, correct, correction_history
+        list_queries, kill_query, correct, correction_history, create_annotation, query_annotations,
+        delete_annotation
     ),
     components(schemas(
         Metric, DataPoint, Quality, QueryRequest, MetricQuery, RelativeTime, TimeUnit, GroupBy, Aggregator,
@@ -35,7 +36,8 @@ use utoipa::{OpenApi, ToSchema};
         ScoreThreshold, Permission, ApiKey, NewKey, CreatedKey, KeyList, Setup, Login, PasswordChange, NewJob, ExportFormat,
         ExportCompression, ImportFormat, JobStatus, JobProgress, JobFile, Job, JobList, RestoreRequest, RestoreReport,
         ScheduledJob, NewSchedule, Schedule, ScheduleList, RollupTask, Rollup, RollupCreated, RollupStatus,
-        RollupRunStatus, Correction, Corrected, CorrectionQuery, CorrectionHistory
+        RollupRunStatus, Correction, Corrected, CorrectionQuery, CorrectionHistory, NewAnnotation, Annotation,
+        AnnotationQuery, AnnotationList
     )),
     modifiers(&Security),
     tags(
@@ -708,6 +710,76 @@ fn correct() {}
     responses((status = 200, body = CorrectionHistory), (status = 400, body = Errors)),
     security((), ("bearer" = []), ("basic" = [])))]
 fn correction_history() {}
+
+/// A note on a moment or a span (at most 31 days), on one metric or all.
+#[derive(Serialize, Deserialize, ToSchema)]
+#[schema(example = json!({"metric": "flow", "start": 1700000000000i64, "end": 1700003600000i64, "text": "pump P3 replaced", "labels": ["maintenance"], "tags": {"pump": "P3"}}))]
+pub struct NewAnnotation {
+    /// Leave out for every metric.
+    pub metric: Option<String>,
+    pub start: i64,
+    /// Leave out for a moment.
+    pub end: Option<i64>,
+    /// 1 to 4,096 bytes.
+    pub text: String,
+    /// Up to 32 labels to filter on.
+    pub labels: Option<Vec<String>>,
+    /// The series it is about; empty: every series.
+    pub tags: Option<std::collections::BTreeMap<String, String>>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Annotation {
+    /// Needed to delete it.
+    pub id: String,
+    /// `*` for every metric.
+    pub metric: String,
+    pub start: i64,
+    pub end: Option<i64>,
+    pub text: String,
+    pub labels: Vec<String>,
+    pub tags: std::collections::BTreeMap<String, String>,
+    /// `admin`, `api_key:<id>` or `anonymous`.
+    pub by: String,
+    pub created: i64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AnnotationQuery {
+    /// Annotations on every metric are always included.
+    pub metrics: Option<Vec<String>>,
+    pub start_absolute: Option<i64>,
+    /// Default now.
+    pub end_absolute: Option<i64>,
+    /// Only annotations carrying all of these.
+    pub labels: Option<Vec<String>>,
+    /// Leave out annotations about other series.
+    pub tags: Option<std::collections::BTreeMap<String, String>>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AnnotationList {
+    pub annotations: Vec<Annotation>,
+}
+
+/// Add an annotation. Needs write access.
+#[utoipa::path(post, path = "/api/v1/annotations", tag = "data", request_body = NewAnnotation,
+    responses((status = 201, body = Annotation), (status = 400, body = Errors), (status = 403, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn create_annotation() {}
+
+/// Annotations that overlap a time range, by start time.
+#[utoipa::path(post, path = "/api/v1/annotations/query", tag = "data", request_body = AnnotationQuery,
+    responses((status = 200, body = AnnotationList), (status = 400, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn query_annotations() {}
+
+/// Delete an annotation. Needs write access.
+#[utoipa::path(delete, path = "/api/v1/annotations/{id}", tag = "data",
+    params(("id" = String, Path), ("metric" = Option<String>, Query, description = "The annotated metric; leave out for annotations on every metric")),
+    responses((status = 204, description = "Deleted"), (status = 404, body = Errors), (status = 403, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn delete_annotation() {}
 
 /// Delete the points a query matches (aggregators, group_by and limit are ignored).
 #[utoipa::path(post, path = "/api/v1/datapoints/delete", tag = "data", request_body = QueryRequest,

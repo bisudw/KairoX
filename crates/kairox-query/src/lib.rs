@@ -10,6 +10,7 @@
 //! has none). The timestamp is always the source timestamp.
 
 pub mod agg;
+pub mod annotations;
 pub mod cache;
 pub mod corrections;
 pub mod group;

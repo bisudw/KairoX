@@ -82,7 +82,7 @@ level), 🚧 in progress, ⏳ planned.
 | Data quality per value (OPC UA severities): stored, `include_quality` on raw queries, bad values left out of aggregates, shown in the explorer table | 1–2 | ✅ (aggregate quality output in phase 2) |
 | Source and server timestamps | 2 | ✅ |
 | Corrections that keep originals (`/api/v1/datapoints/corrections`) | 2 | ✅ |
-| Annotations | 2 | ⏳ |
+| Annotations (`/api/v1/annotations`, Explorer chart) | 2 | ✅ |
 | Historian aggregates: `twa`, `interpolate`, `at_time`, `duration_in_state` | 2 | ✅ |
 | String, boolean and state values | 2 | ✅ |
 | Connector gRPC interface and SDK | 2 | 🚧 (types only) |

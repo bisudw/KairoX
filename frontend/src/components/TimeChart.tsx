@@ -20,6 +20,43 @@ export interface TimeChartProps {
   /** Format y-axis ticks (left, right). */
   format?: [(v: number) => string, ((v: number) => string)?]
   legend?: boolean
+  /** Annotations: a line at `start` or a band to `end` (seconds), labelled. */
+  marks?: Mark[]
+}
+
+export interface Mark {
+  start: number
+  end?: number
+  label: string
+}
+
+/** Draw annotation lines and bands over the plot area. */
+function drawMarks(u: uPlot, marks: Mark[], color: string) {
+  const ctx = u.ctx
+  const { left, top, width, height } = u.bbox
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(left, top, width, height)
+  ctx.clip()
+  ctx.font = `${11 * devicePixelRatio}px Inter Variable, Inter, sans-serif`
+  for (const m of marks) {
+    const x0 = u.valToPos(m.start, 'x', true)
+    const x1 = m.end != null ? u.valToPos(m.end, 'x', true) : x0
+    if (x1 > x0) {
+      ctx.fillStyle = `${color}1f`
+      ctx.fillRect(x0, top, x1 - x0, height)
+    }
+    ctx.strokeStyle = color
+    ctx.setLineDash([4 * devicePixelRatio, 3 * devicePixelRatio])
+    ctx.lineWidth = devicePixelRatio
+    ctx.beginPath()
+    ctx.moveTo(x0, top)
+    ctx.lineTo(x0, top + height)
+    ctx.stroke()
+    ctx.fillStyle = color
+    ctx.fillText(m.label.length > 40 ? `${m.label.slice(0, 39)}…` : m.label, x0 + 4 * devicePixelRatio, top + 12 * devicePixelRatio)
+  }
+  ctx.restore()
 }
 
 const short = (v: number) => {
@@ -41,7 +78,7 @@ function fade(color: string, u: uPlot) {
 }
 
 /** Line chart that fills its container (width and height) and follows the theme. */
-export default function TimeChart({ data, series, format, legend = true }: TimeChartProps) {
+export default function TimeChart({ data, series, format, legend = true, marks }: TimeChartProps) {
   const ref = useRef<HTMLDivElement>(null)
   const theme = useThemeName()
 
@@ -96,6 +133,7 @@ export default function TimeChart({ data, series, format, legend = true }: TimeC
       scales: { x: { time: true }, y: { range: (_u, min, max) => [Math.min(0, min), max > 0 ? max * 1.08 : 1] } },
       cursor: { drag: { x: true, y: false }, points: { size: 7 } },
       legend: { show: legend, live: true },
+      hooks: marks?.length ? { draw: [(u: uPlot) => drawMarks(u, marks, p.axis)] } : undefined,
     }
     const plot = new uPlot(opts, data, el)
     const ro = new ResizeObserver(() =>
@@ -106,7 +144,7 @@ export default function TimeChart({ data, series, format, legend = true }: TimeC
       ro.disconnect()
       plot.destroy()
     }
-  }, [data, series, format, legend, theme])
+  }, [data, series, format, legend, theme, marks])
 
   return <div ref={ref} className="kx-chart" />
 }

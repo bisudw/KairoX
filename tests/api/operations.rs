@@ -7,7 +7,7 @@ use http_body_util::BodyExt;
 use kairox_api::{Api, ApiOptions, Limits, router_with};
 use kairox_auth::{AccessMode, Security};
 use kairox_core::{Result, Tags, Timestamp, WriteBatch};
-use kairox_integration_tests::{get, post_json};
+use kairox_integration_tests::{delete, get, post_json};
 use kairox_storage::memory::MemoryStore;
 use kairox_storage::{MetaStore, PointStore, SeriesData, SeriesIndex, Storage, TagFilter};
 use serde_json::json;
@@ -388,4 +388,46 @@ async fn corrections_keep_originals() {
     assert_eq!(post_json(&app, "/api/v1/datapoints", forge).await.0, 400);
     let bad = json!({"name": "flow", "tags": {"line": "1"}, "datapoints": [[1, 1]], "reason": 5});
     assert_eq!(post_json(&app, "/api/v1/datapoints/corrections", bad).await.0, 400);
+}
+
+#[tokio::test]
+async fn annotations() {
+    let app = app_with(Arc::new(MemoryStore::new()), Limits::default(), true);
+    let (s, a) = post_json(
+        &app,
+        "/api/v1/annotations",
+        json!({"metric": "flow", "start": 1000, "end": 5000,
+        "text": "pump P3 replaced", "labels": ["maintenance"], "tags": {"pump": "P3"}}),
+    )
+    .await;
+    assert_eq!(s, 201, "{a}");
+    assert_eq!(a["metric"], "flow");
+    let id = a["id"].as_str().unwrap().to_string();
+    let (s, _) = post_json(&app, "/api/v1/annotations", json!({"start": 3000, "text": "plant shutdown"})).await;
+    assert_eq!(s, 201);
+    let (s, e) = post_json(&app, "/api/v1/annotations", json!({"start": 3000, "end": 1, "text": "x"})).await;
+    assert_eq!(s, 400, "{e}");
+
+    let q = |extra: serde_json::Value| {
+        let mut b = json!({"metrics": ["flow"], "start_absolute": 0, "end_absolute": 10_000});
+        b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        b
+    };
+    let texts = |r: &serde_json::Value| -> Vec<String> {
+        r["annotations"].as_array().unwrap().iter().map(|a| a["text"].as_str().unwrap().to_string()).collect()
+    };
+    let (s, r) = post_json(&app, "/api/v1/annotations/query", q(json!({}))).await;
+    assert_eq!(s, 200, "{r}");
+    assert_eq!(texts(&r), ["pump P3 replaced", "plant shutdown"]);
+    let (_, r) = post_json(&app, "/api/v1/annotations/query", q(json!({"labels": ["maintenance"]}))).await;
+    assert_eq!(texts(&r), ["pump P3 replaced"]);
+    let (_, r) = post_json(&app, "/api/v1/annotations/query", q(json!({"tags": {"pump": "P4"}}))).await;
+    assert_eq!(texts(&r), ["plant shutdown"]);
+    // Annotations are kept out of metric listings.
+    assert_eq!(get(&app, "/api/v1/metricnames").await.1["results"], json!([]));
+
+    assert_eq!(delete(&app, &format!("/api/v1/annotations/{id}?metric=flow")).await, 204);
+    assert_eq!(delete(&app, &format!("/api/v1/annotations/{id}?metric=flow")).await, 404);
+    let (_, r) = post_json(&app, "/api/v1/annotations/query", q(json!({}))).await;
+    assert_eq!(texts(&r), ["plant shutdown"]);
 }

@@ -25,6 +25,7 @@
 //! The API is described in OpenAPI 3.1 ([`openapi`]), served at
 //! `GET /api/v1/openapi.json`.
 
+pub mod annotations;
 pub mod auth;
 pub mod corrections;
 pub mod features;
@@ -209,6 +210,9 @@ fn data_routes(api: Ctx) -> Router {
         .route("/api/v1/datapoints/query/tags", post(query_tags))
         .route("/api/v1/datapoints/delete", post(delete_points))
         .route("/api/v1/datapoints/corrections", post(corrections::correct))
+        .route("/api/v1/annotations", post(annotations::create))
+        .route("/api/v1/annotations/query", post(annotations::query))
+        .route("/api/v1/annotations/{id}", delete(annotations::delete))
         .route("/api/v1/datapoints/corrections/query", post(corrections::history))
         .route("/api/v1/metric/{name}", delete(delete_metric))
         .route("/api/v1/metricnames", get(metric_names))

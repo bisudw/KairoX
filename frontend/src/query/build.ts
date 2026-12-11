@@ -1,7 +1,16 @@
 // Turns the explorer's form state into a KairosDB query, and query results
 // into chart series. Pure functions, unit tested in build.test.ts.
 
-import type { Aggregator, DataPoint, Grouper, Quality, QueryRequest, QueryResult, RelativeTime } from '../api/client.ts'
+import type {
+  Aggregator,
+  DataPoint,
+  Grouper,
+  PointValue,
+  Quality,
+  QueryRequest,
+  QueryResult,
+  RelativeTime,
+} from '../api/client.ts'
 
 export type Unit = RelativeTime['unit']
 export const UNITS: Unit[] = ['milliseconds', 'seconds', 'minutes', 'hours', 'days', 'weeks', 'months', 'years']
@@ -194,6 +203,11 @@ export function alignSeries(results: QueryResult[]): [number[], ...(number | nul
     return y
   })
   return [xs.map((t) => t / 1000), ...ys]
+}
+
+/** Per result, the values as returned (text and booleans included), by timestamp (ms). */
+export function rawValues(results: QueryResult[]): Map<number, PointValue>[] {
+  return results.map((r) => new Map((r.values as DataPoint[]).map(([t, v]) => [t, v])))
 }
 
 /** Per result, the timestamps (ms) of values whose quality is not good. */
