@@ -186,10 +186,15 @@ export const api = {
 
   jobs: () => request<{ jobs: Job[] }>('/api/v1/jobs').then((r) => r.jobs),
   startJob: (job: NewJob) => request<Job>('/api/v1/jobs', post(job)),
-  importFile: (file: File, format: ImportFormat, dryRun: boolean) =>
+  importFile: (file: File, format: ImportFormat, dryRun: boolean, passphrase?: string) =>
     request<Job>(
       `/api/v1/jobs/import?${new URLSearchParams({ format, dry_run: String(dryRun), file_name: file.name })}`,
-      { method: 'POST', body: file, headers: { 'Content-Type': 'application/octet-stream' } },
+      {
+        method: 'POST',
+        body: file,
+        // The passphrase goes in a header, never in the URL (URLs end up in logs).
+        headers: { 'Content-Type': 'application/octet-stream', ...(passphrase ? { 'X-Passphrase': passphrase } : {}) },
+      },
     ),
   cancelJob: (id: string) => request<void>(`/api/v1/jobs/${encodeURIComponent(id)}/cancel`, post({})),
   deleteJob: (id: string) => request<void>(`/api/v1/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),

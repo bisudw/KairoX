@@ -171,6 +171,10 @@ function ExportForm() {
   const [end, setEnd] = useState('')
   const [format, setFormat] = useState<'jsonl' | 'csv' | 'parquet'>('jsonl')
   const [compression, setCompression] = useState<'zstd' | 'gzip' | 'none'>('zstd')
+  const [encrypt, setEncrypt] = useState(false)
+  const [pass, setPass] = useState('')
+  const [pass2, setPass2] = useState('')
+  const passOk = !encrypt || (pass.length >= 12 && pass === pass2)
   const start_ = useMutation({
     mutationFn: () =>
       api.startJob({
@@ -181,6 +185,7 @@ function ExportForm() {
         end: end ? new Date(end).getTime() : undefined,
         format,
         compression: format === 'parquet' ? 'none' : compression,
+        passphrase: encrypt ? pass : undefined,
       }),
     onSuccess: () => {
       invalidate()
@@ -248,8 +253,42 @@ function ExportForm() {
               </Form.Select>
             </Col>
           </Row>
+          <Form.Check
+            id="export-encrypt"
+            className="mb-2"
+            label="Encrypt the file with a passphrase"
+            checked={encrypt}
+            onChange={(e) => setEncrypt(e.target.checked)}
+          />
+          {encrypt && (
+            <Row className="g-2 mb-3">
+              <Col sm={6}>
+                <Form.Control
+                  type="password"
+                  placeholder="Passphrase (12+ characters)"
+                  value={pass}
+                  minLength={12}
+                  onChange={(e) => setPass(e.target.value)}
+                  autoComplete="new-password"
+                  required
+                />
+              </Col>
+              <Col sm={6}>
+                <Form.Control
+                  type="password"
+                  placeholder="Repeat the passphrase"
+                  value={pass2}
+                  onChange={(e) => setPass2(e.target.value)}
+                  isInvalid={pass2.length > 0 && pass2 !== pass}
+                  autoComplete="new-password"
+                  required
+                />
+              </Col>
+              <Form.Text>KairoX does not keep the passphrase. Without it the file cannot be read.</Form.Text>
+            </Row>
+          )}
           {start_.isError && <Alert variant="danger">{start_.error.message}</Alert>}
-          <Button type="submit" disabled={start_.isPending}>
+          <Button type="submit" disabled={start_.isPending || !passOk}>
             Start export
           </Button>
         </Form>
@@ -263,9 +302,11 @@ function ImportForm() {
   const [file, setFile] = useState<File | null>(null)
   const [format, setFormat] = useState<ImportFormat>('auto')
   const [dryRun, setDryRun] = useState(true)
+  const [pass, setPass] = useState('')
+  const encrypted = file?.name.endsWith('.kxenc') ?? false
   const navigate = useNavigate()
   const upload = useMutation({
-    mutationFn: () => api.importFile(file!, format, dryRun),
+    mutationFn: () => api.importFile(file!, format, dryRun, encrypted ? pass : undefined),
     onSuccess: () => {
       invalidate()
       navigate('/jobs')
@@ -281,7 +322,7 @@ function ImportForm() {
       </Card.Header>
       <Card.Body>
         <p className="text-secondary small">
-          KairoX exports, KairosDB export files and write bodies, CSV and Parquet, plain or compressed. A point with the
+          KairoX exports (also encrypted ones), KairosDB export files and write bodies, CSV and Parquet, plain or compressed. A point with the
           same series and timestamp replaces the stored one.
         </p>
         <Form
@@ -312,8 +353,22 @@ function ImportForm() {
               />
             </Col>
           </Row>
+          {encrypted && (
+            <Form.Group className="mb-2">
+              <Form.Label>Passphrase</Form.Label>
+              <Form.Control
+                type="password"
+                value={pass}
+                onChange={(e) => setPass(e.target.value)}
+                placeholder="The passphrase used for the export"
+                autoComplete="off"
+                required
+              />
+              <Form.Text>This file is encrypted.</Form.Text>
+            </Form.Group>
+          )}
           {upload.isError && <Alert variant="danger">{upload.error.message}</Alert>}
-          <Button type="submit" disabled={!file || upload.isPending}>
+          <Button type="submit" disabled={!file || (encrypted && !pass) || upload.isPending}>
             {upload.isPending ? 'Uploading…' : dryRun ? 'Upload and check' : 'Upload and import'}
           </Button>
         </Form>
