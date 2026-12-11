@@ -142,7 +142,7 @@ jobs:
             found {print}
           ' CHANGELOG.md > notes.md
           if [ ! -s notes.md ]; then echo "No CHANGELOG section for $VERSION" >&2; exit 1; fi
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           name: KairoX v${{ needs.check.outputs.version }}
           body_path: notes.md
