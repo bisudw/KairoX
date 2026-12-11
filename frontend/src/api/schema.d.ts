@@ -770,6 +770,10 @@ export interface components {
             ttl?: number | null;
             /** @description `save_as`: add a `saved_from` tag naming the source metric (default true). */
             add_saved_from?: boolean | null;
+            /** @description `twa` and `interpolate`: `linear` (default) or `step`. */
+            interpolation?: string | null;
+            /** @description `duration_in_state`: the state to time: a number, boolean or string. */
+            state: Record<string, never>;
         };
         ApiKey: {
             id: string;
@@ -796,7 +800,8 @@ export interface components {
         };
         /**
          * @description `[timestamp_ms, value]` or `[timestamp_ms, value, quality]`. The value is a
-         *     number (or a numeric string); quality may also be an OPC UA StatusCode.
+         *     number (or a numeric string), a boolean or text (any other string, such
+         *     as a state name); quality may also be an OPC UA StatusCode.
          * @example [
          *       1700000000000,
          *       42.5
@@ -919,10 +924,14 @@ export interface components {
              * @description Milliseconds since the epoch (single-point form).
              */
             timestamp?: number | null;
-            /** Format: double */
-            value?: number | null;
+            /** @description A number, a boolean or text. */
+            value: Record<string, never>;
             quality?: components["schemas"]["Quality"] | null;
-            /** @description Accepted and ignored (KairosDB custom types). */
+            /**
+             * @description Fixes the type of every value: `string` (numeric strings stay text),
+             *     `boolean` (also 0, 1, "true", "false"), `long` or `double` (no text).
+             *     Other types are ignored.
+             */
             type?: string | null;
         };
         MetricQuery: {

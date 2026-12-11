@@ -13,6 +13,10 @@ All notable changes to KairoX are recorded here. The format follows
 
 ### Added
 
+- String, boolean and state values: write `true`/`false` or text such as
+  `"RUNNING"`; `"type": "string"` keeps numeric strings as text. Stored in
+  the WAL, memory and Cassandra; exports keep the type; the Explorer plots
+  states as steps.
 - Historian aggregates: `twa` (time-weighted average), `interpolate`,
   `at_time` and `duration_in_state`, with linear or step interpolation.
 - Import from KairosDB: an `import_kairosdb` job copies a KairosDB 1.x

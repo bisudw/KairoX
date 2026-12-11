@@ -293,14 +293,21 @@ fn csv_split(line: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// A CSV value: integers stay longs, anything with a point or exponent is a double.
+/// A CSV value: integers stay longs, anything with a point or exponent is
+/// a double, `true` and `false` are booleans, other text is text. NaN and
+/// infinities are refused, as on write.
 fn csv_value(s: &str) -> Option<J> {
-    let s = s.trim();
-    if let Ok(i) = s.parse::<i64>() {
+    if let Ok(i) = s.trim().parse::<i64>() {
         return Some(json!(i));
     }
-    let d = s.parse::<f64>().ok().filter(|d| d.is_finite())?;
-    serde_json::Number::from_f64(d).map(J::Number)
+    if let Ok(d) = s.trim().parse::<f64>() {
+        return serde_json::Number::from_f64(d).filter(|_| d.is_finite()).map(J::Number);
+    }
+    match s {
+        "true" => Some(json!(true)),
+        "false" => Some(json!(false)),
+        _ => Some(json!(s)),
+    }
 }
 
 async fn read_csv(acc: &mut Acc<'_>, mut r: impl BufRead, progress: &impl Fn(u64) -> Progress) -> Result<()> {
@@ -343,7 +350,7 @@ async fn read_csv(acc: &mut Acc<'_>, mut r: impl BufRead, progress: &impl Fn(u64
             continue;
         };
         let Some(v) = csv_value(get(Some(cv))) else {
-            acc.reject(format!("row {row}: value must be a finite number"));
+            acc.reject(format!("row {row}: value must be a finite number, true, false or text"));
             continue;
         };
         let tags = match get(ctags) {
@@ -383,6 +390,7 @@ async fn read_parquet(acc: &mut Acc<'_>, path: &std::path::Path) -> Result<()> {
         return Ok(());
     };
     let (cl, cq, ctags) = (col("value_long"), col("quality"), col("tags"));
+    let (cb, ctext) = (col("value_bool"), col("value_text"));
     let mut group = Group::default();
     let mut n = 0u64;
     for row in reader.get_row_iter(None).map_err(pq)? {
@@ -390,9 +398,14 @@ async fn read_parquet(acc: &mut Acc<'_>, path: &std::path::Path) -> Result<()> {
         let row = row.map_err(pq)?;
         let metric = row.get_string(cm).map(|s| s.to_string()).unwrap_or_default();
         let ts = row.get_timestamp_millis(ct).or_else(|_| row.get_long(ct)).ok();
-        let v = match cl.and_then(|i| row.get_long(i).ok()) {
-            Some(l) => Some(json!(l)),
-            None => row.get_double(cv).ok().and_then(serde_json::Number::from_f64).map(J::Number),
+        let v = if let Some(l) = cl.and_then(|i| row.get_long(i).ok()) {
+            Some(json!(l))
+        } else if let Some(b) = cb.and_then(|i| row.get_bool(i).ok()) {
+            Some(json!(b))
+        } else if let Some(t) = ctext.and_then(|i| row.get_string(i).ok()) {
+            Some(json!(t))
+        } else {
+            row.get_double(cv).ok().and_then(serde_json::Number::from_f64).map(J::Number)
         };
         let (Some(ts), Some(v)) = (ts, v) else {
             acc.reject(format!("row {n}: timestamp and value are required"));
@@ -431,5 +444,7 @@ mod tests {
         assert_eq!(csv_value("42"), Some(json!(42)));
         assert_eq!(csv_value("1.0"), Some(json!(1.0)));
         assert_eq!(csv_value("NaN"), None);
+        assert_eq!(csv_value("true"), Some(json!(true)));
+        assert_eq!(csv_value("RUN NING"), Some(json!("RUN NING")));
     }
 }

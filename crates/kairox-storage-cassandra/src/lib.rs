@@ -228,34 +228,31 @@ fn shard_of(id: i64) -> i32 {
     ((id as u64) % SHARDS as u64) as i32
 }
 
-/// `points.v`: one flags byte then 8 bytes big endian. Flags: bits 0-3 the
-/// kind (0 long, 1 double), bits 4-5 the quality (0 good, 1 uncertain,
-/// 2 bad). Values written before quality codes have 0 there and read as good.
-fn encode_value(v: Value, q: Quality) -> Vec<u8> {
-    let mut b = Vec::with_capacity(9);
+/// `points.v`: one flags byte then the value. Flags: bits 0-3 the kind,
+/// bits 4-5 the quality (0 good, 1 uncertain, 2 bad). Values written before
+/// quality codes have 0 there and read as good. Kinds: 0 long and 1 double
+/// (8 bytes big endian), 2 boolean (1 byte), 3 text (UTF-8, the rest).
+fn encode_value(v: &Value, q: Quality) -> Vec<u8> {
     let q = q.code() << 4;
     match v {
-        Value::Long(l) => {
-            b.push(q);
-            b.extend_from_slice(&l.to_be_bytes());
-        }
-        Value::Double(d) => {
-            b.push(q | 1);
-            b.extend_from_slice(&d.to_be_bytes());
-        }
+        Value::Long(l) => [&[q][..], &l.to_be_bytes()].concat(),
+        Value::Double(d) => [&[q | 1][..], &d.to_be_bytes()].concat(),
+        Value::Bool(b) => vec![q | 2, u8::from(*b)],
+        Value::Text(t) => [&[q | 3][..], t.as_bytes()].concat(),
     }
-    b
 }
 
 fn decode_value(b: &[u8]) -> Option<(Value, Quality)> {
     let (&flags, rest) = b.split_first()?;
-    let raw: [u8; 8] = rest.try_into().ok()?;
     let q = Quality::from_code(flags >> 4)?;
-    match flags & 0x0f {
-        0 => Some((Value::Long(i64::from_be_bytes(raw)), q)),
-        1 => Some((Value::Double(f64::from_be_bytes(raw)), q)),
-        _ => None,
-    }
+    let v = match flags & 0x0f {
+        0 => Value::Long(i64::from_be_bytes(rest.try_into().ok()?)),
+        1 => Value::Double(f64::from_be_bytes(rest.try_into().ok()?)),
+        2 if rest.len() == 1 => Value::Bool(rest[0] != 0),
+        3 => Value::text(std::str::from_utf8(rest).ok()?),
+        _ => return None,
+    };
+    Some((v, q))
 }
 
 fn err(e: impl std::fmt::Display) -> Error {
@@ -868,12 +865,12 @@ impl PointStore for CassandraStore {
                         }
                     }
                 }
-                for &p in &b.points {
+                for p in &b.points {
                     let row = row_time(p.ts);
                     if !caches.rows.contains(&(id, row)) {
                         new_rows.insert((id, row));
                     }
-                    parts.entry((id, row)).or_default().push(p);
+                    parts.entry((id, row)).or_default().push(p.clone());
                 }
             }
         }
@@ -922,8 +919,8 @@ impl PointStore for CassandraStore {
                 let (id, row) = (*id, *row);
                 writes.push(Box::pin(async move {
                     if chunk.len() == 1 {
-                        let p = chunk[0];
-                        s.execute_unpaged(&st.ins_point, (id, row, p.ts, encode_value(p.value, p.quality)))
+                        let p = &chunk[0];
+                        s.execute_unpaged(&st.ins_point, (id, row, p.ts, encode_value(&p.value, p.quality)))
                             .await
                             .map_err(unavailable)?;
                     } else {
@@ -932,7 +929,7 @@ impl PointStore for CassandraStore {
                             batch.append_statement(st.ins_point.clone());
                         }
                         let values: Vec<(i64, i64, i64, Vec<u8>)> =
-                            chunk.iter().map(|p| (id, row, p.ts, encode_value(p.value, p.quality))).collect();
+                            chunk.iter().map(|p| (id, row, p.ts, encode_value(&p.value, p.quality))).collect();
                         s.batch(&batch, values).await.map_err(unavailable)?;
                     }
                     Ok(())
@@ -1173,14 +1170,25 @@ mod tests {
 
     #[test]
     fn value_codec() {
-        for v in [Value::Long(i64::MIN), Value::Long(7), Value::Double(-0.5), Value::Double(f64::MAX)] {
+        for v in [
+            Value::Long(i64::MIN),
+            Value::Long(7),
+            Value::Double(-0.5),
+            Value::Double(f64::MAX),
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::text(""),
+            Value::text("RUNNING ✓"),
+        ] {
             for q in [Quality::Good, Quality::Uncertain, Quality::Bad] {
-                assert_eq!(decode_value(&encode_value(v, q)), Some((v, q)));
+                assert_eq!(decode_value(&encode_value(&v, q)), Some((v.clone(), q)));
             }
         }
         // Written before quality codes existed: reads as good.
         assert_eq!(decode_value(&[1, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0]), Some((Value::Double(1.0), Quality::Good)));
-        assert_eq!(decode_value(&[3, 0, 0, 0, 0, 0, 0, 0, 0]), None);
+        assert_eq!(decode_value(&[4, 0, 0, 0, 0, 0, 0, 0, 0]), None);
+        assert_eq!(decode_value(&[2, 1, 0]), None, "a boolean is one byte");
+        assert_eq!(decode_value(&[3, 0xff]), None, "text is UTF-8");
         assert_eq!(decode_value(&[0x30, 0, 0, 0, 0, 0, 0, 0, 0]), None);
         assert_eq!(decode_value(&[0, 1]), None);
     }

@@ -214,6 +214,8 @@ fn value_json(v: Value) -> serde_json::Value {
     match v {
         Value::Long(i) => json!(i),
         Value::Double(d) => json!(d),
+        Value::Bool(b) => json!(b),
+        Value::Text(t) => json!(&*t),
     }
 }
 
@@ -227,6 +229,8 @@ pub(crate) fn value_text(v: Value) -> String {
         Value::Long(i) => i.to_string(),
         // Debug keeps a `.0` on whole doubles, so the type survives a round trip.
         Value::Double(d) => format!("{d:?}"),
+        Value::Bool(b) => b.to_string(),
+        Value::Text(t) => t.to_string(),
     }
 }
 
@@ -255,8 +259,8 @@ impl Sink {
                 let dps: Vec<serde_json::Value> = points
                     .iter()
                     .map(|p| match p.quality {
-                        Quality::Good => json!([p.ts, value_json(p.value)]),
-                        q => json!([p.ts, value_json(p.value), q.as_str()]),
+                        Quality::Good => json!([p.ts, value_json(p.value.clone())]),
+                        q => json!([p.ts, value_json(p.value.clone()), q.as_str()]),
                     })
                     .collect();
                 serde_json::to_writer(&mut *o, &json!({"name": metric, "tags": tags, "datapoints": dps}))
@@ -267,7 +271,7 @@ impl Sink {
                 let m = csv_field(metric);
                 let t = csv_field(&serde_json::to_string(tags).expect("json"));
                 for p in points {
-                    writeln!(o, "{m},{},{},{},{t}", p.ts, value_text(p.value), p.quality.as_str())?;
+                    writeln!(o, "{m},{},{},{},{t}", p.ts, value_text(p.value.clone()), p.quality.as_str())?;
                 }
             }
             Sink::Parquet(w) => w.series(metric, tags, points)?,
@@ -286,7 +290,7 @@ impl Sink {
 pub(crate) mod parquet_out {
     use kairox_core::{Error, Point, Result, Tags, Value};
     use parquet::basic::{Compression, ZstdLevel};
-    use parquet::data_type::{ByteArray, ByteArrayType, DoubleType, Int64Type};
+    use parquet::data_type::{BoolType, ByteArray, ByteArrayType, DoubleType, Int64Type};
     use parquet::file::properties::WriterProperties;
     use parquet::file::writer::SerializedFileWriter;
     use parquet::schema::parser::parse_message_type;
@@ -302,6 +306,8 @@ pub(crate) mod parquet_out {
         REQUIRED DOUBLE value;
         OPTIONAL INT64 value_long;
         REQUIRED BYTE_ARRAY quality (UTF8);
+        OPTIONAL BOOLEAN value_bool;
+        OPTIONAL BYTE_ARRAY value_text (UTF8);
     }";
 
     const ROW_GROUP: usize = 128 * 1024;
@@ -319,6 +325,10 @@ pub(crate) mod parquet_out {
         long: Vec<i64>,
         long_def: Vec<i16>,
         quality: Vec<ByteArray>,
+        bool: Vec<bool>,
+        bool_def: Vec<i16>,
+        text: Vec<ByteArray>,
+        text_def: Vec<i16>,
     }
 
     pub struct ParquetOut {
@@ -346,13 +356,24 @@ pub(crate) mod parquet_out {
                 self.c.tags.push(t.clone());
                 self.c.ts.push(p.ts);
                 self.c.value.push(p.value.as_f64());
-                match p.value {
+                let (l, b, t) = match &p.value {
                     Value::Long(i) => {
-                        self.c.long.push(i);
-                        self.c.long_def.push(1);
+                        self.c.long.push(*i);
+                        (1, 0, 0)
                     }
-                    Value::Double(_) => self.c.long_def.push(0),
-                }
+                    Value::Double(_) => (0, 0, 0),
+                    Value::Bool(v) => {
+                        self.c.bool.push(*v);
+                        (0, 1, 0)
+                    }
+                    Value::Text(s) => {
+                        self.c.text.push(ByteArray::from(&**s));
+                        (0, 0, 1)
+                    }
+                };
+                self.c.long_def.push(l);
+                self.c.bool_def.push(b);
+                self.c.text_def.push(t);
                 self.c.quality.push(ByteArray::from(p.quality.as_str()));
                 if self.c.ts.len() >= ROW_GROUP {
                     self.flush()?;
@@ -375,7 +396,9 @@ pub(crate) mod parquet_out {
                     2 => col.typed::<Int64Type>().write_batch(&c.ts, None, None),
                     3 => col.typed::<DoubleType>().write_batch(&c.value, None, None),
                     4 => col.typed::<Int64Type>().write_batch(&c.long, Some(&c.long_def), None),
-                    _ => col.typed::<ByteArrayType>().write_batch(&c.quality, None, None),
+                    5 => col.typed::<ByteArrayType>().write_batch(&c.quality, None, None),
+                    6 => col.typed::<BoolType>().write_batch(&c.bool, Some(&c.bool_def), None),
+                    _ => col.typed::<ByteArrayType>().write_batch(&c.text, Some(&c.text_def), None),
                 }
                 .map_err(pq)?;
                 col.close().map_err(pq)?;

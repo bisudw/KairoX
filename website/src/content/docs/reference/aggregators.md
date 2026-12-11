@@ -207,8 +207,8 @@ the range aggregators.
 |---|---|
 | `twa` | Area under the line divided by the time the data covers in the bucket. A bucket edge between two points uses the value interpolated there |
 | `interpolate` | The value at the bucket start, from the points before and after it |
-| `at_time` | The value at the bucket start, holding the last point at or before it (same as `interpolate` with `step`) |
-| `duration_in_state` | How long the value equalled `state` in the bucket, in `unit` (default milliseconds). Each value holds until the next point; the last one until the query end |
+| `at_time` | The value at the bucket start, holding the last point at or before it; keeps the value's type, so it works for states |
+| `duration_in_state` | How long the value equalled `state` (a number, boolean or state name) in the bucket, in `unit` (default milliseconds). Each value holds until the next point; the last one until the query end |
 
 `interpolation` is `linear` (default) or `step` (a value holds until the
 next point: right for set points and on/off signals).
@@ -223,6 +223,9 @@ aggregator.
   "sampling": { "value": 1, "unit": "days" } }
 ```
 
-## Coming in phase 2
+## Strings, booleans and states
 
-- Aggregators for string, boolean and state values
+Numeric aggregators count booleans as 0 and 1 and skip text values.
+`count`, `first`, `last`, `gaps`, `trim`, `save_as`, `at_time` and
+`duration_in_state` take text as it is; `duration_in_state` matches
+`"state": "RUNNING"` against text and `"state": true` against booleans.

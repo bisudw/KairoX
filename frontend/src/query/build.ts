@@ -171,13 +171,26 @@ export function rangeLabel(r: Range): string {
   return `${f(r.start)} → ${f(r.end)}`
 }
 
-/** uPlot's aligned format: shared x (seconds), one y array per result. */
+/**
+ * uPlot's aligned format: shared x (seconds), one y array per result.
+ * Booleans plot as 0 and 1; text values (states) as 0, 1, 2... in the
+ * order each state first appears, so state changes show as steps.
+ */
 export function alignSeries(results: QueryResult[]): [number[], ...(number | null)[][]] {
   const xs = [...new Set(results.flatMap((r) => r.values.map(([t]) => t)))].sort((a, b) => a - b)
   const index = new Map(xs.map((t, i) => [t, i]))
   const ys = results.map((r) => {
     const y: (number | null)[] = new Array<number | null>(xs.length).fill(null)
-    for (const [t, v] of r.values as DataPoint[]) y[index.get(t)!] = v
+    const states = new Map<string, number>()
+    for (const [t, v] of r.values as DataPoint[]) {
+      let n: number | null
+      if (typeof v === 'boolean') n = v ? 1 : 0
+      else if (typeof v === 'string') {
+        if (!states.has(v)) states.set(v, states.size)
+        n = states.get(v)!
+      } else n = v
+      y[index.get(t)!] = n
+    }
     return y
   })
   return [xs.map((t) => t / 1000), ...ys]

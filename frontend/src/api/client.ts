@@ -11,7 +11,9 @@ type Schemas = components['schemas']
 export type Quality = Schemas['Quality']
 
 /** `[timestamp, value]`, or with `include_quality` `[timestamp, value, quality]`. */
-export type DataPoint = [timestamp: number, value: number, quality?: Quality]
+/** A value: a number, a boolean, or text (a string or a named state). */
+export type PointValue = number | boolean | string | null
+export type DataPoint = [timestamp: number, value: PointValue, quality?: Quality]
 
 export interface RelativeTime {
   value: number

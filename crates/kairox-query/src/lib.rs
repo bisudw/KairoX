@@ -351,7 +351,7 @@ async fn run_metric<S: Storage + ?Sized>(
         }
         let rank = g.series;
         g.series += 1;
-        g.points.extend(sd.points.iter().map(|p| (p.ts, rank, p.value, p.quality)));
+        g.points.extend(sd.points.iter().map(|p| (p.ts, rank, p.value.clone(), p.quality)));
     }
 
     let desc = m.order.as_deref() == Some("desc");
@@ -443,7 +443,8 @@ fn render(
             if s.add_saved_from {
                 tags.insert("saved_from".into(), m.name.clone());
             }
-            let points: Vec<Point> = values.iter().filter(|p| !is_gap(&p.1)).map(|&(t, v)| Point::new(t, v)).collect();
+            let points: Vec<Point> =
+                values.iter().filter(|p| !is_gap(&p.1)).map(|(t, v)| Point::new(*t, v.clone())).collect();
             if !points.is_empty() {
                 saves.push(WriteBatch { name: s.metric.clone(), tags, points });
             }

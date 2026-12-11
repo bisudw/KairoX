@@ -15,7 +15,7 @@ fn batch(name: &str, t: &[(&str, &str)], points: Vec<(i64, Value)>) -> WriteBatc
 
 /// Timestamps and values of `points`, for comparisons.
 fn tv(points: &[Point]) -> Vec<(i64, Value)> {
-    points.iter().map(|p| (p.ts, p.value)).collect()
+    points.iter().map(|p| (p.ts, p.value.clone())).collect()
 }
 
 pub async fn run_all<S: Storage + ?Sized>(s: &S) {
@@ -28,8 +28,24 @@ pub async fn run_all<S: Storage + ?Sized>(s: &S) {
     delete_range(s).await;
     delete_metric_then_rewrite(s).await;
     quality_round_trip(s).await;
+    value_types(s).await;
     metadata(s).await;
     s.health().await.expect("health");
+}
+
+async fn value_types<S: Storage + ?Sized>(s: &S) {
+    let values = vec![
+        (1, Value::Bool(true)),
+        (2, Value::Bool(false)),
+        (3, Value::text("RUNNING")),
+        (4, Value::text("")),
+        (5, Value::text("ünïcødé, \"quotes\" and 12.5")),
+        (6, Value::Long(-1)),
+        (7, Value::Double(0.25)),
+    ];
+    s.write(vec![batch("conf.types", &[("host", "t")], values.clone())]).await.expect("write");
+    let got = s.scan("conf.types", 0, 10, &TagFilter::all()).await.expect("scan");
+    assert_eq!(tv(&got[0].points), values, "booleans and text round trip");
 }
 
 async fn write_then_scan<S: Storage + ?Sized>(s: &S) {

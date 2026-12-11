@@ -287,8 +287,49 @@ async fn historian_aggregates() {
     .await;
     assert_eq!(
         values(&r).as_array().unwrap()[..4],
-        [json!([0, 0.0]), json!([5 * m, 0.0]), json!([10 * m, 100.0]), json!([15 * m, 100.0])]
+        [json!([0, 0]), json!([5 * m, 0]), json!([10 * m, 100]), json!([15 * m, 100])]
     );
     let (s, r) = post_json(&app, "/api/v1/datapoints/query", q("flow", json!({"name": "twa"}))).await;
     assert_eq!((s, r["errors"][0].as_str().unwrap().contains("sampling")), (400, true), "{r}");
+}
+
+#[tokio::test]
+async fn string_boolean_and_state_values() {
+    let app = router(Arc::new(MemoryStore::new()));
+    let body = json!([
+        {"name": "valve.open", "tags": {"v": "1"}, "datapoints": [[0, false], [10, true], [40, false]]},
+        {"name": "pump.state", "tags": {"p": "1"}, "datapoints": [[0, "RUN"], [10, "STOP"], [25, "RUN"]]},
+        {"name": "batch.id", "type": "string", "tags": {"l": "1"}, "datapoints": [[5, "0042"]]}
+    ]);
+    assert_eq!(post_json(&app, "/api/v1/datapoints", body).await.0, 204);
+    let q = |name: &str, aggs: serde_json::Value| json!({"start_absolute": 0, "end_absolute": 49, "metrics": [{"name": name, "aggregators": aggs}]});
+    let values = |r: &serde_json::Value| r["queries"][0]["results"][0]["values"].clone();
+    let run = |b: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let (s, r) = post_json(&app, "/api/v1/datapoints/query", b).await;
+            assert_eq!(s, 200, "{r}");
+            values(&r)
+        }
+    };
+    // Raw values come back with their type.
+    assert_eq!(run(q("valve.open", json!([]))).await, json!([[0, false], [10, true], [40, false]]));
+    assert_eq!(run(q("pump.state", json!([]))).await, json!([[0, "RUN"], [10, "STOP"], [25, "RUN"]]));
+    assert_eq!(run(q("batch.id", json!([]))).await, json!([[5, "0042"]]), "type string keeps leading zeros");
+    // Booleans count as 0 and 1 in numeric aggregators: fraction of points open.
+    let avg = json!([{"name": "avg", "sampling": {"value": 1, "unit": "minutes"}}]);
+    assert_eq!(run(q("valve.open", avg.clone())).await, json!([[0, 1.0 / 3.0]]));
+    // Numeric aggregators skip text; count, first and last take it.
+    assert_eq!(run(q("pump.state", avg)).await, json!([]));
+    let last = json!([{"name": "last", "sampling": {"value": 1, "unit": "minutes"}}]);
+    assert_eq!(run(q("pump.state", last)).await, json!([[25, "RUN"]]));
+    let count = json!([{"name": "count", "sampling": {"value": 1, "unit": "minutes"}}]);
+    assert_eq!(run(q("pump.state", count)).await, json!([[0, 3]]));
+    // Time in a named state, held until the next point and the query end (49).
+    let dis = json!([{"name": "duration_in_state", "state": "RUN", "sampling": {"value": 1, "unit": "minutes"}}]);
+    assert_eq!(run(q("pump.state", dis)).await, json!([[0, 34.0]]));
+    let open = json!([{"name": "duration_in_state", "state": true, "sampling": {"value": 1, "unit": "minutes"}}]);
+    assert_eq!(run(q("valve.open", open)).await, json!([[0, 30.0]]));
+    let at = json!([{"name": "at_time", "sampling": {"value": 20, "unit": "milliseconds"}}]);
+    assert_eq!(run(q("pump.state", at)).await, json!([[0, "RUN"], [20, "STOP"], [40, "RUN"]]));
 }

@@ -4,8 +4,8 @@
 //! |---------------------|------------------------------------------------------------------------|
 //! | `twa`               | Time-weighted average over the part of the bucket the data covers       |
 //! | `interpolate`       | The value at the bucket start, interpolated between the points around it |
-//! | `at_time`           | The value at the bucket start: the last point at or before it (sample and hold) |
-//! | `duration_in_state` | How long the value equalled `state` in the bucket, in `unit` (default ms) |
+//! | `at_time`           | The value at the bucket start: the last point at or before it (sample and hold); any type |
+//! | `duration_in_state` | How long the value equalled `state` (a number, boolean or string) in the bucket, in `unit` (default ms) |
 //!
 //! `twa` and `interpolate` interpolate linearly by default; with
 //! `"interpolation": "step"` a value holds until the next point (right for
@@ -69,6 +69,28 @@ pub fn interpolate(points: &[(i64, Value)], b: &Buckets, how: Interp, query_end:
         .collect()
 }
 
+/// The last value at or before each bucket start, up to the query end:
+/// sample and hold for values of any type.
+pub fn at_time(points: &[(i64, Value)], b: &Buckets, query_end: i64) -> Vec<(i64, Value)> {
+    let Some(first) = points.first() else { return Vec::new() };
+    starts(b, first.0, query_end)
+        .filter(|&(s, _)| s <= query_end)
+        .filter_map(|(s, _)| {
+            let i = points.partition_point(|p| p.0 <= s);
+            (i > 0).then(|| (s, points[i - 1].1.clone()))
+        })
+        .collect()
+}
+
+/// `state` matches text by its string and numbers or booleans by number.
+fn same_state(v: &Value, state: &Value) -> bool {
+    match (v, state) {
+        (Value::Text(a), Value::Text(b)) => a == b,
+        (Value::Text(_), _) | (_, Value::Text(_)) => false,
+        _ => v.as_f64() == state.as_f64(),
+    }
+}
+
 /// Integral of the value over `[lo, hi]` (inside the data range).
 fn integral(points: &[(i64, Value)], lo: i64, hi: i64, how: Interp) -> f64 {
     let mut area = 0.0;
@@ -111,7 +133,7 @@ pub fn twa(points: &[(i64, Value)], b: &Buckets, how: Interp) -> Vec<(i64, Value
 pub fn duration_in_state(
     points: &[(i64, Value)],
     b: &Buckets,
-    state: f64,
+    state: &Value,
     per: f64,
     query_end: i64,
 ) -> Vec<(i64, Value)> {
@@ -129,7 +151,7 @@ pub fn duration_in_state(
                 break;
             }
             let next = points.get(i + 1).map_or(end, |q| q.0);
-            if p.1.as_f64() == state {
+            if same_state(&p.1, state) {
                 ms += next.min(e).min(end) - p.0.max(s);
             }
         }
@@ -206,12 +228,21 @@ mod tests {
     fn duration_in_state_holds_values_until_the_next_point() {
         // Running (1) 0-30, stopped (0) 30-50, running 50 to the query end 100.
         let p = pts(&[(0, 1.0), (30, 0.0), (50, 1.0)]);
-        let d = duration_in_state(&p, &b(40), 1.0, 1.0, 100);
+        let d = duration_in_state(&p, &b(40), &Value::Long(1), 1.0, 100);
         assert_eq!(vals(&d), vec![(0, 30.0), (40, 30.0), (80, 20.0)]);
-        let stopped = duration_in_state(&p, &b(40), 0.0, 1.0, 100);
+        let stopped = duration_in_state(&p, &b(40), &Value::Bool(false), 1.0, 100);
         assert_eq!(vals(&stopped), vec![(0, 10.0), (40, 10.0), (80, 0.0)]);
         // In seconds.
-        let s = duration_in_state(&pts(&[(0, 2.0)]), &b(60_000), 2.0, 1000.0, 59_999);
+        let s = duration_in_state(&pts(&[(0, 2.0)]), &b(60_000), &Value::Double(2.0), 1000.0, 59_999);
         assert_eq!(vals(&s), vec![(0, 59.999)]);
+        // Named states.
+        let t = vec![(0, Value::text("RUN")), (10, Value::text("STOP")), (25, Value::text("RUN"))];
+        let run = duration_in_state(&t, &b(100), &Value::text("RUN"), 1.0, 39);
+        assert_eq!(vals(&run), vec![(0, 24.0)]);
+        let held = at_time(&t, &b(10), 39);
+        assert_eq!(
+            held.iter().map(|p| p.1.clone()).collect::<Vec<_>>(),
+            vec![Value::text("RUN"), Value::text("STOP"), Value::text("STOP"), Value::text("RUN")]
+        );
     }
 }

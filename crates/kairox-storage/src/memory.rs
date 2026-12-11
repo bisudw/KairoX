@@ -247,7 +247,10 @@ impl PointStore for MemoryStore {
             .filter(|(tags, _)| filter.matches(tags))
             .map(|(tags, pts)| SeriesData {
                 tags: tags.clone(),
-                points: pts.range(start..=end).map(|(&ts, &(value, quality))| Point { ts, value, quality }).collect(),
+                points: pts
+                    .range(start..=end)
+                    .map(|(&ts, (value, quality))| Point { ts, value: value.clone(), quality: *quality })
+                    .collect(),
             })
             .filter(|s| !s.points.is_empty())
             .collect())

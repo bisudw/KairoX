@@ -1,3 +1,4 @@
+import type { QueryResult } from '../api/client.ts'
 import { describe, expect, it } from 'vitest'
 import {
   alignSeries,
@@ -91,6 +92,20 @@ describe('results', () => {
     const a = { name: 'a', tags: {}, values: [[1000, 1], [3000, 3]] as [number, number][] }
     const b = { name: 'b', tags: {}, values: [[2000, 2], [3000, 4]] as [number, number][] }
     expect(alignSeries([a, b])).toEqual([[1, 2, 3], [1, null, 3], [null, 2, 4]])
+  })
+
+  it('plots booleans as 0/1 and states as steps', () => {
+    const r = {
+      name: 's',
+      tags: {},
+      values: [
+        [1000, 'RUN'],
+        [2000, 'STOP'],
+        [3000, 'RUN'],
+      ],
+    } as QueryResult
+    const b2 = { name: 'b', tags: {}, values: [[1000, true], [2000, false]] } as QueryResult
+    expect(alignSeries([r, b2])).toEqual([[1, 2, 3], [0, 1, 0], [1, 0, null]])
   })
 
   it('round-trips state through the URL and ignores junk', () => {

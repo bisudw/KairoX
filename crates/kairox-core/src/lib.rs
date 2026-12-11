@@ -18,21 +18,36 @@ pub type Timestamp = i64;
 
 /// A data point value.
 ///
-/// Phase 1 keeps KairosDB's numeric types. Strings, booleans and states
-/// (historian feature, phase 2) will be added here.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// KairosDB's numeric types plus, for historian data, booleans and text
+/// (strings and named states). Text is shared (`Arc<str>`), so cloning a
+/// value never copies the string.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Value {
     Long(i64),
     Double(f64),
+    Bool(bool),
+    Text(std::sync::Arc<str>),
 }
 
 impl Value {
-    pub fn as_f64(self) -> f64 {
+    /// The number this value stands for: booleans are 0 or 1, text is NaN.
+    pub fn as_f64(&self) -> f64 {
         match self {
-            Value::Long(v) => v as f64,
-            Value::Double(v) => v,
+            Value::Long(v) => *v as f64,
+            Value::Double(v) => *v,
+            Value::Bool(b) => f64::from(u8::from(*b)),
+            Value::Text(_) => f64::NAN,
         }
+    }
+
+    /// Long, double or boolean: usable by numeric aggregators.
+    pub fn is_numeric(&self) -> bool {
+        !matches!(self, Value::Text(_))
+    }
+
+    pub fn text(s: &str) -> Value {
+        Value::Text(s.into())
     }
 }
 
@@ -78,7 +93,7 @@ impl Quality {
 }
 
 /// One point of one series.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Point {
     pub ts: Timestamp,
     pub value: Value,

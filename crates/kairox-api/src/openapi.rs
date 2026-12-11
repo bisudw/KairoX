@@ -89,7 +89,8 @@ pub enum Quality {
 }
 
 /// `[timestamp_ms, value]` or `[timestamp_ms, value, quality]`. The value is a
-/// number (or a numeric string); quality may also be an OPC UA StatusCode.
+/// number (or a numeric string), a boolean or text (any other string, such
+/// as a state name); quality may also be an OPC UA StatusCode.
 #[derive(Serialize, Deserialize, ToSchema)]
 #[schema(value_type = Vec<serde_json::Value>, example = json!([1700000000000i64, 42.5]))]
 pub struct DataPoint(Vec<J>);
@@ -105,9 +106,13 @@ pub struct Metric {
     pub datapoints: Option<Vec<DataPoint>>,
     /// Milliseconds since the epoch (single-point form).
     pub timestamp: Option<i64>,
-    pub value: Option<f64>,
+    /// A number, a boolean or text.
+    #[schema(value_type = Object, example = json!(42.5))]
+    pub value: Option<J>,
     pub quality: Option<Quality>,
-    /// Accepted and ignored (KairosDB custom types).
+    /// Fixes the type of every value: `string` (numeric strings stay text),
+    /// `boolean` (also 0, 1, "true", "false"), `long` or `double` (no text).
+    /// Other types are ignored.
     #[serde(rename = "type")]
     pub kind: Option<String>,
 }
@@ -185,6 +190,11 @@ pub struct Aggregator {
     pub ttl: Option<i64>,
     /// `save_as`: add a `saved_from` tag naming the source metric (default true).
     pub add_saved_from: Option<bool>,
+    /// `twa` and `interpolate`: `linear` (default) or `step`.
+    pub interpolation: Option<String>,
+    /// `duration_in_state`: the state to time: a number, boolean or string.
+    #[schema(value_type = Object, example = json!("RUNNING"))]
+    pub state: Option<J>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

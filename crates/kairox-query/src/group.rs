@@ -85,6 +85,9 @@ impl Grouper {
             Grouper::Value(r) => match p.2 {
                 Value::Long(v) => v / r,
                 Value::Double(v) => (v / *r as f64).trunc() as i64,
+                Value::Bool(b) => i64::from(b) / r,
+                // Text has no number: all text values share one group.
+                Value::Text(_) => i64::MIN,
             },
             Grouper::Time { range_ms, count, start, .. } => ((p.0 - start).div_euclid(*range_ms)).rem_euclid(*count),
             Grouper::Bin { sorted, .. } => {

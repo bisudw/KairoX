@@ -1,18 +1,22 @@
 //! Compact binary encoding of [`WriteBatch`]es for WAL records.
 //!
 //! ```text
-//! u8 version (2; 1 is still read) | u32 batch count
+//! u8 version (3; 1 and 2 are still read) | u32 batch count
 //! per batch: str name | u16 tag count | (str key, str value)* | u32 point count
-//! per point: i64 timestamp | u8 flags | 8 bytes value
-//!   flags: bits 0-3 kind (0 long, 1 double), bits 4-5 quality
+//! per point: i64 timestamp | u8 flags | value
+//!   flags: bits 0-3 kind, bits 4-5 quality
 //!   (0 good, 1 uncertain, 2 bad; always 0 in version 1)
+//!   value by kind: 0 long, 1 double: 8 bytes; 2 bool: 1 byte;
+//!   3 text: str (kinds 2 and 3 from version 3)
 //! str = u32 length + UTF-8 bytes; all integers little endian
 //! ```
 
 use kairox_core::{Point, Quality, Value, WriteBatch};
 use std::io;
 
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
+/// Smallest encoded point: timestamp, flags, a bool.
+const MIN_POINT: usize = 10;
 
 pub fn encode(batches: &[WriteBatch]) -> Vec<u8> {
     let size: usize = batches
@@ -35,7 +39,7 @@ pub fn encode(batches: &[WriteBatch]) -> Vec<u8> {
         for p in &b.points {
             out.extend_from_slice(&p.ts.to_le_bytes());
             let q = p.quality.code() << 4;
-            match p.value {
+            match &p.value {
                 Value::Long(l) => {
                     out.push(q);
                     out.extend_from_slice(&l.to_le_bytes());
@@ -43,6 +47,14 @@ pub fn encode(batches: &[WriteBatch]) -> Vec<u8> {
                 Value::Double(d) => {
                     out.push(q | 1);
                     out.extend_from_slice(&d.to_le_bytes());
+                }
+                Value::Bool(b) => {
+                    out.push(q | 2);
+                    out.push(u8::from(*b));
+                }
+                Value::Text(t) => {
+                    out.push(q | 3);
+                    put_str(&mut out, t);
                 }
             }
         }
@@ -52,7 +64,7 @@ pub fn encode(batches: &[WriteBatch]) -> Vec<u8> {
 
 pub fn decode(buf: &[u8]) -> io::Result<Vec<WriteBatch>> {
     let mut r = Reader { buf, pos: 0 };
-    if !matches!(r.u8()?, 1 | VERSION) {
+    if !matches!(r.u8()?, 1..=VERSION) {
         return Err(bad("unknown wal record version"));
     }
     let n = r.u32()? as usize;
@@ -67,7 +79,7 @@ pub fn decode(buf: &[u8]) -> io::Result<Vec<WriteBatch>> {
             tags.insert(k, v);
         }
         let np = r.u32()? as usize;
-        if np.saturating_mul(17) > buf.len() - r.pos {
+        if np.saturating_mul(MIN_POINT) > buf.len() - r.pos {
             return Err(bad("point count exceeds record"));
         }
         let mut points = Vec::with_capacity(np);
@@ -78,6 +90,8 @@ pub fn decode(buf: &[u8]) -> io::Result<Vec<WriteBatch>> {
             let value = match flags & 0x0f {
                 0 => Value::Long(r.i64()?),
                 1 => Value::Double(f64::from_le_bytes(r.take(8)?.try_into().expect("8 bytes"))),
+                2 => Value::Bool(r.u8()? != 0),
+                3 => Value::Text(r.str()?.into()),
                 _ => return Err(bad("unknown value kind")),
             };
             points.push(Point { ts, value, quality });
@@ -140,6 +154,9 @@ mod tests {
                     Point::new(1, Value::Long(-5)),
                     Point::with_quality(2, Value::Double(2.5), Quality::Bad),
                     Point::with_quality(3, Value::Double(f64::MAX), Quality::Uncertain),
+                    Point::new(4, Value::Bool(true)),
+                    Point::with_quality(5, Value::text("STOPPED ✓"), Quality::Bad),
+                    Point::new(6, Value::text("")),
                 ],
             },
             WriteBatch { name: "m".into(), tags: [("k".to_string(), "v".to_string())].into(), points: vec![] },

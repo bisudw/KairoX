@@ -159,7 +159,7 @@ async fn metadata_and_features() {
     let (s, f) = get(&app, "/api/v1/features").await;
     assert_eq!(s, 200);
     assert_eq!(f[0]["name"], "group_by");
-    assert_eq!(f[1]["properties"].as_array().unwrap().len(), 21);
+    assert_eq!(f[1]["properties"].as_array().unwrap().len(), 25);
     let (s, a) = get(&app, "/api/v1/features/aggregators").await;
     assert_eq!(s, 200);
     assert!(a.as_array().unwrap().iter().any(|x| x["name"] == "save_as"));
