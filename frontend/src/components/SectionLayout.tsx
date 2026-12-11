@@ -1,0 +1,70 @@
+import type { Icon } from '@tabler/icons-react'
+import type { ReactNode } from 'react'
+import { NavLink, Outlet } from 'react-router'
+import { useAuth } from '../auth.tsx'
+
+export interface SectionItem {
+  /** Path relative to the section, '' for the section's first page. */
+  to: string
+  label: string
+  icon: Icon
+  /** Hidden from signed-out and read-only users. */
+  adminOnly?: boolean
+  /** Small text under the label, e.g. a count. */
+  hint?: ReactNode
+}
+
+/**
+ * A section with several parts (Jobs, Rollups, Security, Settings): a glass side menu on the left and one sub-page at
+ * a time on the right, so no page grows into a long scroll. Use it as a layout route; each item is a child route:
+ *
+ *   <Route path="jobs" element={<SectionLayout title="Jobs" base="/jobs" items={JOB_ITEMS} />}>
+ *     <Route index element={<JobList />} />
+ *     <Route path="export" element={<ExportForm />} />
+ *   </Route>
+ */
+export default function SectionLayout({
+  title,
+  base,
+  items,
+  description,
+}: {
+  title: string
+  /** The section's own path, e.g. '/jobs'. */
+  base: string
+  items: SectionItem[]
+  description?: ReactNode
+}) {
+  const auth = useAuth()
+  const visible = items.filter((i) => !i.adminOnly || auth.isAdmin)
+  return (
+    <div className="kx-section">
+      <nav className="kx-side kx-glass" aria-label={`${title} menu`}>
+        <div className="kx-side-title">{title}</div>
+        {visible.map(({ to, label, icon: Icon, hint }) => (
+          <NavLink key={to} to={to ? `${base}/${to}` : base} end={!to} className="kx-side-item">
+            <Icon size={18} stroke={1.9} aria-hidden="true" />
+            <span className="kx-side-label">
+              {label}
+              {hint && <span className="kx-side-hint">{hint}</span>}
+            </span>
+          </NavLink>
+        ))}
+        {description && <div className="kx-side-note">{description}</div>}
+      </nav>
+      <div className="kx-section-body">
+        <Outlet />
+      </div>
+    </div>
+  )
+}
+
+/** Header for one sub-page of a section. */
+export function SubPageHeader({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <div className="page-header mb-3">
+      <h2 className="page-title">{title}</h2>
+      {children && <div className="text-secondary">{children}</div>}
+    </div>
+  )
+}

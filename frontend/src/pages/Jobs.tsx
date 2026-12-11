@@ -12,7 +12,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Alert, Badge, Button, Card, Col, Form, ProgressBar, Row, Table } from 'react-bootstrap'
 import { api, type ImportFormat, type Job, type NewSchedule, type RestoreReport } from '../api/client.ts'
-import { useAuth } from '../auth.tsx'
+import { useNavigate } from 'react-router'
+import { SubPageHeader } from '../components/SectionLayout.tsx'
 import { bytes, describeJob, fileBase64, parseMetrics, parseTags, percent } from '../jobs/util.ts'
 
 const STATUS_BG: Record<Job['status'], string> = {
@@ -80,7 +81,7 @@ function JobList() {
       </Card.Header>
       {jobs.isError && <Alert variant="danger" className="m-3">{jobs.error.message}</Alert>}
       {list.length === 0 ? (
-        <Card.Body className="text-secondary">No jobs yet. Start an export, an import or a backup below.</Card.Body>
+        <Card.Body className="text-secondary">No jobs yet. Start an export, an import or a backup from the menu on the left.</Card.Body>
       ) : (
         <Table responsive className="card-table table-vcenter mb-0">
           <thead>
@@ -163,6 +164,7 @@ const localInput = (ms: number) => new Date(ms - new Date().getTimezoneOffset() 
 
 function ExportForm() {
   const invalidate = useInvalidate()
+  const navigate = useNavigate()
   const [metrics, setMetrics] = useState('')
   const [tags, setTags] = useState('')
   const [start, setStart] = useState(() => localInput(Date.now() - DAY))
@@ -180,7 +182,10 @@ function ExportForm() {
         format,
         compression: format === 'parquet' ? 'none' : compression,
       }),
-    onSuccess: invalidate,
+    onSuccess: () => {
+      invalidate()
+      navigate('/jobs')
+    },
   })
   return (
     <Card className="mb-3">
@@ -258,7 +263,14 @@ function ImportForm() {
   const [file, setFile] = useState<File | null>(null)
   const [format, setFormat] = useState<ImportFormat>('auto')
   const [dryRun, setDryRun] = useState(true)
-  const upload = useMutation({ mutationFn: () => api.importFile(file!, format, dryRun), onSuccess: invalidate })
+  const navigate = useNavigate()
+  const upload = useMutation({
+    mutationFn: () => api.importFile(file!, format, dryRun),
+    onSuccess: () => {
+      invalidate()
+      navigate('/jobs')
+    },
+  })
   return (
     <Card className="mb-3">
       <Card.Header>
@@ -312,6 +324,7 @@ function ImportForm() {
 
 function KairosDbImport() {
   const invalidate = useInvalidate()
+  const navigate = useNavigate()
   const [keyspace, setKeyspace] = useState('kairosdb')
   const [hosts, setHosts] = useState('')
   const [prefix, setPrefix] = useState('')
@@ -327,7 +340,10 @@ function KairosDbImport() {
         rename_prefix: rename || null,
         dry_run: dryRun,
       }),
-    onSuccess: invalidate,
+    onSuccess: () => {
+      invalidate()
+      navigate('/jobs')
+    },
   })
   return (
     <Card className="mb-3">
@@ -388,11 +404,13 @@ function Backup() {
   const [pass, setPass] = useState('')
   const [pass2, setPass2] = useState('')
   const [includeConfig, setIncludeConfig] = useState(true)
+  const navigate = useNavigate()
   const backup = useMutation({
     mutationFn: () => api.startJob({ type: 'config_backup', passphrase: pass, include_config: includeConfig }),
     onSuccess: () => {
       setPass('')
       setPass2('')
+      navigate('/jobs')
       return invalidate()
     },
   })
@@ -704,29 +722,60 @@ function Schedules() {
   )
 }
 
-export default function Jobs() {
-  const auth = useAuth()
+/** Sub-pages of the Jobs section; App.tsx mounts them under SectionLayout. */
+export function JobsPage() {
   return (
     <>
-      <div className="page-header mb-3">
-        <h2 className="page-title">Jobs</h2>
-        <div className="text-secondary">
-          Exports, imports and backups run in the background at low priority. Leave this page and come back later;
-          finished files can be downloaded for 7 days.
-        </div>
-      </div>
+      <SubPageHeader title="Jobs">
+        Exports, imports and backups run in the background at low priority. Leave this page and come back later;
+        finished files can be downloaded for 7 days.
+      </SubPageHeader>
       <JobList />
-      <Row>
-        <Col lg={6}>
-          <ExportForm />
-        </Col>
-        <Col lg={6}>
-          <ImportForm />
-        </Col>
-      </Row>
-      {auth.isAdmin && <KairosDbImport />}
-      {auth.isAdmin && <Schedules />}
-      {auth.isAdmin && <Backup />}
+    </>
+  )
+}
+
+export function ExportPage() {
+  return (
+    <>
+      <SubPageHeader title="Export data">Write metrics to a file you can download or import elsewhere.</SubPageHeader>
+      <ExportForm />
+    </>
+  )
+}
+
+export function ImportPage() {
+  return (
+    <>
+      <SubPageHeader title="Import data">Load points from a file. Try a dry run first.</SubPageHeader>
+      <ImportForm />
+    </>
+  )
+}
+
+export function KairosDbPage() {
+  return (
+    <>
+      <SubPageHeader title="Import from KairosDB">Copy data straight from an existing KairosDB keyspace.</SubPageHeader>
+      <KairosDbImport />
+    </>
+  )
+}
+
+export function SchedulesPage() {
+  return (
+    <>
+      <SubPageHeader title="Schedules">Run backups and exports on a timer.</SubPageHeader>
+      <Schedules />
+    </>
+  )
+}
+
+export function BackupPage() {
+  return (
+    <>
+      <SubPageHeader title="Backup and restore">Save or restore the configuration and security records.</SubPageHeader>
+      <Backup />
     </>
   )
 }
