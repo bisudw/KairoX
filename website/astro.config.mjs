@@ -24,9 +24,24 @@ export default defineConfig({
       customCss: [
         '@fontsource-variable/inter',
         '@fontsource-variable/jetbrains-mono',
+        '@fontsource/space-grotesk/600.css',
+        '@fontsource/space-grotesk/700.css',
         './src/styles/theme.css',
       ],
-      expressiveCode: { themes: ['github-dark-default', 'github-light-default'] },
+      expressiveCode: {
+        themes: ['github-dark-default', 'github-light-default'],
+        styleOverrides: {
+          borderRadius: '14px',
+          borderColor: ({ theme }) => (theme.type === 'dark' ? 'rgba(255,255,255,.16)' : 'rgba(255,255,255,.8)'),
+          codeBackground: ({ theme }) => (theme.type === 'dark' ? 'rgba(15,8,45,.55)' : 'rgba(255,255,255,.8)'),
+          frames: {
+            editorTabBarBackground: ({ theme }) => (theme.type === 'dark' ? 'rgba(15,8,45,.65)' : 'rgba(255,255,255,.6)'),
+            terminalTitlebarBackground: ({ theme }) => (theme.type === 'dark' ? 'rgba(15,8,45,.65)' : 'rgba(255,255,255,.6)'),
+            terminalBackground: ({ theme }) => (theme.type === 'dark' ? 'rgba(15,8,45,.55)' : 'rgba(255,255,255,.8)'),
+            frameBoxShadowCssValue: '0 18px 50px rgba(20,10,60,.25)',
+          },
+        },
+      },
       sidebar: [
         {
           label: 'Start here',
