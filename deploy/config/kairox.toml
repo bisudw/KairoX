@@ -73,6 +73,16 @@ points_per_sec = 500000               # per job, so jobs never crowd out ingest 
 retention_days = 7                    # finished jobs and their files are deleted after this
 run_schedules = true                  # with several nodes, true on one node only
 run_rollups = true                    # roll-up tasks; with several nodes, true on one node only
+# Keep finished job files in object storage instead of dir (any node can then serve them):
+# storage = "s3://bucket/folder"      # or az://container/folder, gs://bucket/folder, /mnt/share/kairox
+# [jobs.storage_options]              # else AWS_*, AZURE_STORAGE_*, GOOGLE_* env vars or the machine's role
+# region = "eu-west-1"
+# access_key_id = "..."
+# secret_access_key = "..."
+# endpoint = "http://minio:9000"      # S3-compatible storage; add allow_http = "true" for plain http
+# account_name = "..."                # Azure
+# account_key = "..."                 # Azure
+# service_account_key = "..."         # GCS, the JSON key
 
 [security]
 # passwordless: anyone who can reach the port reads and writes (KairosDB behaviour)
