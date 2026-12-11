@@ -26,6 +26,7 @@
 //! `GET /api/v1/openapi.json`.
 
 pub mod auth;
+pub mod connector;
 pub mod features;
 pub mod jobs;
 pub mod metrics;
@@ -103,6 +104,7 @@ pub struct Api {
     last_drift_log: std::sync::atomic::AtomicI64,
     cache: kairox_query::cache::QueryCache,
     running: running::Running,
+    connectors: connector::Registry,
 }
 
 impl Api {
@@ -116,7 +118,33 @@ impl Api {
             limits,
             last_drift_log: Default::default(),
             running: Default::default(),
+            connectors: Default::default(),
         })
+    }
+
+    /// Connectors seen by the gRPC endpoint ([`connector`]).
+    pub fn connectors(&self) -> &connector::Registry {
+        &self.connectors
+    }
+
+    /// Store parsed batches: the write path shared by REST and connectors.
+    /// Counts points, warns on clock drift; returns the points stored.
+    /// `Error::Unavailable` means the WAL is full or storage is down: retry.
+    pub async fn ingest(&self, batches: Vec<kairox_core::WriteBatch>) -> kairox_core::Result<usize> {
+        let points: usize = batches.iter().map(|b| b.points.len()).sum();
+        check_clock_drift(self, &batches);
+        match self.store.write(batches).await {
+            Ok(()) => {
+                self.metrics.points_received.fetch_add(points as u64, Relaxed);
+                Ok(points)
+            }
+            Err(e) => {
+                if matches!(e, kairox_core::Error::Unavailable(_)) {
+                    self.metrics.write_unavailable.fetch_add(1, Relaxed);
+                }
+                Err(e)
+            }
+        }
     }
 
     pub fn metrics(&self) -> &Metrics {
@@ -277,19 +305,9 @@ async fn write(State(api): State<Ctx>, body: Bytes) -> Response {
             return r;
         }
     };
-    let points: usize = batches.iter().map(|b| b.points.len()).sum();
-    check_clock_drift(&api, &batches);
-    match api.store.write(batches).await {
-        Ok(()) => {
-            m.points_received.fetch_add(points as u64, Relaxed);
-            StatusCode::NO_CONTENT.into_response()
-        }
-        Err(e) => {
-            if matches!(e, kairox_core::Error::Unavailable(_)) {
-                m.write_unavailable.fetch_add(1, Relaxed);
-            }
-            storage_error(e)
-        }
+    match api.ingest(batches).await {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => storage_error(e),
     }
 }
 
@@ -548,5 +566,6 @@ async fn prometheus(State(api): State<Ctx>) -> Response {
     ] {
         metrics::sample(&mut body, name, help, counter, v);
     }
+    api.connectors.render(&mut body);
     ([(axum::http::header::CONTENT_TYPE, "text/plain; version=0.0.4")], body).into_response()
 }
