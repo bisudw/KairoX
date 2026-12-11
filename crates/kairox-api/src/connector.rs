@@ -26,7 +26,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_stream::Stream;
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
 use tonic::{Request, Response, Status, Streaming};
@@ -155,11 +155,23 @@ pub struct ConnectorService {
     api: Arc<Api>,
     security: Arc<Security>,
     opts: ConnectorOptions,
+    /// Set by [`serve`]: ends open `Write` streams at shutdown, so a
+    /// graceful shutdown does not wait for connectors forever.
+    stop: Option<watch::Receiver<bool>>,
 }
 
 impl ConnectorService {
     pub fn new(api: Arc<Api>, security: Arc<Security>, opts: ConnectorOptions) -> Self {
-        ConnectorService { api, security, opts }
+        ConnectorService { api, security, opts, stop: None }
+    }
+
+    async fn stopped(&self) {
+        if let Some(mut rx) = self.stop.clone()
+            && rx.wait_for(|s| *s).await.is_ok()
+        {
+            return;
+        }
+        std::future::pending().await
     }
 
     pub fn into_server(self) -> connector_server::ConnectorServer<ConnectorService> {
@@ -198,14 +210,19 @@ fn principal_name(p: &Principal) -> String {
 /// Serve the connector API on `listener` until `shutdown` completes. With
 /// `tls` (PEM certificate chain and key) it is gRPC over TLS.
 pub async fn serve(
-    service: ConnectorService,
+    mut service: ConnectorService,
     listener: tokio::net::TcpListener,
     tls: Option<(Vec<u8>, Vec<u8>)>,
     shutdown: impl Future<Output = ()> + Send,
 ) -> Result<(), String> {
-    let mut b = tonic::transport::Server::builder()
-        .http2_keepalive_interval(Some(Duration::from_secs(30)))
-        .tcp_nodelay(true);
+    let mut b =
+        tonic::transport::Server::builder().http2_keepalive_interval(Some(Duration::from_secs(30))).tcp_nodelay(true);
+    let (stop_tx, stop_rx) = watch::channel(false);
+    service.stop = Some(stop_rx);
+    let shutdown = async move {
+        shutdown.await;
+        let _ = stop_tx.send(true);
+    };
     if let Some((cert, key)) = tls {
         let id = tonic::transport::Identity::from_pem(cert, key);
         b = b.tls_config(tonic::transport::ServerTlsConfig::new().identity(id)).map_err(|e| e.to_string())?;
@@ -295,6 +312,7 @@ impl connector_server::Connector for ConnectorService {
                 let msg = tokio::select! {
                     m = inbound.message() => m,
                     _ = tx.closed() => break,
+                    _ = svc.stopped() => break,
                 };
                 let w = match msg {
                     Ok(Some(w)) => w,
@@ -382,9 +400,10 @@ fn convert(series: &[proto::Series], max_points: usize) -> Result<Vec<WriteBatch
             errors.push(format!("{ctx}: needs 1 to {MAX_TAGS} tags"));
             continue;
         }
-        let bad_tag = s.tags.iter().find(|(k, v)| {
-            k.is_empty() || v.is_empty() || k.len() > MAX_NAME_BYTES || v.len() > MAX_NAME_BYTES
-        });
+        let bad_tag = s
+            .tags
+            .iter()
+            .find(|(k, v)| k.is_empty() || v.is_empty() || k.len() > MAX_NAME_BYTES || v.len() > MAX_NAME_BYTES);
         if let Some((k, _)) = bad_tag {
             errors.push(format!("{ctx}: tag '{k}' needs a non-empty name and value of at most {MAX_NAME_BYTES} bytes"));
             continue;
@@ -462,7 +481,9 @@ mod tests {
         assert!(convert(&[series("", &[("h", "a")], &[LongValue(1)])], 10).unwrap_err().contains("empty"));
         assert!(convert(&[series("m", &[("h", "")], &[LongValue(1)])], 10).is_err());
         assert!(convert(&[series("m", &[("h", "a")], &[DoubleValue(f64::NAN)])], 10).unwrap_err().contains("NaN"));
-        assert!(convert(&[series("m", &[("h", "a")], &[LongValue(1), LongValue(2)])], 1).unwrap_err().contains("at most"));
+        assert!(
+            convert(&[series("m", &[("h", "a")], &[LongValue(1), LongValue(2)])], 1).unwrap_err().contains("at most")
+        );
         let mut s = series("m", &[("h", "a")], &[LongValue(1)]);
         s.points[0].quality = 9;
         assert!(convert(&[s], 10).unwrap_err().contains("quality"));

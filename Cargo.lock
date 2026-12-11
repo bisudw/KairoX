@@ -1413,6 +1413,7 @@ dependencies = [
  "http-body-util",
  "kairox-api",
  "kairox-auth",
+ "kairox-connector-sdk",
  "kairox-core",
  "kairox-jobs",
  "kairox-storage",
@@ -1425,6 +1426,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "tonic",
  "tower",
 ]
 

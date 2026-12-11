@@ -46,6 +46,10 @@ path = "api/openapi.rs"
 name = "jobs"
 path = "api/jobs.rs"
 
+[[test]]
+name = "connectors"
+path = "api/connectors.rs"
+
 [dependencies]
 axum.workspace = true
 http-body-util.workspace = true
@@ -57,6 +61,7 @@ async-trait.workspace = true
 base64.workspace = true
 kairox-api.workspace = true
 kairox-auth.workspace = true
+kairox-connector-sdk.workspace = true
 kairox-jobs.workspace = true
 kairox-core.workspace = true
 kairox-storage.workspace = true
@@ -69,6 +74,7 @@ tokio-rustls.workspace = true
 scylla.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+tonic.workspace = true
 
 [lints]
 workspace = true

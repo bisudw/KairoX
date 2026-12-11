@@ -48,7 +48,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             *v += (rng % 2001) as f64 / 1000.0 - 1.0;
             // Out-of-range readings are kept, flagged as uncertain.
             let q = if (0.0..=100.0).contains(v) { Quality::Good } else { Quality::Uncertain };
-            let s = Sample::new("example.random_walk", now, Value::Double(*v)).tag("sensor", format!("s{i}")).quality(q);
+            let s =
+                Sample::new("example.random_walk", now, Value::Double(*v)).tag("sensor", format!("s{i}")).quality(q);
             client.send(s).await?;
         }
         n += 1;
