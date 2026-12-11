@@ -37,6 +37,7 @@ kairox-auth = { path = "crates/kairox-auth" }
 kairox-cluster = { path = "crates/kairox-cluster" }
 kairox-api = { path = "crates/kairox-api" }
 kairox-jobs = { path = "crates/kairox-jobs" }
+kairox-connector-sdk = { path = "crates/kairox-connector-sdk" }
 
 # External crates
 aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"] }
@@ -68,6 +69,14 @@ subtle = "2.6.1"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk"] }
 thiserror = "2"
 tokio = { version = "1.54.1", features = ["full"] }
+# Connector gRPC API (ADR 0004). TLS through rustls with aws-lc-rs, as the HTTP listeners.
+tonic = { version = "0.14.10", features = ["tls-aws-lc", "tls-native-roots", "gzip"] }
+tonic-prost = "0.14.10"
+prost = "0.14.6"
+tokio-stream = { version = "0.1.19", features = ["net"] }
+# Build only: protobuf compiled in Rust, so no system protoc is needed.
+protox = "0.10.0"
+tonic-prost-build = "0.14.10"
 tower-http = { version = "0.7.1", features = ["decompression-gzip", "fs", "set-header", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
