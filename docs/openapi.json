@@ -2878,6 +2878,83 @@
           },
           {
             "type": "object",
+            "description": "Copy points out of a KairosDB 1.x keyspace in Cassandra (Cassandra\nbackend only). Importing twice overwrites, never duplicates.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "keyspace": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Default `kairosdb`."
+              },
+              "contact_points": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "description": "`host:port` of the KairosDB cluster; default: KairoX's own."
+              },
+              "metrics": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "description": "Metric names; default: every metric."
+              },
+              "metric_prefix": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "start": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "Milliseconds since the epoch, inclusive; default: everything."
+              },
+              "end": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64"
+              },
+              "rename_prefix": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Put in front of every metric name in KairoX, e.g. `old.`."
+              },
+              "dry_run": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Read and count, write nothing."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "import_kairosdb"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "required": [
               "passphrase",
               "type"
@@ -2903,7 +2980,7 @@
             }
           }
         ],
-        "description": "A job to start. `export` needs read access; `config_backup` needs admin."
+        "description": "A job to start. `export` needs read access; `import_kairosdb` and\n`config_backup` need admin."
       },
       "NewKey": {
         "type": "object",

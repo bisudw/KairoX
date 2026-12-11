@@ -39,6 +39,12 @@ function Summary({ job }: { job: Job }) {
     <div className="small text-secondary">
       {s.dry_run === true && <span>Dry run: nothing was written. </span>}
       {Number(s.rejected) > 0 && <span className="text-warning">{Number(s.rejected)} invalid records skipped. </span>}
+      {Number(s.skipped_rows) > 0 && (
+        <span className="text-warning">
+          {Number(s.skipped_rows)} series rows of unsupported types skipped (
+          {((s.skipped_types as string[] | undefined) ?? []).join(', ')}).{' '}
+        </span>
+      )}
       {((s.missing as string[] | undefined) ?? []).length > 0 && (
         <span>Not found: {(s.missing as string[]).join(', ')}. </span>
       )}
@@ -297,6 +303,79 @@ function ImportForm() {
           {upload.isError && <Alert variant="danger">{upload.error.message}</Alert>}
           <Button type="submit" disabled={!file || upload.isPending}>
             {upload.isPending ? 'Uploading…' : dryRun ? 'Upload and check' : 'Upload and import'}
+          </Button>
+        </Form>
+      </Card.Body>
+    </Card>
+  )
+}
+
+function KairosDbImport() {
+  const invalidate = useInvalidate()
+  const [keyspace, setKeyspace] = useState('kairosdb')
+  const [hosts, setHosts] = useState('')
+  const [prefix, setPrefix] = useState('')
+  const [rename, setRename] = useState('')
+  const [dryRun, setDryRun] = useState(true)
+  const start_ = useMutation({
+    mutationFn: () =>
+      api.startJob({
+        type: 'import_kairosdb',
+        keyspace,
+        contact_points: hosts.split(/[\s,]+/).filter(Boolean),
+        metric_prefix: prefix || null,
+        rename_prefix: rename || null,
+        dry_run: dryRun,
+      }),
+    onSuccess: invalidate,
+  })
+  return (
+    <Card className="mb-3">
+      <Card.Header>
+        <Card.Title>
+          <IconDatabaseImport size={18} className="me-1" />
+          Import from KairosDB
+        </Card.Title>
+      </Card.Header>
+      <Card.Body>
+        <p className="text-secondary small">
+          Copies a KairosDB 1.x keyspace from Cassandra. Long and double values are copied; importing again overwrites,
+          never duplicates.
+        </p>
+        <Form
+          onSubmit={(e) => {
+            e.preventDefault()
+            start_.mutate()
+          }}
+        >
+          <Row className="g-2 mb-2">
+            <Col sm={6}>
+              <Form.Label className="small">Keyspace</Form.Label>
+              <Form.Control value={keyspace} onChange={(e) => setKeyspace(e.target.value)} required />
+            </Col>
+            <Col sm={6}>
+              <Form.Label className="small">Cassandra nodes (blank: KairoX's own)</Form.Label>
+              <Form.Control placeholder="10.0.0.5:9042" value={hosts} onChange={(e) => setHosts(e.target.value)} />
+            </Col>
+            <Col sm={6}>
+              <Form.Label className="small">Only metrics starting with</Form.Label>
+              <Form.Control placeholder="all metrics" value={prefix} onChange={(e) => setPrefix(e.target.value)} />
+            </Col>
+            <Col sm={6}>
+              <Form.Label className="small">Rename: add in front</Form.Label>
+              <Form.Control placeholder="keep names" value={rename} onChange={(e) => setRename(e.target.value)} />
+            </Col>
+          </Row>
+          <Form.Check
+            className="mb-2"
+            id="kdb-dry-run"
+            label="Dry run: read and count, write nothing"
+            checked={dryRun}
+            onChange={(e) => setDryRun(e.target.checked)}
+          />
+          {start_.isError && <Alert variant="danger">{start_.error.message}</Alert>}
+          <Button type="submit" disabled={start_.isPending}>
+            {dryRun ? 'Check keyspace' : 'Start import'}
           </Button>
         </Form>
       </Card.Body>
@@ -645,6 +724,7 @@ export default function Jobs() {
           <ImportForm />
         </Col>
       </Row>
+      {auth.isAdmin && <KairosDbImport />}
       {auth.isAdmin && <Schedules />}
       {auth.isAdmin && <Backup />}
     </>

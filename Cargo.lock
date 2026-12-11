@@ -1358,6 +1358,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "argon2",
+ "async-trait",
  "base64 0.22.1",
  "flate2",
  "kairox-auth",

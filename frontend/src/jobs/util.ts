@@ -38,6 +38,10 @@ export function describeJob(j: Job): string {
     }
     case 'import':
       return `${s.dry_run ? 'Check' : 'Import'} ${String(s.file_name ?? 'uploaded file')}`
+    case 'import_kairosdb': {
+      const prefix = s.metric_prefix ? ` (${String(s.metric_prefix)}*)` : ''
+      return `${s.dry_run ? 'Check' : 'Import'} KairosDB keyspace ${String(s.keyspace ?? 'kairosdb')}${prefix}`
+    }
     case 'config_backup':
       return 'Configuration and security backup'
     default:

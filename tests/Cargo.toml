@@ -31,6 +31,10 @@ name = "operations"
 path = "api/operations.rs"
 
 [[test]]
+name = "kairosdb_import"
+path = "api/kairosdb_import.rs"
+
+[[test]]
 name = "cassandra_e2e"
 path = "api/cassandra_e2e.rs"
 

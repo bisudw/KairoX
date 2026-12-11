@@ -13,6 +13,9 @@ All notable changes to KairoX are recorded here. The format follows
 
 ### Added
 
+- Import from KairosDB: an `import_kairosdb` job copies a KairosDB 1.x
+  keyspace (same or another Cassandra cluster) into KairoX, with prefix and
+  time filters, renaming and a dry run; also on the Jobs page.
 - Query cache: `cache_time` works as in KairosDB. Reads are cached per metric,
   range as written, time zone and tags, in memory up to `query_cache_points`
   (default 2 million). Deletes drop the metric's entries.

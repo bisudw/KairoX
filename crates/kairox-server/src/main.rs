@@ -41,6 +41,66 @@ impl SecretStore for CassandraSecrets {
 }
 
 /// Job records in `<keyspace>.jobs`.
+/// Reads KairosDB keyspaces for `import_kairosdb` jobs.
+struct KairosDbOnCassandra(kairox_storage_cassandra::CassandraConfig);
+
+struct KairosDbReader(kairox_storage_cassandra::kairosdb::KairosDbSource);
+
+#[async_trait::async_trait]
+impl kairox_jobs::kairosdb::KairosDbConnect for KairosDbOnCassandra {
+    async fn connect(
+        &self,
+        contact_points: &[String],
+        keyspace: &str,
+    ) -> kairox_core::Result<Box<dyn kairox_jobs::kairosdb::KairosDbSource>> {
+        let s = kairox_storage_cassandra::kairosdb::KairosDbSource::connect(&self.0, contact_points, keyspace).await?;
+        Ok(Box::new(KairosDbReader(s)))
+    }
+}
+
+#[async_trait::async_trait]
+impl kairox_jobs::kairosdb::KairosDbSource for KairosDbReader {
+    async fn metric_names(&self) -> kairox_core::Result<Vec<String>> {
+        self.0.metric_names().await
+    }
+    async fn series(
+        &self,
+        metric: &str,
+        start: i64,
+        end: i64,
+    ) -> kairox_core::Result<Vec<kairox_jobs::kairosdb::SourceSeries>> {
+        Ok(self
+            .0
+            .series_rows(metric, start, end)
+            .await?
+            .into_iter()
+            .map(|r| kairox_jobs::kairosdb::SourceSeries {
+                metric: r.metric,
+                row_time: r.row_time,
+                data_type: r.data_type,
+                tags: r.tags,
+            })
+            .collect())
+    }
+    fn supported(&self, data_type: &str) -> bool {
+        kairox_storage_cassandra::kairosdb::supported(data_type)
+    }
+    async fn read(
+        &self,
+        s: &kairox_jobs::kairosdb::SourceSeries,
+        start: i64,
+        end: i64,
+    ) -> kairox_core::Result<(kairox_core::WriteBatch, u64)> {
+        let row = kairox_storage_cassandra::kairosdb::SourceRow {
+            metric: s.metric.clone(),
+            row_time: s.row_time,
+            data_type: s.data_type.clone(),
+            tags: s.tags.clone(),
+        };
+        self.0.read(&row, start, end).await
+    }
+}
+
 struct CassandraJobs(Arc<CassandraStore>);
 
 #[async_trait::async_trait]
@@ -161,6 +221,9 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let (Backend::Cassandra, Some(c)) = (cfg.storage.backend, cfg.storage.cassandra.clone()) {
+        jobs.set_kairosdb(Arc::new(KairosDbOnCassandra(c)));
+    }
 
     let http_tls = match cfg.http.tls.as_ref().map(|f| tls_config(f, HTTP_ALPN)).transpose() {
         Ok(t) => t,

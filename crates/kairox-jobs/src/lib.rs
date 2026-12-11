@@ -20,6 +20,7 @@
 pub mod backup;
 pub mod export;
 pub mod import;
+pub mod kairosdb;
 pub mod schedule;
 
 use kairox_auth::SecretStore;
@@ -70,6 +71,7 @@ impl JobsConfig {
 pub enum JobSpec {
     Export(export::ExportSpec),
     Import(import::ImportSpec),
+    ImportKairosdb(kairosdb::KairosDbImportSpec),
     ConfigBackup(backup::BackupSpec),
 }
 
@@ -78,6 +80,7 @@ impl JobSpec {
         match self {
             JobSpec::Export(_) => "export",
             JobSpec::Import(_) => "import",
+            JobSpec::ImportKairosdb(_) => "import_kairosdb",
             JobSpec::ConfigBackup(_) => "config_backup",
         }
     }
@@ -299,6 +302,8 @@ pub(crate) struct Inner {
     secrets: Mutex<HashMap<String, String>>,
     schedules: Mutex<BTreeMap<String, schedule::Schedule>>,
     slots: Semaphore,
+    /// Reads KairosDB keyspaces; set when the backend is Cassandra.
+    kairosdb: std::sync::OnceLock<Arc<dyn kairosdb::KairosDbConnect>>,
 }
 
 impl Inner {
@@ -353,6 +358,7 @@ impl Jobs {
                 cancel: Mutex::default(),
                 secrets: Mutex::default(),
                 schedules: Mutex::default(),
+                kairosdb: Default::default(),
             }),
         };
         let mut restart = Vec::new();
@@ -416,6 +422,11 @@ impl Jobs {
         Ok(jobs)
     }
 
+    /// Enable `import_kairosdb` jobs.
+    pub fn set_kairosdb(&self, c: Arc<dyn kairosdb::KairosDbConnect>) {
+        let _ = self.inner.kairosdb.set(c);
+    }
+
     pub fn config(&self) -> &JobsConfig {
         &self.inner.cfg
     }
@@ -453,6 +464,12 @@ impl Jobs {
             JobSpec::Import(_) => {
                 if !self.inner.cfg.dir.join(&id).join(import::UPLOAD).exists() {
                     return Err(SubmitError::Invalid("no uploaded file for this import".into()));
+                }
+            }
+            JobSpec::ImportKairosdb(k) => {
+                k.validate().map_err(SubmitError::Invalid)?;
+                if self.inner.kairosdb.get().is_none() {
+                    return Err(SubmitError::Invalid(kairosdb::not_available().to_string()));
                 }
             }
             JobSpec::ConfigBackup(b) => {
@@ -602,6 +619,10 @@ impl Jobs {
             let result = match &job.spec {
                 JobSpec::Export(s) => export::run(&ctx, s).await,
                 JobSpec::Import(s) => import::run(&ctx, s).await,
+                JobSpec::ImportKairosdb(s) => match inner.kairosdb.get() {
+                    Some(c) => kairosdb::run(&ctx, s, c.as_ref()).await,
+                    None => Err(kairosdb::not_available()),
+                },
                 JobSpec::ConfigBackup(_) => {
                     let pass = inner.secrets.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
                     match pass {

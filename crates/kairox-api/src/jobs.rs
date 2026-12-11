@@ -119,7 +119,8 @@ async fn submit(State(st): State<JobsState>, req: Request) -> Response {
     let need = match spec {
         JobSpec::Export(_) => Need::Read,
         JobSpec::Import(_) => return err(StatusCode::BAD_REQUEST, "upload imports to /api/v1/jobs/import"),
-        JobSpec::ConfigBackup(_) => Need::Admin,
+        // Reads a whole other keyspace and writes any metric.
+        JobSpec::ImportKairosdb(_) | JobSpec::ConfigBackup(_) => Need::Admin,
     };
     if let Err(r) = allowed(&st, &p, need) {
         return r;

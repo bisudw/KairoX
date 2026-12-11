@@ -454,6 +454,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/queries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Queries running on this node now (KairoX extension, admin): query,
+         *     query/tags and delete requests, oldest first.
+         */
+        get: operations["list_queries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/queries/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Cancel a running query (KairoX extension, admin). Its storage reads stop
+         *     and its client gets 409 "query cancelled".
+         */
+        delete: operations["kill_query"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/rollups": {
         parameters: {
             query?: never;
@@ -906,7 +946,10 @@ export interface components {
             sample_size: number;
             results: components["schemas"]["SeriesResult"][];
         };
-        /** @description A job to start. `export` needs read access; `config_backup` needs admin. */
+        /**
+         * @description A job to start. `export` needs read access; `import_kairosdb` and
+         *     `config_backup` need admin.
+         */
         NewJob: {
             /** @description Metric names or `*` patterns. */
             metrics: string[];
@@ -928,6 +971,27 @@ export interface components {
             compression?: components["schemas"]["ExportCompression"] | null;
             /** @enum {string} */
             type: "export";
+        } | {
+            /** @description Default `kairosdb`. */
+            keyspace?: string | null;
+            /** @description `host:port` of the KairosDB cluster; default: KairoX's own. */
+            contact_points?: string[] | null;
+            /** @description Metric names; default: every metric. */
+            metrics?: string[] | null;
+            metric_prefix?: string | null;
+            /**
+             * Format: int64
+             * @description Milliseconds since the epoch, inclusive; default: everything.
+             */
+            start?: number | null;
+            /** Format: int64 */
+            end?: number | null;
+            /** @description Put in front of every metric name in KairoX, e.g. `old.`. */
+            rename_prefix?: string | null;
+            /** @description Read and count, write nothing. */
+            dry_run?: boolean | null;
+            /** @enum {string} */
+            type: "import_kairosdb";
         } | {
             /** @description At least 12 characters. Never stored or returned. */
             passphrase: string;
@@ -1011,9 +1075,15 @@ export interface components {
             time_zone?: string | null;
             /**
              * Format: int64
-             * @description Accepted for compatibility.
+             * @description Seconds a cached read of the same metric, range, time zone and tags
+             *     may be reused (KairosDB's query cache). `0` refreshes the entry.
              */
             cache_time?: number | null;
+            /**
+             * @description KairoX extension: split reads on (`true`) or off (`false`) for this
+             *     query, overriding the `split_reads` setting. Results are the same.
+             */
+            split_reads?: boolean | null;
             metrics: components["schemas"]["MetricQuery"][];
         };
         QueryResponse: {
@@ -1525,6 +1595,15 @@ export interface operations {
             };
             /** @description Invalid query */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            /** @description Cancelled with DELETE /api/v1/queries/{id} */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2061,6 +2140,102 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Results"];
+                };
+            };
+        };
+    };
+    list_queries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Running queries */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "queries": [
+                     *         {
+                     *           "id": 7,
+                     *           "kind": "query",
+                     *           "metrics": [
+                     *             "energy.meter.voltage"
+                     *           ],
+                     *           "principal": "api_key:3f2a",
+                     *           "started": 1796918400000
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": Record<string, never>;
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    kill_query: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cancelled */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            /** @description Not running */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
                 };
             };
         };

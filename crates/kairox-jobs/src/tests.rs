@@ -413,3 +413,88 @@ async fn schedules() {
     assert!(secrets.list().await.unwrap().iter().all(|(k, _)| !k.starts_with("schedule-secret/")));
     assert_eq!(open().await.schedules().len(), 1);
 }
+
+/// A KairosDB keyspace in memory: two metrics, one with a string row.
+struct FakeKairosDb;
+
+#[async_trait::async_trait]
+impl kairosdb::KairosDbConnect for FakeKairosDb {
+    async fn connect(&self, cps: &[String], ks: &str) -> Result<Box<dyn kairosdb::KairosDbSource>> {
+        assert!(cps.is_empty() && ks == "kairosdb");
+        Ok(Box::new(FakeKairosDb))
+    }
+}
+
+#[async_trait::async_trait]
+impl kairosdb::KairosDbSource for FakeKairosDb {
+    async fn metric_names(&self) -> Result<Vec<String>> {
+        Ok(vec!["plant.flow".into(), "plant.state".into(), "zz.other".into()])
+    }
+    async fn series(&self, metric: &str, start: i64, end: i64) -> Result<Vec<kairosdb::SourceSeries>> {
+        let row = |rt: i64, dt: &str, h: &str| kairosdb::SourceSeries {
+            metric: metric.into(),
+            row_time: rt,
+            data_type: dt.into(),
+            tags: tags(&[("host", h)]),
+        };
+        let all = match metric {
+            "plant.flow" => {
+                vec![row(0, "kairos_double", "a"), row(0, "kairos_long", "b"), row(1000, "kairos_double", "a")]
+            }
+            "plant.state" => vec![row(0, "kairos_string", "a")],
+            _ => vec![row(0, "kairos_long", "z")],
+        };
+        Ok(all.into_iter().filter(|r| r.row_time <= end && r.row_time + 1000 > start).collect())
+    }
+    fn supported(&self, dt: &str) -> bool {
+        dt != "kairos_string"
+    }
+    async fn read(&self, s: &kairosdb::SourceSeries, start: i64, end: i64) -> Result<(WriteBatch, u64)> {
+        let v = |i: i64| if s.data_type == "kairos_long" { Value::Long(i) } else { Value::Double(i as f64 + 0.5) };
+        let points =
+            (0..10).map(|i| Point::new(s.row_time + i * 100, v(i))).filter(|p| p.ts >= start && p.ts <= end).collect();
+        Ok((WriteBatch { name: s.metric.clone(), tags: s.tags.clone(), points }, 1))
+    }
+}
+
+#[tokio::test]
+async fn import_from_kairosdb() {
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn Storage> = Arc::new(MemoryStore::new());
+    let jobs = jobs_on(store.clone(), dir.path()).await;
+    let spec = |json: serde_json::Value| -> JobSpec { serde_json::from_value(json).unwrap() };
+    // Without a Cassandra backend the job is refused up front.
+    let r = jobs.submit(spec(serde_json::json!({"type": "import_kairosdb"})), "admin").await;
+    assert!(matches!(r, Err(SubmitError::Invalid(m)) if m.contains("Cassandra")));
+    jobs.set_kairosdb(Arc::new(FakeKairosDb));
+    let bad = jobs.submit(spec(serde_json::json!({"type": "import_kairosdb", "keyspace": "x;drop"})), "admin").await;
+    assert!(matches!(bad, Err(SubmitError::Invalid(_))));
+
+    // A dry run counts and writes nothing.
+    let dry = serde_json::json!({"type": "import_kairosdb", "metric_prefix": "plant.", "dry_run": true});
+    let j = finish(&jobs, &jobs.submit(spec(dry), "admin").await.unwrap().id).await;
+    assert_eq!(j.status, Status::Succeeded, "{j:?}");
+    assert_eq!(j.summary.as_ref().unwrap()["points"], 30);
+    assert!(store.metric_names().await.unwrap().is_empty());
+
+    let go = serde_json::json!({"type": "import_kairosdb", "metric_prefix": "plant.", "start": 300, "end": 1200,
+                                "rename_prefix": "old."});
+    let j = finish(&jobs, &jobs.submit(spec(go), "admin").await.unwrap().id).await;
+    assert_eq!(j.status, Status::Succeeded, "{j:?}");
+    let s = j.summary.unwrap();
+    // Rows 0 (two series, points 300..900) and 1000 (points 1000..1200).
+    assert_eq!(s["points"], 7 + 7 + 3);
+    assert_eq!(s["metrics"], 1);
+    assert_eq!(
+        (s["skipped_rows"].as_u64(), s["skipped_types"].clone()),
+        (Some(1), serde_json::json!(["kairos_string"]))
+    );
+    assert_eq!(s["unreadable_values"], 3, "one per row read; the string row is not read");
+    assert_eq!(store.metric_names().await.unwrap(), vec!["old.plant.flow".to_string()]);
+    let got = store.scan("old.plant.flow", 0, i64::MAX / 2, &TagFilter::all().with("host", &["a"])).await.unwrap();
+    let ts: Vec<i64> = got[0].points.iter().map(|p| p.ts).collect();
+    assert_eq!(ts, vec![300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200]);
+    assert_eq!(got[0].points[0].value, Value::Double(3.5));
+    let b = store.scan("old.plant.flow", 0, i64::MAX / 2, &TagFilter::all().with("host", &["b"])).await.unwrap();
+    assert_eq!(b[0].points[0].value, Value::Long(3));
+}

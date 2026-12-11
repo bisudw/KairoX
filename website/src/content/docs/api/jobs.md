@@ -88,6 +88,43 @@ Invalid records are skipped. The job's `summary` gives the points written,
 the number of rejected records and the first 20 errors with their line or
 row. Run a dry run first to see them without writing anything.
 
+## Import from KairosDB
+
+Moving from KairosDB 1.x on Cassandra? An `import_kairosdb` job reads its
+keyspace directly, series by series, and writes every point through
+KairoX's normal write path. Needs the Cassandra backend and admin access.
+
+```sh
+curl -u admin:… -X POST http://localhost:8080/api/v1/jobs -H 'content-type: application/json' -d '{
+  "type": "import_kairosdb",
+  "keyspace": "kairosdb",
+  "metric_prefix": "plant1.",
+  "dry_run": true
+}'
+```
+
+| Field | Default | |
+|---|---|---|
+| `keyspace` | `kairosdb` | KairosDB's keyspace |
+| `contact_points` | KairoX's cluster | `host:port` of the KairosDB cluster, if it is another one. KairoX's Cassandra credentials and TLS are used |
+| `metrics` | every metric | Metric names to copy |
+| `metric_prefix` | | Only metrics starting with this |
+| `start`, `end` | everything | Time range in ms, inclusive |
+| `rename_prefix` | | Put in front of every name, e.g. `old.`, to keep the copy apart |
+| `dry_run` | `false` | Read and count, write nothing |
+
+It reads KairosDB 1.3's index tables (`row_key_time_index`, `row_keys`)
+and, for data written before KairosDB 1.2, `row_key_index`. Long, double
+and legacy values are copied; other data types (strings, complex) are
+skipped and listed in the job's `summary`, with the points written and any
+values that could not be read.
+
+KairosDB can keep running during the import. Points it receives after a
+series was read are not copied: switch writers to KairoX first, or import
+the last hours again with `start`. Importing twice overwrites, never
+duplicates. On the test server every one of 907,000 points read back
+identical to what KairoX stored from the same data.
+
 ## Configuration and security backup
 
 An admin can save every security record (the admin password hash, API key

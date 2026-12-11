@@ -370,7 +370,8 @@ pub enum ImportFormat {
     Parquet,
 }
 
-/// A job to start. `export` needs read access; `config_backup` needs admin.
+/// A job to start. `export` needs read access; `import_kairosdb` and
+/// `config_backup` need admin.
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NewJob {
@@ -386,6 +387,24 @@ pub enum NewJob {
         format: Option<ExportFormat>,
         /// For jsonl and csv (default zstd); Parquet compresses inside.
         compression: Option<ExportCompression>,
+    },
+    /// Copy points out of a KairosDB 1.x keyspace in Cassandra (Cassandra
+    /// backend only). Importing twice overwrites, never duplicates.
+    ImportKairosdb {
+        /// Default `kairosdb`.
+        keyspace: Option<String>,
+        /// `host:port` of the KairosDB cluster; default: KairoX's own.
+        contact_points: Option<Vec<String>>,
+        /// Metric names; default: every metric.
+        metrics: Option<Vec<String>>,
+        metric_prefix: Option<String>,
+        /// Milliseconds since the epoch, inclusive; default: everything.
+        start: Option<i64>,
+        end: Option<i64>,
+        /// Put in front of every metric name in KairoX, e.g. `old.`.
+        rename_prefix: Option<String>,
+        /// Read and count, write nothing.
+        dry_run: Option<bool>,
     },
     ConfigBackup {
         /// At least 12 characters. Never stored or returned.

@@ -54,6 +54,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
 
+pub mod kairosdb;
 pub mod tls;
 
 /// Partitions of the `series` table per metric.
