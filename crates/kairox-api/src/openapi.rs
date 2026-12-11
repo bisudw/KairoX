@@ -27,7 +27,7 @@ use utoipa::{OpenApi, ToSchema};
         list_keys, create_key, revoke_key, list_jobs, submit_job, import_job, get_job, cancel_job, delete_job,
         job_file, list_schedules, create_schedule, delete_schedule, run_schedule, config_restore,
         list_rollups, create_rollup, get_rollup, update_rollup, delete_rollup, rollup_status, run_rollup,
-        list_queries, kill_query
+        list_queries, kill_query, get_settings, update_settings, reset_settings
     ),
     components(schemas(
         Metric, DataPoint, Quality, QueryRequest, MetricQuery, RelativeTime, TimeUnit, GroupBy, Aggregator,
@@ -35,7 +35,8 @@ use utoipa::{OpenApi, ToSchema};
         ScoreThreshold, Permission, ApiKey, NewKey, CreatedKey, KeyList, Setup, Login, PasswordChange, NewJob, ExportFormat,
         ExportCompression, ImportFormat, JobStatus, JobProgress, JobFile, Job, JobList, RestoreRequest, RestoreReport,
         ScheduledJob, NewSchedule, Schedule, ScheduleList, RollupTask, Rollup, RollupCreated, RollupStatus,
-        RollupRunStatus
+        RollupRunStatus, SettingSection, SettingChoice, SettingType, SettingSource, SettingEntry, SettingsView, SettingsChange, SettingsReset,
+        SettingsErrors
     )),
     modifiers(&Security),
     tags(
@@ -43,7 +44,8 @@ use utoipa::{OpenApi, ToSchema};
         (name = "metadata", description = "Metric and tag names, version, health"),
         (name = "security", description = "Login, admin password and API keys"),
         (name = "jobs", description = "Background export, import and configuration backup"),
-        (name = "rollups", description = "Queries run on a timer that write their result to another metric")
+        (name = "rollups", description = "Queries run on a timer that write their result to another metric"),
+        (name = "settings", description = "Server settings, viewable and editable by the admin")
     )
 )]
 pub struct ApiDoc;
@@ -902,3 +904,135 @@ fn rollup_status() {}
 #[utoipa::path(post, path = "/api/v1/rollups/{id}/run", tag = "rollups", params(("id" = String, Path)),
     responses((status = 200, body = RollupStatus), (status = 404, body = Errors)), security(("basic" = [])))]
 fn run_rollup() {}
+
+// ---- settings --------------------------------------------------------------
+
+/// A group of settings (one sub-page of the Settings page).
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct SettingSection {
+    pub id: String,
+    pub title: String,
+    pub help: String,
+}
+
+/// One allowed value of a `choice` setting.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct SettingChoice {
+    pub value: String,
+    pub label: String,
+    pub help: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingType {
+    Bool,
+    Integer,
+    Text,
+    Path,
+    Address,
+    Choice,
+    List,
+    Map,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SettingSource {
+    Default,
+    File,
+    Ui,
+    Env,
+}
+
+/// One setting: its description and current value.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct SettingEntry {
+    /// Dotted key as in kairox.toml, e.g. `http.listen`.
+    pub key: String,
+    /// Id of its section.
+    pub section: String,
+    pub label: String,
+    pub help: String,
+    #[serde(rename = "type")]
+    pub kind: SettingType,
+    /// `integer` only.
+    pub min: Option<i64>,
+    /// `integer` only.
+    pub max: Option<i64>,
+    /// `choice` only.
+    pub options: Option<Vec<SettingChoice>>,
+    /// Built-in default; null when unset by default.
+    pub default: J,
+    pub default_text: Option<String>,
+    pub unit: Option<String>,
+    pub optional: bool,
+    /// A change applies only after a restart.
+    pub restart: bool,
+    /// The value is never sent back (see `is_set`).
+    pub secret: bool,
+    /// Change it in the config file only.
+    pub read_only: bool,
+    /// Environment variable that overrides it.
+    pub env: Option<String>,
+    pub placeholder: Option<String>,
+    pub advanced: bool,
+    /// Value in effect (null for secrets and unset values).
+    pub value: J,
+    pub source: SettingSource,
+    /// Differs from the default.
+    pub modified: bool,
+    pub is_set: bool,
+    /// Changed since start; needs a restart.
+    pub pending_restart: bool,
+    /// Value in the config file, if any (null for secrets).
+    pub file_value: Option<J>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct SettingsView {
+    pub sections: Vec<SettingSection>,
+    pub settings: Vec<SettingEntry>,
+    pub restart_required: bool,
+    /// Where changes made here are saved (`<data_dir>/settings.json`).
+    pub overrides_file: String,
+    pub config_file: Option<String>,
+    /// Keys the last change applied at once.
+    pub applied: Option<Vec<String>>,
+}
+
+/// New values by key; null unsets an optional setting.
+#[derive(Serialize, Deserialize, ToSchema)]
+#[schema(example = json!({"values": {"http.query_queue_timeout_secs": 20}}))]
+pub struct SettingsChange {
+    pub values: std::collections::BTreeMap<String, J>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[schema(example = json!({"keys": ["http.query_queue_timeout_secs"]}))]
+pub struct SettingsReset {
+    pub keys: Vec<String>,
+}
+
+/// A refused change: nothing was saved.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct SettingsErrors {
+    pub errors: Vec<String>,
+    /// Message per setting key.
+    pub field_errors: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// Every setting with its description and current value (admin).
+#[utoipa::path(get, path = "/api/v1/settings", tag = "settings", responses((status = 200, body = SettingsView)),
+    security(("basic" = [])))]
+fn get_settings() {}
+
+/// Change settings (admin). All values are checked first; on any error nothing is saved.
+#[utoipa::path(patch, path = "/api/v1/settings", tag = "settings", request_body = SettingsChange,
+    responses((status = 200, body = SettingsView), (status = 400, body = SettingsErrors)), security(("basic" = [])))]
+fn update_settings() {}
+
+/// Put settings back to their built-in defaults (admin).
+#[utoipa::path(post, path = "/api/v1/settings/reset", tag = "settings", request_body = SettingsReset,
+    responses((status = 200, body = SettingsView), (status = 400, body = SettingsErrors)), security(("basic" = [])))]
+fn reset_settings() {}

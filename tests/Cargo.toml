@@ -46,6 +46,10 @@ path = "api/openapi.rs"
 name = "jobs"
 path = "api/jobs.rs"
 
+[[test]]
+name = "settings"
+path = "api/settings.rs"
+
 [dependencies]
 axum.workspace = true
 http-body-util.workspace = true
