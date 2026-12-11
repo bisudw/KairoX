@@ -1,32 +1,39 @@
-//! Security and access control (ADR 0006).
+//! Security and access control (ADR 0006, ADR 0014).
 //!
-//! Phase 1: access modes, mandatory admin password (Argon2id), API keys
-//! (32 random bytes, stored as SHA-256), session cookies for the UI.
-//! Phase 2: users, groups, per-metric ACL, mixed mode, audit log.
-//! All security data lives in the Cassandra keyspace `kairos_security`
-//! (tables users, api_keys, acl_rules, sessions, tls_material, audit_log)
-//! and is cached in memory on every node.
+//! Access modes, mandatory admin password (Argon2id), local users and
+//! groups, API keys (32 random bytes, stored as SHA-256, optionally limited
+//! to metric patterns), per-metric ACL rules, session cookies for the UI,
+//! and the audit log. Records live in the Cassandra keyspace
+//! `kairos_security` (table `kv`, audit events in `audit_log`) or in files
+//! in the data directory, and are cached in memory on every node.
 
+pub mod accounts;
 pub mod acl;
+pub mod audit;
 pub mod security;
 pub mod store;
 
 use serde::{Deserialize, Serialize};
 
-pub use acl::{AclRule, MetricPattern, Permission};
-pub use security::{ApiKey, AuthError, Need, Principal, Security};
+pub use accounts::{GroupInfo, ManageError, NewUser, UserUpdate};
+pub use acl::{AclRule, MetricPattern, Permission, Subject};
+pub use audit::{AuditEvent, AuditQuery, AuditStore, FileAuditStore, MemoryAuditStore, Outcome};
+pub use security::{ApiKey, AuthError, Group, Need, Principal, Security, User};
 pub use store::{FileStore, MemorySecretStore, SecretStore};
 
 /// How a node treats unauthenticated requests. The admin pages and APIs
-/// always need the admin password, whatever the mode.
+/// always need an administrator, whatever the mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AccessMode {
-    /// Anyone who can reach the server can read and write (KairosDB behaviour).
+    /// Anyone who can reach the server can read and write every metric
+    /// (KairosDB behaviour); ACL rules are kept but not enforced.
     #[default]
     Passwordless,
-    /// Open by default; metrics marked protected need a matching ACL entry.
+    /// Open by default; a metric named by any ACL rule is protected and
+    /// needs a user or key that the rules (or the key's patterns) allow.
     Mixed,
-    /// Every request needs a user or API key; the ACL denies anything not granted.
+    /// Every request needs a user or API key; users get only what ACL rules
+    /// grant them (deny by default).
     Authenticated,
 }

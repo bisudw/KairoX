@@ -1,4 +1,7 @@
-//! ACL rules: principal + metric pattern + permission.
+//! ACL rules: who (a user or a group) + metric pattern + permission.
+//!
+//! Rules only grant; nothing is denied by a rule. Which metrics a rule
+//! protects depends on the access mode (see [`crate::AccessMode`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -27,8 +30,25 @@ impl MetricPattern {
     }
 
     pub fn matches(&self, metric: &str) -> bool {
-        glob(self.0.as_bytes(), metric.as_bytes())
+        pattern_matches(&self.0, metric)
     }
+}
+
+/// Does the pattern (exact, prefix `a.*` or glob `*.b`) match the metric?
+pub fn pattern_matches(pattern: &str, metric: &str) -> bool {
+    glob(pattern.as_bytes(), metric.as_bytes())
+}
+
+/// Check a pattern typed by an admin: 1 to 200 characters, no spaces or
+/// control characters.
+pub fn check_pattern(p: &str) -> Result<(), String> {
+    if p.is_empty() || p.len() > 200 {
+        return Err("a metric pattern must be 1 to 200 characters".into());
+    }
+    if p.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(format!("metric pattern '{p}' contains a space or control character"));
+    }
+    Ok(())
 }
 
 /// Iterative `*` glob match, linear in practice, no regex dependency.
@@ -54,12 +74,39 @@ fn glob(p: &[u8], s: &[u8]) -> bool {
     p[pi..].iter().all(|&c| c == b'*')
 }
 
-#[derive(Debug, Clone)]
+/// Who a rule is for.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "name", rename_all = "snake_case")]
+pub enum Subject {
+    User(String),
+    Group(String),
+}
+
+impl std::fmt::Display for Subject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Subject::User(n) => write!(f, "user {n}"),
+            Subject::Group(n) => write!(f, "group {n}"),
+        }
+    }
+}
+
+/// One grant: `subject` may `permission` the metrics matching `pattern`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AclRule {
-    /// User name, API key id or group name.
-    pub principal: String,
-    pub pattern: MetricPattern,
+    pub id: String,
+    pub subject: Subject,
+    /// Exact name, `prefix.*` or a glob with `*`.
+    pub pattern: String,
     pub permission: Permission,
+    /// Milliseconds since the epoch.
+    pub created: i64,
+}
+
+impl AclRule {
+    pub fn matches(&self, metric: &str) -> bool {
+        pattern_matches(&self.pattern, metric)
+    }
 }
 
 #[cfg(test)]
@@ -75,11 +122,19 @@ mod tests {
         assert!(MetricPattern::new("*.latency").matches("svc.api.latency"));
         assert!(!MetricPattern::new("*.latency").matches("svc.latency.p99"));
         assert!(MetricPattern::new("*").matches("anything"));
+        assert!(check_pattern("plant1.*").is_ok());
+        assert!(check_pattern("").is_err() && check_pattern("a b").is_err());
     }
 
     #[test]
     fn permissions() {
         assert!(Permission::ReadWrite.allows(Permission::Write));
         assert!(!Permission::Read.allows(Permission::Write));
+    }
+
+    #[test]
+    fn subject_json() {
+        let s = serde_json::to_string(&Subject::Group("ops".into())).unwrap();
+        assert_eq!(s, r#"{"kind":"group","name":"ops"}"#);
     }
 }
