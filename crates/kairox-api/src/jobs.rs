@@ -3,8 +3,9 @@
 //! | Endpoint                                  | Needs | Notes                                      |
 //! |-------------------------------------------|-------|--------------------------------------------|
 //! | `GET    /api/v1/jobs`                     | read  | your jobs (an admin sees every job)        |
-//! | `POST   /api/v1/jobs`                     | read  | `{type: "export", ...}`; `config_backup` needs admin |
-//! | `POST   /api/v1/jobs/import`              | write | body: the file; `?format=&dry_run=&file_name=` |
+//! | `POST   /api/v1/jobs`                     | read  | `{type: "export", ...}`; `import` (from job storage) needs write; `config_backup` admin |
+//! | `POST   /api/v1/jobs/import`              | write | body: the file; `?format=&dry_run=&file_name=`; `X-Passphrase` header for encrypted files |
+//! | `GET    /api/v1/jobs/storage/test`        | admin | check the configured job storage           |
 //! | `GET    /api/v1/jobs/{id}`                | read  | one job                                    |
 //! | `POST   /api/v1/jobs/{id}/cancel`         | read  | stop a queued or running job               |
 //! | `DELETE /api/v1/jobs/{id}`                | read  | cancel and delete with its files           |
@@ -17,6 +18,11 @@
 //!
 //! "Read" is checked by the middleware; the handlers add the rest: a job
 //! belongs to whoever started it, and only an admin sees other people's.
+//!
+//! Passphrases (encrypted exports, encrypted imports, backups) travel in
+//! the JSON body or the `X-Passphrase` header, never in the URL, and are
+//! never stored or returned. Job files kept in object storage
+//! (`[jobs] storage`) are streamed from there on download.
 
 use axum::{
     Json, Router,
@@ -31,7 +37,7 @@ use futures::StreamExt;
 use kairox_auth::{Need, Principal, Security};
 use kairox_jobs::import::{ImportFormat, ImportSpec, UPLOAD};
 use kairox_jobs::schedule::NewSchedule;
-use kairox_jobs::{Job, JobSpec, Jobs, SubmitError};
+use kairox_jobs::{FileBody, Job, JobSpec, Jobs, SubmitError};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
@@ -39,6 +45,9 @@ use tokio::io::AsyncWriteExt;
 
 /// Largest import upload. GUESS: 16 GiB; the file is streamed to disk.
 const UPLOAD_LIMIT: usize = 16 << 30;
+
+/// Header carrying the passphrase of an encrypted import upload.
+const PASSPHRASE: &str = "x-passphrase";
 
 #[derive(Clone)]
 pub struct JobsState {
@@ -50,6 +59,7 @@ pub fn routes(st: JobsState) -> Router {
     Router::new()
         .route("/api/v1/jobs", get(list).post(submit))
         .route("/api/v1/jobs/import", post(import).layer(axum::extract::DefaultBodyLimit::max(UPLOAD_LIMIT)))
+        .route("/api/v1/jobs/storage/test", get(test_storage))
         .route("/api/v1/jobs/{id}", get(one).delete(remove))
         .route("/api/v1/jobs/{id}/cancel", post(cancel))
         .route("/api/v1/jobs/{id}/files/{name}", get(download))
@@ -116,9 +126,12 @@ async fn submit(State(st): State<JobsState>, req: Request) -> Response {
         Ok(s) => s,
         Err(e) => return err(StatusCode::BAD_REQUEST, format!("Invalid job: {e}")),
     };
-    let need = match spec {
+    let need = match &spec {
         JobSpec::Export(_) => Need::Read,
-        JobSpec::Import(_) => return err(StatusCode::BAD_REQUEST, "upload imports to /api/v1/jobs/import"),
+        JobSpec::Import(i) if i.source.is_some() => Need::Write,
+        JobSpec::Import(_) => {
+            return err(StatusCode::BAD_REQUEST, "upload imports to /api/v1/jobs/import, or name a source file");
+        }
         // Reads a whole other keyspace and writes any metric.
         JobSpec::ImportKairosdb(_) | JobSpec::ConfigBackup(_) => Need::Admin,
     };
@@ -197,6 +210,7 @@ async fn import(State(st): State<JobsState>, Query(q): Query<ImportParams>, req:
     if let Err(r) = allowed(&st, &p, Need::Write) {
         return r;
     }
+    let passphrase = req.headers().get(PASSPHRASE).and_then(|v| v.to_str().ok()).map(str::to_string);
     let (id, dir) = match st.jobs.new_id() {
         Ok(x) => x,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -226,7 +240,13 @@ async fn import(State(st): State<JobsState>, Query(q): Query<ImportParams>, req:
             return err(StatusCode::BAD_REQUEST, format!("upload failed: {e}"));
         }
     }
-    let spec = ImportSpec { format: q.format, dry_run: q.dry_run, file_name: q.file_name };
+    let spec = ImportSpec {
+        format: q.format,
+        dry_run: q.dry_run,
+        file_name: q.file_name,
+        passphrase: passphrase.unwrap_or_default(),
+        ..Default::default()
+    };
     match st.jobs.submit_with_id(id, JobSpec::Import(spec), &owner(&p)).await {
         Ok(j) => (StatusCode::ACCEPTED, Json(j)).into_response(),
         Err(e) => {
@@ -268,18 +288,45 @@ async fn download(State(st): State<JobsState>, Path((id, name)): Path<(String, S
     if let Err(r) = visible(&st, &principal(&req), &id) {
         return r;
     }
-    let Some(path) = st.jobs.file(&id, &name) else {
-        return err(StatusCode::NOT_FOUND, format!("no such file: {name}"));
+    let mut res = match st.jobs.open_file(&id, &name).await {
+        Ok(Some(FileBody::Local(path))) => {
+            let (parts, _) = req.into_parts();
+            let req = Request::from_parts(parts, Body::empty());
+            let Ok(r) = tower::ServiceExt::oneshot(tower_http::services::ServeFile::new(path), req).await;
+            r.into_response()
+        }
+        Ok(Some(FileBody::Remote { size, stream })) => {
+            let mut res = Body::from_stream(stream).into_response();
+            res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+            res.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+            res
+        }
+        Ok(None) => return err(StatusCode::NOT_FOUND, format!("no such file: {name}")),
+        Err(e) => return err(StatusCode::BAD_GATEWAY, e),
     };
-    let (parts, _) = req.into_parts();
-    let req = Request::from_parts(parts, Body::empty());
-    let Ok(r) = tower::ServiceExt::oneshot(tower_http::services::ServeFile::new(path), req).await;
-    let mut res = r.into_response();
     if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
         res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
     }
     res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res
+}
+
+/// Check the configured job storage: write, read back and delete a test file.
+async fn test_storage(State(st): State<JobsState>, req: Request) -> Response {
+    if let Err(r) = allowed(&st, &principal(&req), Need::Admin) {
+        return r;
+    }
+    match st.jobs.test_storage().await {
+        Some(t) => Json(t).into_response(),
+        None => Json(json!({
+            "ok": true,
+            "location": st.jobs.config().dir.display().to_string(),
+            "provider": null,
+            "message": "job files are kept on this node's disk ([jobs] storage is not set)",
+            "millis": 0,
+        }))
+        .into_response(),
+    }
 }
 
 #[derive(Deserialize)]

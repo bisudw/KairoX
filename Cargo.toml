@@ -43,6 +43,7 @@ aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "al
 argon2 = { version = "0.5.3", features = ["std"] }
 async-trait = "0.1"
 base64 = "0.22.1"
+bytes = "1.11"
 crc32fast = "1.5.6"
 flate2 = "1.1.11"
 futures = "0.3.34"
@@ -51,6 +52,8 @@ parquet = { version = "60.2.0", default-features = false, features = ["zstd"] }
 utoipa = { version = "6.0.0", features = ["preserve_order"] }
 # Time zones and calendar arithmetic. The tz database is bundled so slim
 # containers without tzdata still resolve every IANA zone.
+# Job files in S3, Azure Blob or GCS (ADR 0011); one API for every cloud and local disk.
+object_store = { version = "0.14.2", features = ["aws", "azure", "gcp"] }
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 roaring = "0.12"
 rustls = "0.23.48"
@@ -71,6 +74,7 @@ tokio = { version = "1.54.1", features = ["full"] }
 tower-http = { version = "0.7.1", features = ["decompression-gzip", "fs", "set-header", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2.5"
 
 # Test and bench only
 http-body-util = "0.1.5"

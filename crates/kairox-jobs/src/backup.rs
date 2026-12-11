@@ -15,10 +15,10 @@
 //! deleted). The config file is shown, never written: settings that live in
 //! the config file are restored by copying it into place.
 
+use crate::crypt::derive;
 use crate::{Ctx, Outcome, SubmitError, describe, now_ms, random_bytes};
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
-use argon2::Argon2;
 use kairox_auth::SecretStore;
 use kairox_core::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -59,19 +59,6 @@ struct Bundle {
     created: i64,
     records: BTreeMap<String, String>,
     config: Option<String>,
-}
-
-async fn derive(pass: &str, salt: &[u8]) -> Result<[u8; 32]> {
-    let (pass, salt) = (pass.to_string(), salt.to_vec());
-    tokio::task::spawn_blocking(move || {
-        let mut key = [0u8; 32];
-        Argon2::default()
-            .hash_password_into(pass.as_bytes(), &salt, &mut key)
-            .map_err(|e| Error::Storage(format!("key derivation: {e}")))?;
-        Ok(key)
-    })
-    .await
-    .map_err(|e| Error::Storage(e.to_string()))?
 }
 
 pub async fn encrypt(plain: &[u8], pass: &str) -> Result<Vec<u8>> {

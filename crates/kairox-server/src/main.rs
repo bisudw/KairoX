@@ -213,6 +213,11 @@ async fn main() -> ExitCode {
     jcfg.points_per_sec = cfg.jobs.points_per_sec;
     jcfg.retention = Duration::from_secs(cfg.jobs.retention_days * 24 * 3600);
     jcfg.run_schedules = cfg.jobs.run_schedules;
+    jcfg.storage = cfg
+        .jobs
+        .storage
+        .clone()
+        .map(|location| kairox_jobs::storage::StorageConfig { location, options: cfg.jobs.storage_options.clone() });
     let config_text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
     let jobs = match kairox_jobs::Jobs::open(store.clone(), job_records, secrets, config_text, jcfg).await {
         Ok(j) => j,

@@ -45,6 +45,14 @@ pub struct JobsSettings {
     /// Run roll-up tasks on this node. Default true; with several nodes,
     /// set it on one only.
     pub run_rollups: bool,
+    /// Keep finished job files in object storage: `s3://bucket/folder`,
+    /// `az://container/folder`, `gs://bucket/folder` or a directory.
+    /// Default: none (files stay under `dir`). `$KAIROX_JOBS_STORAGE`.
+    pub storage: Option<String>,
+    /// Settings and credentials for `storage`, e.g. `region`, `endpoint`,
+    /// `access_key_id`, `secret_access_key`, `account_name`, `account_key`.
+    /// Without them the provider's environment variables are used.
+    pub storage_options: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for JobsSettings {
@@ -56,6 +64,8 @@ impl Default for JobsSettings {
             retention_days: 7,
             run_schedules: true,
             run_rollups: true,
+            storage: None,
+            storage_options: Default::default(),
         }
     }
 }
@@ -198,6 +208,9 @@ impl Config {
             }
             cfg.storage.backend = Backend::Cassandra;
         }
+        if let Ok(v) = std::env::var("KAIROX_JOBS_STORAGE") {
+            cfg.jobs.storage = Some(v).filter(|v| !v.trim().is_empty());
+        }
         if let Ok(v) = std::env::var("KAIROX_LISTEN") {
             cfg.http.listen = v;
         }
@@ -301,6 +314,18 @@ mod tests {
         assert_eq!(cfg.jobs.dir, Some(PathBuf::from("/mnt/shared/jobs")));
         assert_eq!((cfg.jobs.max_concurrent, cfg.jobs.points_per_sec, cfg.jobs.retention_days), (2, 0, 30));
         assert!(!cfg.jobs.run_schedules && !cfg.jobs.run_rollups);
+        assert!(cfg.jobs.storage.is_none() && cfg.jobs.storage_options.is_empty());
+        let cfg: Config = toml::from_str(
+            r#"
+            [jobs]
+            storage = "s3://plant-data/kairox"
+            [jobs.storage_options]
+            region = "eu-west-1"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.jobs.storage.as_deref(), Some("s3://plant-data/kairox"));
+        assert_eq!(cfg.jobs.storage_options["region"], "eu-west-1");
         assert!(toml::from_str::<Config>("[jobs]\nschedule = true").is_err(), "unknown keys rejected");
     }
 }

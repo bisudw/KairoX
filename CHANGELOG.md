@@ -13,6 +13,20 @@ All notable changes to KairoX are recorded here. The format follows
 
 ### Added
 
+- Job files in object storage: set `[jobs] storage` to `s3://bucket/folder`,
+  `az://container/folder`, `gs://bucket/folder` or a directory, with
+  credentials in `[jobs.storage_options]` or the provider's environment
+  variables (`KAIROX_JOBS_STORAGE` overrides the location). Finished files
+  are uploaded there, downloads stream from there and expiry deletes them.
+  `GET /api/v1/jobs/storage/test` (admin) writes, reads and deletes a test
+  file and says what is wrong in plain words (bucket not found, access
+  denied, cannot reach the service). Jobs show their `location`.
+- Encrypted exports: give an export (or an export schedule) a `passphrase`
+  and its files are encrypted (`.kxenc`, AES-256-GCM in 64 KiB chunks under
+  an Argon2id key). Imports recognise encrypted files and take the
+  passphrase in the `X-Passphrase` header; a missing or wrong passphrase is
+  refused with a clear message. An `import` job can read a file straight
+  from job storage (`{"type": "import", "source": "<job id>/<file>"}`).
 - Import from KairosDB: an `import_kairosdb` job copies a KairosDB 1.x
   keyspace (same or another Cassandra cluster) into KairoX, with prefix and
   time filters, renaming and a dry run; also on the Jobs page.
