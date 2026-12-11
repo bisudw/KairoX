@@ -73,7 +73,8 @@ export default defineConfig({
           items: [
             { label: 'Security model', slug: 'security/overview' },
             { label: 'API keys', slug: 'security/api-keys' },
-            { label: 'Access control (ACL)', slug: 'security/acl' },
+            { label: 'Users, groups and metric access', slug: 'security/acl' },
+            { label: 'Audit log', slug: 'security/audit' },
             { label: 'TLS', slug: 'security/tls' },
           ],
         },

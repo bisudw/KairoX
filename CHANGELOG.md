@@ -13,6 +13,18 @@ All notable changes to KairoX are recorded here. The format follows
 
 ### Added
 
+- Users and groups: local accounts (administrator or user) that sign in to
+  the UI or use HTTP Basic, managed under Security > Users and Groups.
+- Metric access rules: a user or group may read, write or both on metrics
+  matching an exact name, `prefix.*` or a glob. Mixed mode protects only
+  metrics a rule names; authenticated mode allows only what rules grant.
+  `POST /api/v1/acl/check` (and Test access in the UI) explains an answer.
+- API keys can be limited to metric patterns.
+- Audit log: changes, sign-ins, failed sign-ins and refused requests, in
+  `kairos_security.audit_log` (`audit_retention_days`, default 365) or a
+  rotated file on the memory backend; `GET /api/v1/audit` and Security >
+  Audit log with filters and CSV download.
+- Security is a section with a side menu, one sub-page per part.
 - Import from KairosDB: an `import_kairosdb` job copies a KairosDB 1.x
   keyspace (same or another Cassandra cluster) into KairoX, with prefix and
   time filters, renaming and a dry run; also on the Jobs page.
