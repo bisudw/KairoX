@@ -95,19 +95,29 @@ impl Quality {
 /// One point of one series.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Point {
+    /// The source timestamp: when the value was measured. Series are
+    /// ordered and queried by it.
     pub ts: Timestamp,
     pub value: Value,
     pub quality: Quality,
+    /// The server timestamp, when known: when a server (an OPC UA server,
+    /// a connector or KairoX itself) received the value. Stored as given.
+    pub server_ts: Option<Timestamp>,
 }
 
 impl Point {
     /// A point with good quality.
     pub fn new(ts: Timestamp, value: Value) -> Point {
-        Point { ts, value, quality: Quality::Good }
+        Point { ts, value, quality: Quality::Good, server_ts: None }
     }
 
     pub fn with_quality(ts: Timestamp, value: Value, quality: Quality) -> Point {
-        Point { ts, value, quality }
+        Point { ts, value, quality, server_ts: None }
+    }
+
+    pub fn at_server(mut self, server_ts: Option<Timestamp>) -> Point {
+        self.server_ts = server_ts;
+        self
     }
 }
 

@@ -309,3 +309,37 @@ async fn running_queries_can_be_listed_and_killed() {
     assert_eq!(send_full(&app, admin_req("GET", "/api/v1/queries", None)).await.2["queries"], json!([]));
     assert_eq!(kill().await.0, 404);
 }
+
+#[tokio::test]
+async fn source_and_server_timestamps() {
+    let body = json!([{"name": "opc.temp", "tags": {"node": "ns=2;s=T1"},
+        "datapoints": [[1000, 20.5, "good", 1003], [2000, 21.0, null, 2001], [3000, 21.5]]}]);
+    let q = |extra: serde_json::Value| {
+        let mut m = json!({"name": "opc.temp"});
+        m.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!({"start_absolute": 0, "end_absolute": 10_000, "metrics": [m]})
+    };
+    let values = |r: &serde_json::Value| r["queries"][0]["results"][0]["values"].clone();
+
+    // Given server timestamps are kept; the others stay empty by default.
+    let app = app_with(Arc::new(MemoryStore::new()), Limits::default(), false);
+    assert_eq!(post_json(&app, "/api/v1/datapoints", body.clone()).await.0, 204);
+    let (s, r) = post_json(&app, "/api/v1/datapoints/query", q(json!({"include_server_time": true}))).await;
+    assert_eq!(s, 200, "{r}");
+    assert_eq!(values(&r), json!([[1000, 20.5, "good", 1003], [2000, 21.0, "good", 2001], [3000, 21.5, "good", null]]));
+    // Without the flag the answer is plain KairosDB.
+    let (_, r) = post_json(&app, "/api/v1/datapoints/query", q(json!({}))).await;
+    assert_eq!(values(&r), json!([[1000, 20.5], [2000, 21.0], [3000, 21.5]]));
+    let bad = q(json!({"include_server_time": true, "aggregators": [{"name": "count"}]}));
+    assert_eq!(post_json(&app, "/api/v1/datapoints/query", bad).await.0, 400);
+
+    // stamp_server_time fills in the receive time, and only where none was given.
+    let app = app_with(Arc::new(MemoryStore::new()), Limits { stamp_server_time: true, ..Limits::default() }, false);
+    let before = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    assert_eq!(post_json(&app, "/api/v1/datapoints", body).await.0, 204);
+    let (_, r) = post_json(&app, "/api/v1/datapoints/query", q(json!({"include_server_time": true}))).await;
+    let v = values(&r);
+    assert_eq!((v[0][3].as_i64(), v[1][3].as_i64()), (Some(1003), Some(2001)));
+    let stamped = v[2][3].as_i64().expect("stamped");
+    assert!(stamped >= before && stamped < before + 60_000, "{stamped} vs {before}");
+}

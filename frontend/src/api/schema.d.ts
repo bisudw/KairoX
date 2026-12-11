@@ -801,7 +801,8 @@ export interface components {
         /**
          * @description `[timestamp_ms, value]` or `[timestamp_ms, value, quality]`. The value is a
          *     number (or a numeric string), a boolean or text (any other string, such
-         *     as a state name); quality may also be an OPC UA StatusCode.
+         *     as a state name); quality may also be an OPC UA StatusCode. A fourth
+         *     element is the server timestamp (quality may then be `null`).
          * @example [
          *       1700000000000,
          *       42.5
@@ -928,6 +929,11 @@ export interface components {
             value: Record<string, never>;
             quality?: components["schemas"]["Quality"] | null;
             /**
+             * Format: int64
+             * @description Server timestamp of the single-point form, in ms.
+             */
+            server_timestamp?: number | null;
+            /**
              * @description Fixes the type of every value: `string` (numeric strings stay text),
              *     `boolean` (also 0, 1, "true", "false"), `long` or `double` (no text).
              *     Other types are ignored.
@@ -946,6 +952,11 @@ export interface components {
             order?: string | null;
             /** @description KairoX extension, raw queries only: values as `[timestamp, value, quality]`. */
             include_quality?: boolean | null;
+            /**
+             * @description KairoX extension, raw queries only: values as
+             *     `[timestamp, value, quality, server_timestamp]` (`null` when unknown).
+             */
+            include_server_time?: boolean | null;
         };
         MetricResult: {
             /**

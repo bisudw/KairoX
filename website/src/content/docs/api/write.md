@@ -48,6 +48,27 @@ The body is an array of metric objects, or a single metric object.
 A series is the metric name plus its full set of tags. Writing the same
 series and timestamp again overwrites the value.
 
+## Source and server timestamps
+
+Plant data often carries two times: when the device measured the value
+(the source timestamp) and when a server, such as an OPC UA server or a
+gateway, received it (the server timestamp). The point's timestamp is
+always the source timestamp: series are ordered, bucketed and queried by
+it. The server timestamp is kept next to the value, as a fourth element
+or a `server_timestamp` key; quality may be `null` there.
+
+```json
+{ "name": "opc.temp", "tags": { "node": "ns=2;s=T1" },
+  "datapoints": [[1700000000000, 20.5, "good", 1700000000012], [1700000001000, 20.6, null, 1700000001009]] }
+```
+
+Set `stamp_server_time = true` in `[http]` to give every value written
+without one the time KairoX received it (8 more bytes per stored value).
+Read them back with `"include_server_time": true` on a raw query; the
+difference between the two shows how late data arrives. Exports keep
+server timestamps (a fourth element in JSON Lines, a `server_timestamp`
+column in CSV and Parquet).
+
 ## Strings, booleans and states
 
 Besides numbers, a value can be a boolean or text: a string value or a

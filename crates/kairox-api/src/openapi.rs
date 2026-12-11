@@ -90,7 +90,8 @@ pub enum Quality {
 
 /// `[timestamp_ms, value]` or `[timestamp_ms, value, quality]`. The value is a
 /// number (or a numeric string), a boolean or text (any other string, such
-/// as a state name); quality may also be an OPC UA StatusCode.
+/// as a state name); quality may also be an OPC UA StatusCode. A fourth
+/// element is the server timestamp (quality may then be `null`).
 #[derive(Serialize, Deserialize, ToSchema)]
 #[schema(value_type = Vec<serde_json::Value>, example = json!([1700000000000i64, 42.5]))]
 pub struct DataPoint(Vec<J>);
@@ -110,6 +111,8 @@ pub struct Metric {
     #[schema(value_type = Object, example = json!(42.5))]
     pub value: Option<J>,
     pub quality: Option<Quality>,
+    /// Server timestamp of the single-point form, in ms.
+    pub server_timestamp: Option<i64>,
     /// Fixes the type of every value: `string` (numeric strings stay text),
     /// `boolean` (also 0, 1, "true", "false"), `long` or `double` (no text).
     /// Other types are ignored.
@@ -217,6 +220,9 @@ pub struct MetricQuery {
     pub order: Option<String>,
     /// KairoX extension, raw queries only: values as `[timestamp, value, quality]`.
     pub include_quality: Option<bool>,
+    /// KairoX extension, raw queries only: values as
+    /// `[timestamp, value, quality, server_timestamp]` (`null` when unknown).
+    pub include_server_time: Option<bool>,
 }
 
 /// Give a start (absolute or relative); the end defaults to now.

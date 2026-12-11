@@ -13,6 +13,9 @@ All notable changes to KairoX are recorded here. The format follows
 
 ### Added
 
+- Source and server timestamps: a value can carry a server timestamp
+  (fourth element or `server_timestamp`), optionally stamped with the receive
+  time (`stamp_server_time`); `include_server_time` returns it; exports keep it.
 - String, boolean and state values: write `true`/`false` or text such as
   `"RUNNING"`; `"type": "string"` keeps numeric strings as text. Stored in
   the WAL, memory and Cassandra; exports keep the type; the Explorer plots

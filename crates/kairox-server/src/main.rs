@@ -240,6 +240,7 @@ async fn main() -> ExitCode {
         query_queue_timeout: Duration::from_secs(cfg.http.query_queue_timeout_secs),
         max_clock_drift: Duration::from_secs(cfg.http.max_clock_drift_secs),
         query_cache_points: cfg.http.query_cache_points,
+        stamp_server_time: cfg.http.stamp_server_time,
     };
     tracing::info!(max_concurrent_queries = limits.max_concurrent_queries, "query limits");
     if cfg.jobs.run_rollups {

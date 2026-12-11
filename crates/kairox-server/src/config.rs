@@ -90,6 +90,9 @@ pub struct HttpConfig {
     /// Points the query cache (`cache_time`) holds in all. Default
     /// 2,000,000 (about 50 MB); 0 turns the cache off.
     pub query_cache_points: usize,
+    /// Give every written value without a server timestamp the time KairoX
+    /// received it (8 more bytes per stored value). Default false.
+    pub stamp_server_time: bool,
 }
 
 /// PEM certificate chain and private key. Reloaded on SIGHUP.
@@ -168,6 +171,7 @@ impl Default for HttpConfig {
             query_queue_timeout_secs: 10,
             max_clock_drift_secs: 300,
             query_cache_points: kairox_api::DEFAULT_QUERY_CACHE_POINTS,
+            stamp_server_time: false,
         }
     }
 }

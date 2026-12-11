@@ -35,7 +35,8 @@ pub enum Grouper {
     },
 }
 
-type Pt = (i64, usize, Value, Quality);
+/// Timestamp, series rank, value, quality, server timestamp.
+pub type Pt = (i64, usize, Value, Quality, Option<i64>);
 
 impl Grouper {
     /// `None` for `tag`, which is handled elsewhere.
@@ -140,7 +141,7 @@ mod tests {
     }
 
     fn pt(t: i64, v: Value) -> Pt {
-        (t, 0, v, Quality::Good)
+        (t, 0, v, Quality::Good, None)
     }
 
     #[test]

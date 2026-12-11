@@ -2387,7 +2387,7 @@
       "DataPoint": {
         "type": "array",
         "items": {},
-        "description": "`[timestamp_ms, value]` or `[timestamp_ms, value, quality]`. The value is a\nnumber (or a numeric string), a boolean or text (any other string, such\nas a state name); quality may also be an OPC UA StatusCode.",
+        "description": "`[timestamp_ms, value]` or `[timestamp_ms, value, quality]`. The value is a\nnumber (or a numeric string), a boolean or text (any other string, such\nas a state name); quality may also be an OPC UA StatusCode. A fourth\nelement is the server timestamp (quality may then be `null`).",
         "example": [
           1700000000000,
           42.5
@@ -2708,6 +2708,14 @@
               }
             ]
           },
+          "server_timestamp": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Server timestamp of the single-point form, in ms."
+          },
           "type": {
             "type": [
               "string",
@@ -2787,6 +2795,13 @@
               "null"
             ],
             "description": "KairoX extension, raw queries only: values as `[timestamp, value, quality]`."
+          },
+          "include_server_time": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "KairoX extension, raw queries only: values as\n`[timestamp, value, quality, server_timestamp]` (`null` when unknown)."
           }
         }
       },

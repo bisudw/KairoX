@@ -92,7 +92,7 @@ All 21 aggregators, all groupers, rollups, metadata/admin APIs, import, users/gr
 - [ ] Every setting editable in the UI
 - [x] Benchmark: auth on vs off
 - [ ] Connector gRPC interface and kairox-connector-sdk
-- [ ] Source and server timestamps
+- [x] Source and server timestamps
 - [ ] Corrections that keep originals
 - [ ] Annotations
 - [x] Historian aggregates: twa, interpolate, at_time, duration_in_state

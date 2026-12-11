@@ -327,7 +327,7 @@ async fn read_csv(acc: &mut Acc<'_>, mut r: impl BufRead, progress: &impl Fn(u64
         );
         return Ok(());
     };
-    let (cq, ctags) = (col("quality"), col("tags"));
+    let (cq, ctags, cst) = (col("quality"), col("tags"), col("server_timestamp"));
     let mut group = Group::default();
     let mut row = 1u64;
     loop {
@@ -363,9 +363,21 @@ async fn read_csv(acc: &mut Acc<'_>, mut r: impl BufRead, progress: &impl Fn(u64
                 }
             },
         };
-        let point = match get(cq) {
-            "" => json!([ts, v]),
-            q => json!([ts, v, q]),
+        let st = match get(cst) {
+            "" => None,
+            s => match s.parse::<i64>() {
+                Ok(s) => Some(s),
+                Err(_) => {
+                    acc.reject(format!("row {row}: server_timestamp must be milliseconds since the epoch"));
+                    continue;
+                }
+            },
+        };
+        let point = match (get(cq), st) {
+            ("", None) => json!([ts, v]),
+            (q, None) => json!([ts, v, q]),
+            ("", Some(st)) => json!([ts, v, null, st]),
+            (q, Some(st)) => json!([ts, v, q, st]),
         };
         group.push(acc, row, get(Some(cm)), tags, point).await?;
         if row.is_multiple_of(10_000) {
@@ -390,7 +402,7 @@ async fn read_parquet(acc: &mut Acc<'_>, path: &std::path::Path) -> Result<()> {
         return Ok(());
     };
     let (cl, cq, ctags) = (col("value_long"), col("quality"), col("tags"));
-    let (cb, ctext) = (col("value_bool"), col("value_text"));
+    let (cb, ctext, cst) = (col("value_bool"), col("value_text"), col("server_timestamp"));
     let mut group = Group::default();
     let mut n = 0u64;
     for row in reader.get_row_iter(None).map_err(pq)? {
@@ -415,9 +427,11 @@ async fn read_parquet(acc: &mut Acc<'_>, path: &std::path::Path) -> Result<()> {
             .and_then(|i| row.get_string(i).ok())
             .and_then(|s| serde_json::from_str::<J>(s).ok())
             .unwrap_or_else(|| json!({}));
-        let point = match cq.and_then(|i| row.get_string(i).ok()) {
-            Some(q) => json!([ts, v, q]),
-            None => json!([ts, v]),
+        let st = cst.and_then(|i| row.get_timestamp_millis(i).or_else(|_| row.get_long(i)).ok());
+        let point = match (cq.and_then(|i| row.get_string(i).ok()), st) {
+            (Some(q), None) => json!([ts, v, q]),
+            (None, None) => json!([ts, v]),
+            (q, Some(st)) => json!([ts, v, q, st]),
         };
         group.push(acc, n, &metric, tags, point).await?;
         if n.is_multiple_of(10_000) {

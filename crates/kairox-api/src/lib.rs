@@ -78,6 +78,8 @@ pub struct Limits {
     pub max_clock_drift: Duration,
     /// Points the query cache (`cache_time`) holds in all; 0 turns it off.
     pub query_cache_points: usize,
+    /// Give written values without a server timestamp the receive time.
+    pub stamp_server_time: bool,
 }
 
 impl Default for Limits {
@@ -88,6 +90,7 @@ impl Default for Limits {
             query_queue_timeout: Duration::from_secs(10),
             max_clock_drift: Duration::from_secs(300),
             query_cache_points: DEFAULT_QUERY_CACHE_POINTS,
+            stamp_server_time: false,
         }
     }
 }
@@ -268,7 +271,7 @@ fn now_ms() -> i64 {
 async fn write(State(api): State<Ctx>, body: Bytes) -> Response {
     let m = &api.metrics;
     m.write_requests.fetch_add(1, Relaxed);
-    let batches = match parse_json(&body)
+    let mut batches = match parse_json(&body)
         .and_then(|b| kairox_ingest::json::parse(&b).map_err(|e| errors(StatusCode::BAD_REQUEST, e)))
     {
         Ok(b) => b,
@@ -279,6 +282,12 @@ async fn write(State(api): State<Ctx>, body: Bytes) -> Response {
     };
     let points: usize = batches.iter().map(|b| b.points.len()).sum();
     check_clock_drift(&api, &batches);
+    if api.limits.stamp_server_time {
+        let now = now_ms();
+        for p in batches.iter_mut().flat_map(|b| b.points.iter_mut()) {
+            p.server_ts.get_or_insert(now);
+        }
+    }
     match api.store.write(batches).await {
         Ok(()) => {
             m.points_received.fetch_add(points as u64, Relaxed);

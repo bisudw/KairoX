@@ -5,7 +5,9 @@
 //! Data quality (KairoX extension): values with bad quality are left out
 //! before aggregators run, as OPC UA aggregates do; raw queries return every
 //! value. `"include_quality": true` on a raw metric query returns values as
-//! `[timestamp, value, quality]`.
+//! `[timestamp, value, quality]`; `"include_server_time": true` as
+//! `[timestamp, value, quality, server_timestamp]` (`null` when the value
+//! has none). The timestamp is always the source timestamp.
 
 pub mod agg;
 pub mod cache;
@@ -71,6 +73,9 @@ pub struct MetricQuery {
     /// KairoX extension: `[timestamp, value, quality]` triples (raw queries only).
     #[serde(default)]
     pub include_quality: bool,
+    /// KairoX extension: `[timestamp, value, quality, server_timestamp]` (raw queries only).
+    #[serde(default)]
+    pub include_server_time: bool,
 }
 
 #[derive(Deserialize)]
@@ -183,6 +188,9 @@ fn plan(req: &QueryRequest, now: i64, check_aggregators: bool) -> Result<Plan<'_
                 errors.push(format!(
                     "query.metric[{i}].include_quality needs a query without aggregators (aggregates leave out bad values)"
                 ));
+            }
+            if m.include_server_time && !m.aggregators.is_empty() {
+                errors.push(format!("query.metric[{i}].include_server_time needs a query without aggregators"));
             }
             if let Some(o) = m.order.as_deref().filter(|o| *o != "asc" && *o != "desc") {
                 errors.push(format!("query.metric[{i}].order must be 'asc' or 'desc', not '{o}'"));
@@ -303,7 +311,7 @@ struct Group {
     tags: BTreeMap<String, BTreeSet<String>>,
     /// (timestamp, series rank, value). Points with equal timestamps keep
     /// series (tag) order; KairosDB leaves that order undefined (heap merge).
-    points: Vec<(i64, usize, Value, Quality)>,
+    points: Vec<group::Pt>,
     series: usize,
 }
 
@@ -351,7 +359,7 @@ async fn run_metric<S: Storage + ?Sized>(
         }
         let rank = g.series;
         g.series += 1;
-        g.points.extend(sd.points.iter().map(|p| (p.ts, rank, p.value.clone(), p.quality)));
+        g.points.extend(sd.points.iter().map(|p| (p.ts, rank, p.value.clone(), p.quality, p.server_ts)));
     }
 
     let desc = m.order.as_deref() == Some("desc");
@@ -417,7 +425,7 @@ fn render(
     m: &MetricQuery,
     aggs: &[Aggregator],
     group_key: &BTreeMap<String, String>,
-    points: Vec<(i64, usize, Value, Quality)>,
+    points: Vec<group::Pt>,
     start: i64,
     end: i64,
     desc: bool,
@@ -426,7 +434,15 @@ fn render(
     if aggs.is_empty() {
         let mut out: Vec<J> = points
             .into_iter()
-            .map(|(t, _, v, q)| if m.include_quality { json!([t, v, q.as_str()]) } else { json!([t, v]) })
+            .map(|(t, _, v, q, st)| {
+                if m.include_server_time {
+                    json!([t, v, q.as_str(), st])
+                } else if m.include_quality {
+                    json!([t, v, q.as_str()])
+                } else {
+                    json!([t, v])
+                }
+            })
             .collect();
         if desc {
             out.reverse();

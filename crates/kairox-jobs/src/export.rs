@@ -5,7 +5,8 @@
 //!   "datapoints"}`), the format KairosDB's own export tool writes, so the
 //!   file imports into KairoX or KairosDB. Values with a quality other than
 //!   good carry it as a third element.
-//! - `csv`: `metric,timestamp,value,quality,tags`, tags as a JSON object.
+//! - `csv`: `metric,timestamp,value,quality,tags,server_timestamp`, tags as
+//!   a JSON object, server timestamp empty when the value has none.
 //! - `parquet`: columns `metric`, `tags` (JSON), `timestamp` (ms, UTC),
 //!   `value` (double), `value_long` (exact value of long points, else null),
 //!   `quality`; compressed inside with zstd.
@@ -246,7 +247,7 @@ impl Sink {
             Format::Jsonl => Sink::Jsonl(Out::create(path, c)?),
             Format::Csv => {
                 let mut o = Out::create(path, c)?;
-                o.write_all(b"metric,timestamp,value,quality,tags\n")?;
+                o.write_all(b"metric,timestamp,value,quality,tags,server_timestamp\n")?;
                 Sink::Csv(o)
             }
             Format::Parquet => Sink::Parquet(Box::new(parquet_out::ParquetOut::create(path)?)),
@@ -258,9 +259,10 @@ impl Sink {
             Sink::Jsonl(o) => {
                 let dps: Vec<serde_json::Value> = points
                     .iter()
-                    .map(|p| match p.quality {
-                        Quality::Good => json!([p.ts, value_json(p.value.clone())]),
-                        q => json!([p.ts, value_json(p.value.clone()), q.as_str()]),
+                    .map(|p| match (p.quality, p.server_ts) {
+                        (Quality::Good, None) => json!([p.ts, value_json(p.value.clone())]),
+                        (q, None) => json!([p.ts, value_json(p.value.clone()), q.as_str()]),
+                        (q, Some(st)) => json!([p.ts, value_json(p.value.clone()), q.as_str(), st]),
                     })
                     .collect();
                 serde_json::to_writer(&mut *o, &json!({"name": metric, "tags": tags, "datapoints": dps}))
@@ -271,7 +273,9 @@ impl Sink {
                 let m = csv_field(metric);
                 let t = csv_field(&serde_json::to_string(tags).expect("json"));
                 for p in points {
-                    writeln!(o, "{m},{},{},{},{t}", p.ts, value_text(p.value.clone()), p.quality.as_str())?;
+                    let v = csv_field(&value_text(p.value.clone()));
+                    let st = p.server_ts.map(|s| s.to_string()).unwrap_or_default();
+                    writeln!(o, "{m},{},{v},{},{t},{st}", p.ts, p.quality.as_str())?;
                 }
             }
             Sink::Parquet(w) => w.series(metric, tags, points)?,
@@ -308,6 +312,7 @@ pub(crate) mod parquet_out {
         REQUIRED BYTE_ARRAY quality (UTF8);
         OPTIONAL BOOLEAN value_bool;
         OPTIONAL BYTE_ARRAY value_text (UTF8);
+        OPTIONAL INT64 server_timestamp (TIMESTAMP(MILLIS,true));
     }";
 
     const ROW_GROUP: usize = 128 * 1024;
@@ -329,6 +334,8 @@ pub(crate) mod parquet_out {
         bool_def: Vec<i16>,
         text: Vec<ByteArray>,
         text_def: Vec<i16>,
+        server: Vec<i64>,
+        server_def: Vec<i16>,
     }
 
     pub struct ParquetOut {
@@ -374,6 +381,10 @@ pub(crate) mod parquet_out {
                 self.c.long_def.push(l);
                 self.c.bool_def.push(b);
                 self.c.text_def.push(t);
+                if let Some(st) = p.server_ts {
+                    self.c.server.push(st);
+                }
+                self.c.server_def.push(i16::from(p.server_ts.is_some()));
                 self.c.quality.push(ByteArray::from(p.quality.as_str()));
                 if self.c.ts.len() >= ROW_GROUP {
                     self.flush()?;
@@ -398,7 +409,8 @@ pub(crate) mod parquet_out {
                     4 => col.typed::<Int64Type>().write_batch(&c.long, Some(&c.long_def), None),
                     5 => col.typed::<ByteArrayType>().write_batch(&c.quality, None, None),
                     6 => col.typed::<BoolType>().write_batch(&c.bool, Some(&c.bool_def), None),
-                    _ => col.typed::<ByteArrayType>().write_batch(&c.text, Some(&c.text_def), None),
+                    7 => col.typed::<ByteArrayType>().write_batch(&c.text, Some(&c.text_def), None),
+                    _ => col.typed::<Int64Type>().write_batch(&c.server, Some(&c.server_def), None),
                 }
                 .map_err(pq)?;
                 col.close().map_err(pq)?;

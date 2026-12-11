@@ -18,6 +18,12 @@
 //! `[ts, value, quality]` or a `"quality"` key next to `"value"`. Quality is
 //! `"good"`, `"uncertain"` or `"bad"`, or an OPC UA StatusCode number (its
 //! top two bits give the severity). Without it a value is good.
+//!
+//! KairoX extension: a server timestamp per value, for data that has both
+//! a source timestamp (when it was measured, the point's timestamp) and a
+//! server timestamp (when a server received it), as OPC UA does: a fourth
+//! element `[ts, value, quality, server_ts]` (quality may be `null`) or a
+//! `"server_timestamp"` key next to `"value"`.
 
 use kairox_core::{Point, Quality, Tags, Value, WriteBatch};
 use serde_json::Value as J;
@@ -97,10 +103,24 @@ pub fn parse(body: &J) -> Result<Vec<WriteBatch>, Vec<String>> {
                 Some(arr) => {
                     for (j, dp) in arr.iter().enumerate() {
                         match dp.as_array().map(|a| a.as_slice()) {
-                            Some([ts, v, rest @ ..]) if rest.len() <= 1 => {
-                                let q = rest.first().map_or(Some(Quality::Good), quality);
+                            Some([ts, v, rest @ ..]) if rest.len() <= 2 => {
+                                let q = rest.first().filter(|q| !q.is_null()).map_or(Some(Quality::Good), quality);
+                                let st = match rest.get(1) {
+                                    None | Some(J::Null) => None,
+                                    Some(s) => match s.as_i64() {
+                                        Some(s) => Some(s),
+                                        None => {
+                                            errors.push(format!(
+                                                "{ctx}.datapoints[{j}].server timestamp must be a long."
+                                            ));
+                                            continue;
+                                        }
+                                    },
+                                };
                                 match (ts.as_i64(), value(v, ty), q) {
-                                    (Some(ts), Ok(v), Some(q)) => points.push(Point::with_quality(ts, v, q)),
+                                    (Some(ts), Ok(v), Some(q)) => {
+                                        points.push(Point::with_quality(ts, v, q).at_server(st))
+                                    }
                                     (None, _, _) => {
                                         errors.push(format!("{ctx}.datapoints[{j}].timestamp must be a long."))
                                     }
@@ -108,7 +128,9 @@ pub fn parse(body: &J) -> Result<Vec<WriteBatch>, Vec<String>> {
                                     (_, _, None) => errors.push(format!("{ctx}.datapoints[{j}].{QUALITY_ERR}")),
                                 }
                             }
-                            _ => errors.push(format!("{ctx}.datapoints[{j}] must be [timestamp, value].")),
+                            _ => errors.push(format!(
+                                "{ctx}.datapoints[{j}] must be [timestamp, value], with quality and server timestamp optional."
+                            )),
                         }
                     }
                 }
@@ -117,8 +139,18 @@ pub fn parse(body: &J) -> Result<Vec<WriteBatch>, Vec<String>> {
         }
         if let Some(ts) = obj.get("timestamp") {
             let q = obj.get("quality").map_or(Some(Quality::Good), quality);
+            let st = match obj.get("server_timestamp") {
+                None | Some(J::Null) => None,
+                Some(s) => match s.as_i64() {
+                    Some(s) => Some(s),
+                    None => {
+                        errors.push(format!("{ctx}.server_timestamp must be a long."));
+                        continue;
+                    }
+                },
+            };
             match (ts.as_i64(), value(obj.get("value").unwrap_or(&J::Null), ty), q) {
-                (Some(ts), Ok(v), Some(q)) => points.push(Point::with_quality(ts, v, q)),
+                (Some(ts), Ok(v), Some(q)) => points.push(Point::with_quality(ts, v, q).at_server(st)),
                 (None, _, _) => errors.push(format!("{ctx}.timestamp must be a long.")),
                 (_, Err(e), _) => errors.push(format!("{ctx}.value {e}")),
                 (_, _, None) => errors.push(format!("{ctx}.{QUALITY_ERR}")),
@@ -245,6 +277,29 @@ mod limit_tests {
     }
 
     #[test]
+    fn server_timestamps() {
+        use kairox_core::{Point, Quality, Value};
+        let b = super::parse(&json!([
+            {"name": "m", "tags": {"h": "a"}, "datapoints": [[1, 1, null, 5], [2, 2, "bad", 6], [3, 3]]},
+            {"name": "n", "tags": {"h": "a"}, "timestamp": 7, "value": 1.5, "server_timestamp": 9}
+        ]))
+        .unwrap();
+        assert_eq!(
+            b[0].points,
+            vec![
+                Point::new(1, Value::Long(1)).at_server(Some(5)),
+                Point::with_quality(2, Value::Long(2), Quality::Bad).at_server(Some(6)),
+                Point::new(3, Value::Long(3)),
+            ]
+        );
+        assert_eq!(b[1].points, vec![Point::new(7, Value::Double(1.5)).at_server(Some(9))]);
+        assert!(super::parse(&json!({"name": "m", "tags": {"h": "a"}, "datapoints": [[1, 1, null, "x"]]})).is_err());
+        assert!(super::parse(&json!({"name": "m", "tags": {"h": "a"}, "datapoints": [[1, 1, null, 2, 3]]})).is_err());
+        let bad = json!({"name": "m", "tags": {"h": "a"}, "timestamp": 1, "value": 1, "server_timestamp": 1.5});
+        assert!(super::parse(&bad).is_err());
+    }
+
+    #[test]
     fn quality_per_value() {
         use kairox_core::{Point, Quality, Value};
         let b = super::parse(&json!([
@@ -264,6 +319,6 @@ mod limit_tests {
         assert_eq!(b[1].points, vec![Point::with_quality(5, Value::Double(5.5), Quality::Uncertain)]);
         let e = super::parse(&json!({"name": "m", "tags": {"h": "a"}, "datapoints": [[1, 1, "meh"]]})).unwrap_err();
         assert!(e[0].contains("quality"), "{e:?}");
-        assert!(super::parse(&json!({"name": "m", "tags": {"h": "a"}, "datapoints": [[1, 1, "bad", 4]]})).is_err());
+        assert!(super::parse(&json!({"name": "m", "tags": {"h": "a"}, "datapoints": [[1, 1, "bad", 4, 5]]})).is_err());
     }
 }

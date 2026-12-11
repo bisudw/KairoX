@@ -228,31 +228,58 @@ fn shard_of(id: i64) -> i32 {
     ((id as u64) % SHARDS as u64) as i32
 }
 
-/// `points.v`: one flags byte then the value. Flags: bits 0-3 the kind,
-/// bits 4-5 the quality (0 good, 1 uncertain, 2 bad). Values written before
+/// `points.v`: one flags byte, the server timestamp when bit 6 is set
+/// (8 bytes big endian), then the value. Flags: bits 0-3 the kind, bits
+/// 4-5 the quality (0 good, 1 uncertain, 2 bad). Values written before
 /// quality codes have 0 there and read as good. Kinds: 0 long and 1 double
 /// (8 bytes big endian), 2 boolean (1 byte), 3 text (UTF-8, the rest).
-fn encode_value(v: &Value, q: Quality) -> Vec<u8> {
-    let q = q.code() << 4;
-    match v {
-        Value::Long(l) => [&[q][..], &l.to_be_bytes()].concat(),
-        Value::Double(d) => [&[q | 1][..], &d.to_be_bytes()].concat(),
-        Value::Bool(b) => vec![q | 2, u8::from(*b)],
-        Value::Text(t) => [&[q | 3][..], t.as_bytes()].concat(),
+fn encode_value(p: &Point) -> Vec<u8> {
+    let kind = match &p.value {
+        Value::Long(_) => 0,
+        Value::Double(_) => 1,
+        Value::Bool(_) => 2,
+        Value::Text(_) => 3,
+    };
+    let st = if p.server_ts.is_some() { SERVER_TS } else { 0 };
+    let mut b = Vec::with_capacity(17);
+    b.push(kind | p.quality.code() << 4 | st);
+    if let Some(t) = p.server_ts {
+        b.extend_from_slice(&t.to_be_bytes());
     }
+    match &p.value {
+        Value::Long(l) => b.extend_from_slice(&l.to_be_bytes()),
+        Value::Double(d) => b.extend_from_slice(&d.to_be_bytes()),
+        Value::Bool(x) => b.push(u8::from(*x)),
+        Value::Text(t) => b.extend_from_slice(t.as_bytes()),
+    }
+    b
 }
 
-fn decode_value(b: &[u8]) -> Option<(Value, Quality)> {
-    let (&flags, rest) = b.split_first()?;
-    let q = Quality::from_code(flags >> 4)?;
-    let v = match flags & 0x0f {
+/// Flags bit: a server timestamp follows the flags byte.
+const SERVER_TS: u8 = 0x40;
+
+/// The point stored at `ts`.
+fn decode_value(ts: i64, b: &[u8]) -> Option<Point> {
+    let (&flags, mut rest) = b.split_first()?;
+    if flags & 0x80 != 0 {
+        return None;
+    }
+    let quality = Quality::from_code(flags >> 4 & 3)?;
+    let server_ts = if flags & SERVER_TS != 0 {
+        let (t, r) = rest.split_first_chunk::<8>()?;
+        rest = r;
+        Some(i64::from_be_bytes(*t))
+    } else {
+        None
+    };
+    let value = match flags & 0x0f {
         0 => Value::Long(i64::from_be_bytes(rest.try_into().ok()?)),
         1 => Value::Double(f64::from_be_bytes(rest.try_into().ok()?)),
         2 if rest.len() == 1 => Value::Bool(rest[0] != 0),
         3 => Value::text(std::str::from_utf8(rest).ok()?),
         _ => return None,
     };
-    Some((v, q))
+    Some(Point { ts, value, quality, server_ts })
 }
 
 fn err(e: impl std::fmt::Display) -> Error {
@@ -621,8 +648,8 @@ impl CassandraStore {
                     .map_err(err)?;
                 while let Some(r) = rows.next().await {
                     let (ts, v) = r.map_err(err)?;
-                    match decode_value(&v) {
-                        Some((value, quality)) => points.push(Point { ts, value, quality }),
+                    match decode_value(ts, &v) {
+                        Some(p) => points.push(p),
                         None => tracing::warn!(series_id = id, ts, "cassandra: skipping undecodable value"),
                     }
                 }
@@ -920,7 +947,7 @@ impl PointStore for CassandraStore {
                 writes.push(Box::pin(async move {
                     if chunk.len() == 1 {
                         let p = &chunk[0];
-                        s.execute_unpaged(&st.ins_point, (id, row, p.ts, encode_value(&p.value, p.quality)))
+                        s.execute_unpaged(&st.ins_point, (id, row, p.ts, encode_value(p)))
                             .await
                             .map_err(unavailable)?;
                     } else {
@@ -929,7 +956,7 @@ impl PointStore for CassandraStore {
                             batch.append_statement(st.ins_point.clone());
                         }
                         let values: Vec<(i64, i64, i64, Vec<u8>)> =
-                            chunk.iter().map(|p| (id, row, p.ts, encode_value(&p.value, p.quality))).collect();
+                            chunk.iter().map(|p| (id, row, p.ts, encode_value(p))).collect();
                         s.batch(&batch, values).await.map_err(unavailable)?;
                     }
                     Ok(())
@@ -1181,16 +1208,21 @@ mod tests {
             Value::text("RUNNING ✓"),
         ] {
             for q in [Quality::Good, Quality::Uncertain, Quality::Bad] {
-                assert_eq!(decode_value(&encode_value(&v, q)), Some((v.clone(), q)));
+                for st in [None, Some(1_700_000_000_123), Some(-5)] {
+                    let p = Point::with_quality(42, v.clone(), q).at_server(st);
+                    assert_eq!(decode_value(42, &encode_value(&p)), Some(p));
+                }
             }
         }
+        let p = |v: Value, q: Quality| Some(Point::with_quality(9, v, q));
         // Written before quality codes existed: reads as good.
-        assert_eq!(decode_value(&[1, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0]), Some((Value::Double(1.0), Quality::Good)));
-        assert_eq!(decode_value(&[4, 0, 0, 0, 0, 0, 0, 0, 0]), None);
-        assert_eq!(decode_value(&[2, 1, 0]), None, "a boolean is one byte");
-        assert_eq!(decode_value(&[3, 0xff]), None, "text is UTF-8");
-        assert_eq!(decode_value(&[0x30, 0, 0, 0, 0, 0, 0, 0, 0]), None);
-        assert_eq!(decode_value(&[0, 1]), None);
+        assert_eq!(decode_value(9, &[1, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0]), p(Value::Double(1.0), Quality::Good));
+        assert_eq!(decode_value(9, &[4, 0, 0, 0, 0, 0, 0, 0, 0]), None);
+        assert_eq!(decode_value(9, &[2, 1, 0]), None, "a boolean is one byte");
+        assert_eq!(decode_value(9, &[3, 0xff]), None, "text is UTF-8");
+        assert_eq!(decode_value(9, &[0x30, 0, 0, 0, 0, 0, 0, 0, 0]), None);
+        assert_eq!(decode_value(9, &[0, 1]), None);
+        assert_eq!(decode_value(9, &[0x40, 0, 0]), None, "server timestamp cut short");
     }
 
     #[test]

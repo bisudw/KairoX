@@ -5,7 +5,8 @@
 //! per batch: str name | u16 tag count | (str key, str value)* | u32 point count
 //! per point: i64 timestamp | u8 flags | value
 //!   flags: bits 0-3 kind, bits 4-5 quality
-//!   (0 good, 1 uncertain, 2 bad; always 0 in version 1)
+//!   (0 good, 1 uncertain, 2 bad; always 0 in version 1), bit 6: an i64
+//!   server timestamp follows the flags (version 3)
 //!   value by kind: 0 long, 1 double: 8 bytes; 2 bool: 1 byte;
 //!   3 text: str (kinds 2 and 3 from version 3)
 //! str = u32 length + UTF-8 bytes; all integers little endian
@@ -15,6 +16,8 @@ use kairox_core::{Point, Quality, Value, WriteBatch};
 use std::io;
 
 const VERSION: u8 = 3;
+/// Flags bit: a server timestamp follows.
+const SERVER_TS: u8 = 0x40;
 /// Smallest encoded point: timestamp, flags, a bool.
 const MIN_POINT: usize = 10;
 
@@ -38,24 +41,22 @@ pub fn encode(batches: &[WriteBatch]) -> Vec<u8> {
         out.extend_from_slice(&(b.points.len() as u32).to_le_bytes());
         for p in &b.points {
             out.extend_from_slice(&p.ts.to_le_bytes());
-            let q = p.quality.code() << 4;
+            let kind = match &p.value {
+                Value::Long(_) => 0,
+                Value::Double(_) => 1,
+                Value::Bool(_) => 2,
+                Value::Text(_) => 3,
+            };
+            let st = if p.server_ts.is_some() { SERVER_TS } else { 0 };
+            out.push(kind | p.quality.code() << 4 | st);
+            if let Some(st) = p.server_ts {
+                out.extend_from_slice(&st.to_le_bytes());
+            }
             match &p.value {
-                Value::Long(l) => {
-                    out.push(q);
-                    out.extend_from_slice(&l.to_le_bytes());
-                }
-                Value::Double(d) => {
-                    out.push(q | 1);
-                    out.extend_from_slice(&d.to_le_bytes());
-                }
-                Value::Bool(b) => {
-                    out.push(q | 2);
-                    out.push(u8::from(*b));
-                }
-                Value::Text(t) => {
-                    out.push(q | 3);
-                    put_str(&mut out, t);
-                }
+                Value::Long(l) => out.extend_from_slice(&l.to_le_bytes()),
+                Value::Double(d) => out.extend_from_slice(&d.to_le_bytes()),
+                Value::Bool(b) => out.push(u8::from(*b)),
+                Value::Text(t) => put_str(&mut out, t),
             }
         }
     }
@@ -86,7 +87,11 @@ pub fn decode(buf: &[u8]) -> io::Result<Vec<WriteBatch>> {
         for _ in 0..np {
             let ts = r.i64()?;
             let flags = r.u8()?;
-            let quality = Quality::from_code(flags >> 4).ok_or_else(|| bad("unknown quality"))?;
+            let quality = Quality::from_code(flags >> 4 & 3).ok_or_else(|| bad("unknown quality"))?;
+            let server_ts = if flags & SERVER_TS != 0 { Some(r.i64()?) } else { None };
+            if flags & 0x80 != 0 {
+                return Err(bad("unknown flags"));
+            }
             let value = match flags & 0x0f {
                 0 => Value::Long(r.i64()?),
                 1 => Value::Double(f64::from_le_bytes(r.take(8)?.try_into().expect("8 bytes"))),
@@ -94,7 +99,7 @@ pub fn decode(buf: &[u8]) -> io::Result<Vec<WriteBatch>> {
                 3 => Value::Text(r.str()?.into()),
                 _ => return Err(bad("unknown value kind")),
             };
-            points.push(Point { ts, value, quality });
+            points.push(Point { ts, value, quality, server_ts });
         }
         out.push(WriteBatch { name, tags, points });
     }
@@ -157,6 +162,8 @@ mod tests {
                     Point::new(4, Value::Bool(true)),
                     Point::with_quality(5, Value::text("STOPPED ✓"), Quality::Bad),
                     Point::new(6, Value::text("")),
+                    Point::new(7, Value::Long(1)).at_server(Some(8)),
+                    Point::with_quality(8, Value::text("x"), Quality::Uncertain).at_server(Some(-1)),
                 ],
             },
             WriteBatch { name: "m".into(), tags: [("k".to_string(), "v".to_string())].into(), points: vec![] },

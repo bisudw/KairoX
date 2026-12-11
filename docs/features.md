@@ -80,7 +80,7 @@ level), 🚧 in progress, ⏳ planned.
 | Feature | Phase | Status |
 |---|---|---|
 | Data quality per value (OPC UA severities): stored, `include_quality` on raw queries, bad values left out of aggregates, shown in the explorer table | 1–2 | ✅ (aggregate quality output in phase 2) |
-| Source and server timestamps | 2 | ⏳ |
+| Source and server timestamps | 2 | ✅ |
 | Corrections that keep originals | 2 | ⏳ |
 | Annotations | 2 | ⏳ |
 | Historian aggregates: `twa`, `interpolate`, `at_time`, `duration_in_state` | 2 | ✅ |
