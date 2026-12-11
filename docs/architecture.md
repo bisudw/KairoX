@@ -34,7 +34,8 @@ kairox-server ──> kairox-api ──> kairox-query ──> kairox-storage ─
       ├──> kairox-storage-cassandra ──────────────────┘
       ├──> kairox-auth
       └──> kairox-cluster
-kairox-connector-sdk ──> kairox-core   (used by connectors, outside this repo)
+kairox-connector-sdk ──> kairox-core   (used by connectors; also holds the generated gRPC code)
+kairox-api ──> kairox-connector-sdk     (the connector gRPC endpoint)
 ```
 
 Rules:
@@ -44,7 +45,7 @@ Rules:
   the traits in `kairox-storage`.
 - Parsers (`kairox-ingest`) are pure functions so they can be fuzzed and
   benchmarked.
-- Network listeners live in `kairox-api` (HTTP now; gRPC later). There is
+- Network listeners live in `kairox-api` (HTTP, and gRPC for connectors). There is
   no telnet listener (ADR 0010).
 
 ## Write path
