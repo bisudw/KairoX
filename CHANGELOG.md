@@ -40,6 +40,41 @@ All notable changes to KairoX are recorded here. The format follows
   rotated file on the memory backend; `GET /api/v1/audit` and Security >
   Audit log with filters and CSV download.
 - Security is a section with a side menu, one sub-page per part.
+- Settings page and API: every server setting can be viewed and changed in
+  the web UI (admin only), one side-menu page per group, with search, plain
+  help text, defaults, "changed" badges, reset to default, validation with
+  per-field messages and a "restart required" banner. `GET /api/v1/settings`
+  serves the schema and current values (secrets masked), `PATCH` checks and
+  saves (all or nothing), `POST /api/v1/settings/reset` restores defaults,
+  `POST /api/v1/settings/actions/{id}` runs a section button such as
+  "Test connection" for job storage with unsaved values. Changes are saved
+  per node in `<data_dir>/settings.json`; precedence is defaults < config
+  file < UI changes < environment variables. Query slots, the query wait
+  limit and the clock drift threshold apply at once; the rest on restart.
+- Job files in object storage: set `[jobs] storage` to `s3://bucket/folder`,
+  `az://container/folder`, `gs://bucket/folder` or a directory, with
+  credentials in `[jobs.storage_options]` or the provider's environment
+  variables (`KAIROX_JOBS_STORAGE` overrides the location). Finished files
+  are uploaded there, downloads stream from there and expiry deletes them.
+  `GET /api/v1/jobs/storage/test` (admin) writes, reads and deletes a test
+  file and says what is wrong in plain words (bucket not found, access
+  denied, cannot reach the service). Jobs show their `location`.
+- Encrypted exports: give an export (or an export schedule) a `passphrase`
+  and its files are encrypted (`.kxenc`, AES-256-GCM in 64 KiB chunks under
+  an Argon2id key). Imports recognise encrypted files and take the
+  passphrase in the `X-Passphrase` header; a missing or wrong passphrase is
+  refused with a clear message. An `import` job can read a file straight
+  from job storage (`{"type": "import", "source": "<job id>/<file>"}`).
+- Connector API: a gRPC endpoint (`kairox.connector.v1`, `proto/`) for
+  out-of-process connectors, off by default (`[connectors] enabled`, listen
+  `127.0.0.1:8090`, optional TLS). Connectors authenticate with an API key
+  with write permission; batches are acknowledged one by one (OK, RETRY when
+  storage is unavailable, REJECTED when invalid) and go through the same
+  ingest path as `POST /api/v1/datapoints`. `kairox-connector-sdk` is the
+  Rust client: connect, send, flush; batching, backpressure, retries and
+  reconnect; a `random_walk` example. `kairox_connector_*` metrics.
+  Connectors send boolean and text values and server timestamps, and metric
+  access rules apply to them as to REST writes.
 - Import from KairosDB: an `import_kairosdb` job copies a KairosDB 1.x
   keyspace (same or another Cassandra cluster) into KairoX, with prefix and
   time filters, renaming and a dry run; also on the Jobs page.

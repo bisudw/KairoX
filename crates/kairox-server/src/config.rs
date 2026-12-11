@@ -1,15 +1,30 @@
 //! Node configuration.
 //!
-//! Precedence, lowest to highest: built-in defaults, the TOML file, then
-//! environment variables. The file is `--config <path>`, else `$KAIROX_CONFIG`,
-//! else `/etc/kairox/kairox.toml` if it exists (Linux-first, ADR 0008).
+//! Precedence, lowest to highest: built-in defaults, the TOML file, changes
+//! saved from the Settings page (`<data_dir>/settings.json`), then
+//! environment variables. The file is `--config <path>`, else
+//! `$KAIROX_CONFIG`, else `/etc/kairox/kairox.toml` if it exists
+//! (Linux-first, ADR 0008).
+//!
+//! Every key is described for the UI in [`registry`]; a new key needs a
+//! field here and an entry there (a test checks the two agree).
 
+use kairox_api::settings::{Layers, SettingsService, load_overrides};
 use kairox_auth::AccessMode;
 use kairox_cluster::NodeRole;
+use kairox_core::settings::{Choice, Problem, Registry, Setting, get_path, merged};
 use kairox_storage_cassandra::CassandraConfig;
 use kairox_wal::SyncMode;
 use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+/// Settings action that tests the job storage location.
+pub const TEST_JOB_STORAGE: &str = "test_job_storage";
+
+/// UI changes, in the data directory.
+pub const OVERRIDES_FILE: &str = "settings.json";
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/kairox/kairox.toml";
 pub const DEFAULT_UI_DIR: &str = "/usr/share/kairox/ui";
@@ -23,6 +38,33 @@ pub struct Config {
     pub wal: WalSettings,
     pub security: SecurityConfig,
     pub jobs: JobsSettings,
+    pub connectors: ConnectorSettings,
+}
+
+/// gRPC endpoint for connectors (OPC UA, MQTT, ...; ADR 0004).
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConnectorSettings {
+    /// Serve the connector API. Default false.
+    pub enabled: bool,
+    /// Address of the gRPC listener. Default `127.0.0.1:8090` (this host
+    /// only); use `0.0.0.0:8090` for connectors on other machines.
+    pub listen: String,
+    /// gRPC over TLS when set (PEM files, like `[http] tls`).
+    pub tls: Option<TlsFiles>,
+    /// Most points in one write batch. Default 50000.
+    pub max_batch_points: u32,
+}
+
+impl Default for ConnectorSettings {
+    fn default() -> Self {
+        ConnectorSettings {
+            enabled: false,
+            listen: "127.0.0.1:8090".into(),
+            tls: None,
+            max_batch_points: kairox_api::connector::DEFAULT_MAX_BATCH_POINTS,
+        }
+    }
 }
 
 /// Background jobs: export, import, configuration backup.
@@ -45,6 +87,14 @@ pub struct JobsSettings {
     /// Run roll-up tasks on this node. Default true; with several nodes,
     /// set it on one only.
     pub run_rollups: bool,
+    /// Keep finished job files in object storage: `s3://bucket/folder`,
+    /// `az://container/folder`, `gs://bucket/folder` or a directory.
+    /// Default: none (files stay under `dir`). `$KAIROX_JOBS_STORAGE`.
+    pub storage: Option<String>,
+    /// Settings and credentials for `storage`, e.g. `region`, `endpoint`,
+    /// `access_key_id`, `secret_access_key`, `account_name`, `account_key`.
+    /// Without them the provider's environment variables are used.
+    pub storage_options: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for JobsSettings {
@@ -56,6 +106,8 @@ impl Default for JobsSettings {
             retention_days: 7,
             run_schedules: true,
             run_rollups: true,
+            storage: None,
+            storage_options: Default::default(),
         }
     }
 }
@@ -186,52 +238,502 @@ impl Default for HttpConfig {
     }
 }
 
+/// The configuration in effect at start, and the settings service that
+/// serves and changes it.
+pub struct Loaded {
+    pub cfg: Config,
+    pub path: Option<PathBuf>,
+    pub settings: SettingsService,
+}
+
 impl Config {
     /// Load from `explicit` path (must exist), else `$KAIROX_CONFIG`, else
-    /// the default path if present; then apply env overrides.
-    pub fn load(explicit: Option<&Path>) -> Result<(Self, Option<PathBuf>), String> {
+    /// the default path if present; then the changes saved in the UI, then
+    /// env overrides.
+    pub fn load(explicit: Option<&Path>) -> Result<Loaded, String> {
         let path = explicit
             .map(Path::to_path_buf)
             .or_else(|| std::env::var_os("KAIROX_CONFIG").map(PathBuf::from))
             .or_else(|| Some(PathBuf::from(DEFAULT_CONFIG_PATH)).filter(|p| p.exists()));
-        let mut cfg = match &path {
+        let file = match &path {
             Some(p) => {
                 let text = std::fs::read_to_string(p).map_err(|e| format!("read {}: {e}", p.display()))?;
-                toml::from_str(&text).map_err(|e| format!("parse {}: {e}", p.display()))?
+                // Parse as Config first for errors with line numbers.
+                toml::from_str::<Config>(&text).map_err(|e| format!("parse {}: {e}", p.display()))?;
+                let table: toml::Table = toml::from_str(&text).map_err(|e| format!("parse {}: {e}", p.display()))?;
+                serde_json::to_value(table).map_err(|e| format!("parse {}: {e}", p.display()))?
             }
-            None => Config::default(),
+            None => json!({}),
         };
-        if let Ok(v) = std::env::var("KAIROX_ADMIN_LISTEN") {
-            cfg.http.admin_listen = Some(v).filter(|v| !v.is_empty());
+        let reg = registry();
+        let env = env_layer(&reg)?;
+        let env_values: BTreeMap<String, Value> = env.iter().map(|(k, (_, v))| (k.clone(), v.clone())).collect();
+        let data_dir = env_values
+            .get("node.data_dir")
+            .or_else(|| get_path(&file, "node.data_dir"))
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| NodeConfig::default().data_dir);
+        let overrides_path = data_dir.join(OVERRIDES_FILE);
+        let (overrides, warnings) = load_overrides(&overrides_path, &reg);
+        for w in warnings {
+            tracing::warn!("{w}");
         }
-        if let Ok(v) = std::env::var("KAIROX_CASSANDRA") {
-            let cps: Vec<String> = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-            match cfg.storage.cassandra.as_mut() {
-                Some(c) => c.contact_points = cps,
-                None => cfg.storage.cassandra = Some(CassandraConfig::new(cps)),
+        let mut cfg = match from_tree(&merged(&file, [&overrides, &env_values])) {
+            Ok(c) => c,
+            Err(e) => {
+                if !overrides.is_empty() {
+                    tracing::error!(file = %overrides_path.display(), "settings changed in the UI do not fit the config file, starting without them: {e}");
+                }
+                from_tree(&merged(&file, [&env_values]))?
             }
-            cfg.storage.backend = Backend::Cassandra;
-        }
-        if let Ok(v) = std::env::var("KAIROX_LISTEN") {
-            cfg.http.listen = v;
-        }
-        if let Some(v) = std::env::var_os("KAIROX_DATA_DIR") {
-            cfg.node.data_dir = PathBuf::from(v);
-        }
-        if let Some(v) = std::env::var_os("KAIROX_UI_DIR") {
-            cfg.http.ui_dir = Some(PathBuf::from(v));
-        }
-        if let Ok(v) = std::env::var("KAIROX_ACCESS_MODE") {
-            cfg.security.access_mode = toml::Value::String(v.clone())
-                .try_into()
-                .map_err(|_| format!("KAIROX_ACCESS_MODE: unknown mode '{v}'"))?;
-        }
+        };
         if cfg.http.ui_dir.is_none() {
             let default = PathBuf::from(DEFAULT_UI_DIR);
             cfg.http.ui_dir = Some(default).filter(|d| d.join("index.html").exists());
         }
-        Ok((cfg, path))
+        let layers = Layers { file, file_path: path.clone(), env };
+        let settings = SettingsService::new(reg, layers, overrides_path, overrides).with_check(Box::new(check));
+        Ok(Loaded { cfg, path, settings })
     }
+}
+
+fn from_tree(tree: &Value) -> Result<Config, String> {
+    serde_json::from_value(tree.clone()).map_err(|e| e.to_string())
+}
+
+/// Settings given by environment variables: key -> (variable, value).
+fn env_layer(reg: &Registry) -> Result<BTreeMap<String, (String, Value)>, String> {
+    let mut out = BTreeMap::new();
+    let mut put = |key: &str, var: &str, v: Value| {
+        out.insert(key.to_string(), (var.to_string(), v));
+    };
+    if let Ok(v) = std::env::var("KAIROX_ADMIN_LISTEN") {
+        put(
+            "http.admin_listen",
+            "KAIROX_ADMIN_LISTEN",
+            Some(v).filter(|v| !v.is_empty()).map_or(Value::Null, Value::from),
+        );
+    }
+    if let Ok(v) = std::env::var("KAIROX_CASSANDRA") {
+        let cps: Vec<String> = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        put("storage.cassandra.contact_points", "KAIROX_CASSANDRA", Value::from(cps));
+        put("storage.backend", "KAIROX_CASSANDRA", Value::from("cassandra"));
+    }
+    if let Ok(v) = std::env::var("KAIROX_JOBS_STORAGE") {
+        let v = v.trim().to_string();
+        put("jobs.storage", "KAIROX_JOBS_STORAGE", if v.is_empty() { Value::Null } else { Value::from(v) });
+    }
+    if let Ok(v) = std::env::var("KAIROX_CONNECTORS_LISTEN") {
+        let v = v.trim().to_string();
+        put("connectors.enabled", "KAIROX_CONNECTORS_LISTEN", Value::from(!v.is_empty()));
+        if !v.is_empty() {
+            put("connectors.listen", "KAIROX_CONNECTORS_LISTEN", Value::from(v));
+        }
+    }
+    if let Ok(v) = std::env::var("KAIROX_LISTEN") {
+        put("http.listen", "KAIROX_LISTEN", Value::from(v));
+    }
+    if let Some(v) = std::env::var_os("KAIROX_DATA_DIR") {
+        put("node.data_dir", "KAIROX_DATA_DIR", Value::from(v.to_string_lossy().into_owned()));
+    }
+    if let Some(v) = std::env::var_os("KAIROX_UI_DIR") {
+        put("http.ui_dir", "KAIROX_UI_DIR", Value::from(v.to_string_lossy().into_owned()));
+    }
+    if let Ok(v) = std::env::var("KAIROX_ACCESS_MODE") {
+        let d = reg.get("security.access_mode").expect("registered");
+        let v = d.check(&Value::from(v.clone())).map_err(|_| format!("KAIROX_ACCESS_MODE: unknown mode '{v}'"))?;
+        put("security.access_mode", "KAIROX_ACCESS_MODE", v);
+    }
+    Ok(out)
+}
+
+fn is_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 48 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whole-config checks before a change from the UI is saved: keys that
+/// only work together, and files that must exist on this node.
+pub fn check(tree: &Value, changed: &BTreeSet<String>) -> Vec<Problem> {
+    let mut p = vec![];
+    let has = |k: &str| get_path(tree, k).is_some();
+    if has("http.tls") {
+        for k in ["http.tls.cert_file", "http.tls.key_file"] {
+            if !has(k) {
+                p.push(Problem::at(k, "HTTPS needs both the certificate file and the key file."));
+            }
+        }
+    }
+    if has("connectors.tls") {
+        for k in ["connectors.tls.cert_file", "connectors.tls.key_file"] {
+            if !has(k) {
+                p.push(Problem::at(k, "TLS for connectors needs both the certificate file and the key file."));
+            }
+        }
+    }
+    if has("storage.cassandra.tls") && !has("storage.cassandra.tls.ca_file") {
+        p.push(Problem::at("storage.cassandra.tls.ca_file", "TLS to Cassandra needs the CA certificate file."));
+    }
+    let cassandra = get_path(tree, "storage.backend").and_then(Value::as_str) == Some("cassandra");
+    if (cassandra || has("storage.cassandra")) && !has("storage.cassandra.contact_points") {
+        p.push(Problem::at(
+            "storage.cassandra.contact_points",
+            "Give at least one Cassandra node (host:port) to use Cassandra.",
+        ));
+    }
+    if !p.is_empty() {
+        return p;
+    }
+    let cfg = match from_tree(tree) {
+        Ok(c) => c,
+        Err(e) => return vec![Problem::general(format!("The settings do not fit together: {e}"))],
+    };
+    if cfg.wal.segment_bytes > cfg.wal.max_bytes {
+        p.push(Problem::at("wal.segment_bytes", "Must not be larger than the log's disk budget (wal.max_bytes)."));
+    }
+    if cfg.http.admin_listen.as_deref() == Some(cfg.http.listen.as_str()) {
+        p.push(Problem::at("http.admin_listen", "Must differ from the main listen address, or be left empty."));
+    }
+    if let Some(c) = &cfg.storage.cassandra {
+        for (k, v) in
+            [("storage.cassandra.keyspace", &c.keyspace), ("storage.cassandra.security_keyspace", &c.security_keyspace)]
+        {
+            if !is_name(v) {
+                p.push(Problem::at(k, "Up to 48 letters, digits or underscores."));
+            }
+        }
+        if c.keyspace == c.security_keyspace {
+            p.push(Problem::at("storage.cassandra.security_keyspace", "Must differ from the data keyspace."));
+        }
+    }
+    // Files are checked only when changed, so a config file written for
+    // another machine does not block unrelated changes.
+    for key in changed.iter().filter(|k| k.ends_with("_file")) {
+        if let Some(f) = get_path(tree, key).and_then(Value::as_str)
+            && !Path::new(f).is_file()
+        {
+            p.push(Problem::at(key, format!("No such file on this server: {f}")));
+        }
+    }
+    p
+}
+
+/// Every setting of `kairox.toml`, described for the Settings page.
+/// Other crates add their own sections here (see [`kairox_core::settings`]).
+pub fn registry() -> Registry {
+    let mut r = Registry::new();
+    r.section("node", "General", "What this server does and where it keeps its files.")
+        .add(
+            Setting::choice(
+                "node.role",
+                "Server role",
+                vec![
+                    Choice::new("all", "Everything", "One server does it all. Right for most installations."),
+                    Choice::new("ingest", "Ingest", "Accepts writes only (clusters)."),
+                    Choice::new("query", "Query", "Answers queries and serves the web UI only (clusters)."),
+                    Choice::new("coordinator", "Coordinator", "Plans the cluster and runs roll-ups (clusters)."),
+                ],
+            )
+            .default("all")
+            .help("Leave this on Everything unless you run a cluster of several KairoX servers."),
+        )
+        .add(
+            Setting::path("node.data_dir", "Data folder")
+                .default("/var/lib/kairox")
+                .env("KAIROX_DATA_DIR")
+                .read_only()
+                .help(
+                    "Where this server keeps its write-ahead log, job files and the changes made on this page. \
+                     Must be a local disk. Change it in the config file.",
+                ),
+        );
+
+    r.section("http", "Web and API", "The ports clients, dashboards and this web UI connect to.")
+        .add(
+            Setting::address("http.listen", "Listen address")
+                .default("0.0.0.0:8080")
+                .env("KAIROX_LISTEN")
+                .help("Address and port for the REST API (and the web UI, unless it has its own port below). 0.0.0.0 means every network card."),
+        )
+        .add(
+            Setting::address("http.admin_listen", "Separate web UI and admin port")
+                .optional()
+                .default_text("Off: the web UI shares the listen address")
+                .placeholder("127.0.0.1:8081")
+                .env("KAIROX_ADMIN_LISTEN")
+                .help("Serve the web UI, login and API keys on their own port so a firewall can keep them private. The listen address then carries only data and /metrics."),
+        )
+        .add(
+            Setting::int("http.max_concurrent_queries", "Queries at once", 1, 4096)
+                .optional()
+                .live()
+                .default_text("2 × CPU cores")
+                .unit("queries")
+                .help("How many queries run at the same time. More wait for a free slot, so heavy queries cannot slow down incoming data."),
+        )
+        .add(
+            Setting::int("http.query_queue_timeout_secs", "Query wait limit", 1, 3600)
+                .default(10)
+                .live()
+                .unit("seconds")
+                .help("How long a query waits for a free slot before it is refused with \"busy, retry\" (HTTP 503)."),
+        )
+        .add(
+            Setting::int("http.max_clock_drift_secs", "Clock drift warning", 1, 31_536_000)
+                .default(300)
+                .live()
+                .unit("seconds")
+                .help("Warn when data arrives stamped this far in the future. Usually a sender whose clock is wrong (check NTP)."),
+        )
+        .add(
+            Setting::int("http.query_cache_points", "Query cache size", 0, 1_000_000_000)
+                .default(kairox_api::DEFAULT_QUERY_CACHE_POINTS as i64)
+                .unit("points")
+                .help("Points kept in memory for queries that ask for caching (cache_time). 2 million is about 50 MB; 0 turns the cache off."),
+        )
+        .add(
+            Setting::bool("http.stamp_server_time", "Stamp the receive time")
+                .default(false)
+                .help("Give every written value that has no server timestamp the time this server received it, next to the device's own time. Queries return it with include_server_time."),
+        )
+        .add(
+            Setting::path("http.ui_dir", "Web UI files")
+                .optional()
+                .advanced()
+                .env("KAIROX_UI_DIR")
+                .default_text("/usr/share/kairox/ui when it exists")
+                .help("Folder with the built web UI. Only change it for a custom build."),
+        );
+
+    r.section("https", "HTTPS", "Encrypt connections to this server. Set both files to turn HTTPS on.")
+        .add(
+            Setting::path("http.tls.cert_file", "Certificate file")
+                .optional()
+                .default_text("Off (plain HTTP)")
+                .placeholder("/etc/kairox/tls/server.pem")
+                .help("PEM file with the server certificate and its chain. After renewing it, reload KairoX (systemctl reload kairox) to use the new one."),
+        )
+        .add(
+            Setting::path("http.tls.key_file", "Private key file")
+                .optional()
+                .placeholder("/etc/kairox/tls/server.key")
+                .help("PEM file with the certificate's private key. Keep it readable by the kairox user only."),
+        );
+
+    r.section("storage", "Storage", "Where data points are stored.").add(
+        Setting::choice(
+            "storage.backend",
+            "Database",
+            vec![
+                Choice::new(
+                    "memory",
+                    "In memory",
+                    "For trying KairoX out: kept in memory and the local log, one server only.",
+                ),
+                Choice::new("cassandra", "Cassandra", "For production: Apache Cassandra 5.0.7 or newer."),
+            ],
+        )
+        .default("memory")
+        .env("KAIROX_CASSANDRA")
+        .help("Use Cassandra for anything beyond a trial. Fill in the Cassandra settings first."),
+    );
+
+    r.section("cassandra", "Cassandra", "How to reach the Cassandra cluster when it is the database.")
+        .add(
+            Setting::list("storage.cassandra.contact_points", "Cassandra nodes")
+                .optional()
+                .env("KAIROX_CASSANDRA")
+                .placeholder("cassandra-1:9042, cassandra-2:9042")
+                .help("A few Cassandra nodes as host:port. KairoX finds the others itself."),
+        )
+        .add(Setting::text("storage.cassandra.username", "User name").optional().help("Leave empty if Cassandra does not ask for a login."))
+        .add(Setting::text("storage.cassandra.password", "Password").optional().secret().help("Password of the Cassandra user. Stored on this server only and never shown again."))
+        .add(Setting::text("storage.cassandra.keyspace", "Keyspace").default("kairox").help("Name of the Cassandra keyspace that holds the data."))
+        .add(Setting::text("storage.cassandra.write_datacenter", "Write datacenter").default("dc_write").help("Cassandra datacenter that receives writes."))
+        .add(
+            Setting::text("storage.cassandra.read_datacenter", "Read datacenter")
+                .optional()
+                .default_text("Same as the write datacenter")
+                .help("Cassandra datacenter queries read from, to keep heavy reads away from writes."),
+        )
+        .add(
+            Setting::map("storage.cassandra.replication", "Copies per datacenter")
+                .default(json!({}))
+                .default_text("1 copy in the write datacenter")
+                .advanced()
+                .help("Copies of each value per datacenter, used only when KairoX creates the keyspace. Use 3 in production."),
+        )
+        .add(Setting::bool("storage.cassandra.create_schema", "Create tables").default(true).advanced().help("Create the keyspace and tables at start if they are missing."))
+        .add(Setting::bool("storage.cassandra.split_reads", "Split long reads").default(false).help("Read long time ranges as several slices side by side. Faster for long ranges on a big cluster."))
+        .add(Setting::int("storage.cassandra.split_slices", "Slices per read", 1, 64).default(4).advanced().unit("slices").help("How many slices a split read uses."))
+        .add(Setting::int("storage.cassandra.concurrency", "Requests in flight", 1, 65_536).default(256).advanced().unit("requests").help("Cassandra requests one write or query may have open at once."))
+        .add(Setting::int("storage.cassandra.request_timeout_ms", "Request timeout", 100, 600_000).default(12_000).advanced().unit("milliseconds").help("How long to wait for Cassandra to answer one request."))
+        .add(Setting::text("storage.cassandra.security_keyspace", "Security keyspace").default("kairos_security").advanced().help("Keyspace for the admin password and API key hashes, shared by every server."))
+        .add(
+            Setting::path("storage.cassandra.tls.ca_file", "TLS: CA certificate")
+                .optional()
+                .default_text("Off (no TLS to Cassandra)")
+                .placeholder("/etc/kairox/tls/cassandra-ca.pem")
+                .help("Turn on encryption to Cassandra with the certificate authority that signed the Cassandra nodes' certificates."),
+        )
+        .add(Setting::path("storage.cassandra.tls.cert_file", "TLS: client certificate").optional().advanced().help("Only if Cassandra asks clients for a certificate (mutual TLS)."))
+        .add(Setting::path("storage.cassandra.tls.key_file", "TLS: client key").optional().advanced().help("Private key of the client certificate."))
+        .add(Setting::bool("storage.cassandra.tls.verify_hostname", "TLS: check host names").default(true).advanced().help("Turn off only if the Cassandra certificates do not list the nodes' addresses."));
+
+    r.section("wal", "Write-ahead log", "Incoming data is saved on local disk first, so nothing is lost while Cassandra is slow or down.")
+        .add(
+            Setting::int("wal.max_bytes", "Disk budget", 64 << 20, i64::MAX)
+                .default(10_i64 << 30)
+                .unit("bytes")
+                .help("Most disk space the log may use. When it is full, writes are refused until Cassandra catches up."),
+        )
+        .add(
+            Setting::choice(
+                "wal.sync",
+                "Save mode",
+                vec![
+                    Choice::new("fsync", "Safe (fsync)", "Every write is on disk before it is confirmed. Survives power loss."),
+                    Choice::new("os", "Fast (OS)", "The operating system writes to disk a moment later. Faster, but a power cut can lose the last second."),
+                ],
+            )
+            .default("fsync")
+            .help("How firmly a write is on disk before the sender is told it worked."),
+        )
+        .add(
+            Setting::int("wal.replay_points_per_sec", "Catch-up speed limit", 0, i64::MAX)
+                .default(0)
+                .unit("points/s")
+                .help("Limit on how fast saved data is sent to Cassandra after an outage, to spare a recovering cluster. 0 means no limit."),
+        )
+        .add(Setting::int("wal.segment_bytes", "Segment size", 1 << 20, 1 << 30).default(64_i64 << 20).advanced().unit("bytes").help("Size of each log file."))
+        .add(Setting::path("wal.dir", "Log folder").optional().advanced().default_text("<data folder>/wal").help("Where the log is kept. Must be a local disk."));
+
+    r.section("jobs", "Background jobs", "Exports, imports, backups and roll-ups.")
+        .add(Setting::int("jobs.max_concurrent", "Jobs at once", 1, 64).default(1).unit("jobs").help("Jobs that run at the same time; the rest wait their turn."))
+        .add(
+            Setting::int("jobs.points_per_sec", "Speed limit per job", 0, i64::MAX)
+                .default(500_000)
+                .unit("points/s")
+                .help("Keeps jobs from slowing down incoming data and queries. 0 means no limit."),
+        )
+        .add(Setting::int("jobs.retention_days", "Keep finished jobs", 1, 3650).default(7).unit("days").help("Finished jobs and their files are deleted after this many days."))
+        .add(Setting::bool("jobs.run_schedules", "Run scheduled jobs here").default(true).help("With several servers, turn this on for one server only."))
+        .add(Setting::bool("jobs.run_rollups", "Run roll-ups here").default(true).help("With several servers, turn this on for one server only."))
+        .add(Setting::path("jobs.dir", "Job files folder").optional().advanced().default_text("<data folder>/jobs").help("Where exports, uploads and backups are kept. Use a shared folder when several servers serve the web UI."));
+
+    r.section(
+        "object_storage",
+        "Job file storage",
+        "Keep finished exports and backups in object storage (S3, Azure, Google Cloud) or a shared folder, so any server can serve them.",
+    )
+    .action(
+        TEST_JOB_STORAGE,
+        "Test connection",
+        "Writes, reads back and deletes a small file, using the values on this page (saved or not).",
+    )
+    .add(
+        Setting::text("jobs.storage", "Storage location")
+            .optional()
+            .env("KAIROX_JOBS_STORAGE")
+            .placeholder("s3://bucket/folder")
+            .default_text("Off: files stay in the job files folder")
+            .help("Where finished job files go: s3://bucket/folder, az://container/folder, gs://bucket/folder, or a folder path such as /mnt/share/kairox."),
+    )
+    .add(
+        Setting::options(
+            "jobs.storage_options",
+            "Connection options",
+            &[
+                "region",
+                "endpoint",
+                "access_key_id",
+                "secret_access_key",
+                "allow_http",
+                "account_name",
+                "account_key",
+                "service_account_key",
+                "client_id",
+                "client_secret",
+                "tenant_id",
+            ],
+            &["secret_access_key", "account_key", "service_account_key", "client_secret"],
+        )
+        .default(json!({}))
+        .default_text("None: use the provider's environment variables or the machine's role")
+        .help("Credentials and settings for the location, one name and value per row: region, endpoint (S3-compatible storage such as MinIO), access_key_id and secret_access_key for S3; account_name and account_key for Azure; service_account_key for Google Cloud. Secret values are stored on this server and never shown again."),
+    );
+
+    r.section(
+        "connectors",
+        "Connectors",
+        "Programs that collect data from machines and other systems (OPC UA, MQTT, Modbus...) and send it to KairoX over gRPC.",
+    )
+    .add(
+        Setting::bool("connectors.enabled", "Accept connectors")
+            .default(false)
+            .env("KAIROX_CONNECTORS_LISTEN")
+            .help("Turn on the connector port. Connectors sign in with an API key that may write data."),
+    )
+    .add(
+        Setting::address("connectors.listen", "Connector port")
+            .default("127.0.0.1:8090")
+            .env("KAIROX_CONNECTORS_LISTEN")
+            .help("Address connectors connect to. 127.0.0.1:8090 accepts connectors on this server only; use 0.0.0.0:8090 for connectors on other machines, and turn on TLS below."),
+    )
+    .add(
+        Setting::int("connectors.max_batch_points", "Largest batch", 1, 10_000_000)
+            .default(50_000)
+            .unit("points")
+            .advanced()
+            .help("Most points a connector may send in one batch; larger batches are refused."),
+    )
+    .add(
+        Setting::path("connectors.tls.cert_file", "TLS certificate file")
+            .optional()
+            .default_text("Off (plain gRPC)")
+            .placeholder("/etc/kairox/tls/server.pem")
+            .help("PEM certificate for the connector port. Set both files to turn TLS on; needed when connectors send API keys over a network."),
+    )
+    .add(
+        Setting::path("connectors.tls.key_file", "TLS private key file")
+            .optional()
+            .placeholder("/etc/kairox/tls/server.key")
+            .help("PEM private key for the certificate above."),
+    );
+
+    r.section("security", "Security", "Who may read and write data. The admin pages always need the admin password.")
+        .add(
+            Setting::choice(
+                "security.access_mode",
+                "Access mode",
+                vec![
+                    Choice::new(
+                        "passwordless",
+                        "Open",
+                        "Anyone who can reach the server can read and write data, as in KairosDB.",
+                    ),
+                    Choice::new("mixed", "Mixed", "Open, except metrics protected by access rules."),
+                    Choice::new("authenticated", "Locked", "Every request needs an API key or a login."),
+                ],
+            )
+            .default("passwordless")
+            .env("KAIROX_ACCESS_MODE")
+            .help("Choose Locked for anything reachable from an untrusted network."),
+        )
+        .add(
+            Setting::int("security.audit_retention_days", "Keep the audit log", 0, 36_500)
+                .default(365)
+                .unit("days")
+                .help("Days sign-ins, changes and refused requests are kept. 0 keeps them forever."),
+        )
+        .add(
+            Setting::int("security.audit_file_mb", "Audit file size", 1, 1_048_576)
+                .default(64)
+                .unit("MB")
+                .advanced()
+                .help("Memory backend only: size of audit.jsonl before it is rotated (one older file is kept)."),
+        );
+    r
 }
 
 #[cfg(test)]
@@ -315,6 +817,181 @@ mod tests {
         assert_eq!(cfg.jobs.dir, Some(PathBuf::from("/mnt/shared/jobs")));
         assert_eq!((cfg.jobs.max_concurrent, cfg.jobs.points_per_sec, cfg.jobs.retention_days), (2, 0, 30));
         assert!(!cfg.jobs.run_schedules && !cfg.jobs.run_rollups);
+        assert!(cfg.jobs.storage.is_none() && cfg.jobs.storage_options.is_empty());
+        let cfg: Config = toml::from_str(
+            r#"
+            [jobs]
+            storage = "s3://plant-data/kairox"
+            [jobs.storage_options]
+            region = "eu-west-1"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.jobs.storage.as_deref(), Some("s3://plant-data/kairox"));
+        assert_eq!(cfg.jobs.storage_options["region"], "eu-west-1");
         assert!(toml::from_str::<Config>("[jobs]\nschedule = true").is_err(), "unknown keys rejected");
+    }
+
+    #[test]
+    fn connectors_section() {
+        let d = Config::default();
+        assert!(!d.connectors.enabled, "off by default");
+        assert_eq!(d.connectors.listen, "127.0.0.1:8090");
+        assert_eq!(d.connectors.max_batch_points, 50_000);
+        let cfg: Config = toml::from_str(
+            r#"
+            [connectors]
+            enabled = true
+            listen = "0.0.0.0:8090"
+            tls = { cert_file = "/etc/kairox/tls/server.pem", key_file = "/etc/kairox/tls/server.key" }
+            max_batch_points = 1000
+            "#,
+        )
+        .unwrap();
+        assert!(cfg.connectors.enabled && cfg.connectors.tls.is_some());
+        assert_eq!((cfg.connectors.listen.as_str(), cfg.connectors.max_batch_points), ("0.0.0.0:8090", 1000));
+    }
+
+    /// A value of the right type for `s`, for tests.
+    fn sample(s: &Setting) -> Value {
+        use kairox_core::settings::Kind;
+        if !s.default.is_null() {
+            return s.default.clone();
+        }
+        match &s.kind {
+            Kind::Bool => json!(false),
+            Kind::Integer { min, .. } => json!(min),
+            Kind::Text => json!("x"),
+            Kind::Path => json!("/x"),
+            Kind::Address => json!("127.0.0.1:9999"),
+            Kind::Choice { options } => json!(options[0].value),
+            Kind::List => json!(["c1:9042"]),
+            Kind::Map | Kind::Options { .. } => json!({}),
+        }
+    }
+
+    #[test]
+    fn registry_matches_config() {
+        let reg = registry();
+        assert!(reg.bad_defaults().is_empty(), "defaults failing their own checks: {:?}", reg.bad_defaults());
+        // Every registered key is a real config key (deny_unknown_fields
+        // catches typos) and its sample value has the right type.
+        let base: BTreeMap<String, Value> = [
+            ("storage.cassandra.contact_points".to_string(), json!(["c1:9042"])),
+            ("http.tls.cert_file".to_string(), json!("/c")),
+            ("http.tls.key_file".to_string(), json!("/k")),
+            ("connectors.tls.cert_file".to_string(), json!("/c")),
+            ("connectors.tls.key_file".to_string(), json!("/k")),
+            ("storage.cassandra.tls.ca_file".to_string(), json!("/ca")),
+        ]
+        .into();
+        for s in &reg.settings {
+            let one: BTreeMap<String, Value> = [(s.key.clone(), sample(s))].into();
+            let tree = merged(&json!({}), [&base, &one]);
+            from_tree(&tree).unwrap_or_else(|e| panic!("{}: {e}", s.key));
+            assert!(reg.sections.iter().any(|x| x.id == s.section), "{} has no section", s.key);
+            assert!(!s.help.is_empty(), "{} needs help text", s.key);
+        }
+        // Defaults agree with Config::default().
+        let d = Config::default();
+        let num = |k: &str| reg.get(k).unwrap().default.as_u64().unwrap();
+        assert_eq!(num("http.query_queue_timeout_secs"), d.http.query_queue_timeout_secs);
+        assert_eq!(num("http.max_clock_drift_secs"), d.http.max_clock_drift_secs);
+        assert_eq!(num("http.query_cache_points") as usize, d.http.query_cache_points);
+        assert_eq!(num("wal.max_bytes"), d.wal.max_bytes);
+        assert_eq!(num("wal.segment_bytes"), d.wal.segment_bytes);
+        assert_eq!(num("jobs.points_per_sec"), d.jobs.points_per_sec);
+        assert_eq!(num("jobs.retention_days"), d.jobs.retention_days);
+        assert_eq!(num("jobs.max_concurrent") as usize, d.jobs.max_concurrent);
+        assert_eq!(reg.get("http.listen").unwrap().default, json!(d.http.listen));
+        assert_eq!(reg.get("node.data_dir").unwrap().default, json!("/var/lib/kairox"));
+        let c = CassandraConfig::new(vec![]);
+        assert_eq!(reg.get("storage.cassandra.keyspace").unwrap().default, json!(c.keyspace));
+        assert_eq!(num("storage.cassandra.concurrency") as usize, c.concurrency);
+        assert_eq!(num("storage.cassandra.request_timeout_ms"), c.request_timeout_ms);
+        assert_eq!(num("storage.cassandra.split_slices") as usize, c.split_slices);
+    }
+
+    #[test]
+    fn example_keys_are_registered() {
+        fn leaves(v: &Value, prefix: &str, out: &mut Vec<String>) {
+            match v.as_object() {
+                Some(m) if !prefix.ends_with("replication") && !prefix.ends_with("storage_options") => {
+                    for (k, v) in m {
+                        let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+                        leaves(v, &key, out);
+                    }
+                }
+                _ => out.push(prefix.to_string()),
+            }
+        }
+        // The example file with every commented-out key switched on.
+        let text: String = include_str!("../../../deploy/config/kairox.toml")
+            .lines()
+            .map(|l| {
+                let t = l.trim_start_matches("# ");
+                let is_kv = t.split_once(" = ").is_some_and(|(k, _)| !k.contains(' '));
+                let header = t.starts_with('[') && t.split('#').next().is_some_and(|h| h.trim_end().ends_with(']'));
+                if (is_kv || header) && l.starts_with("# ") { t } else { l }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let table: toml::Table = toml::from_str(&text).expect("example parses with comments removed");
+        let mut keys = vec![];
+        leaves(&serde_json::to_value(table).unwrap(), "", &mut keys);
+        let reg = registry();
+        let missing: Vec<&String> = keys.iter().filter(|k| reg.get(k).is_none()).collect();
+        assert!(missing.is_empty(), "keys in deploy/config/kairox.toml missing from registry(): {missing:?}");
+        assert!(keys.len() > 30);
+    }
+
+    #[test]
+    fn whole_config_checks() {
+        let none = BTreeSet::new();
+        let p = check(&json!({"http": {"tls": {"cert_file": "/c"}}}), &none);
+        assert_eq!(
+            p,
+            vec![Problem::at("http.tls.key_file", "HTTPS needs both the certificate file and the key file.")]
+        );
+        let p = check(&json!({"connectors": {"tls": {"key_file": "/k"}}}), &none);
+        assert_eq!(p[0].key.as_deref(), Some("connectors.tls.cert_file"));
+        let p = check(&json!({"storage": {"backend": "cassandra"}}), &none);
+        assert_eq!(p[0].key.as_deref(), Some("storage.cassandra.contact_points"));
+        let p = check(&json!({"wal": {"max_bytes": 100_000_000, "segment_bytes": 200_000_000}}), &none);
+        assert_eq!(p[0].key.as_deref(), Some("wal.segment_bytes"));
+        let p = check(&json!({"http": {"listen": "0.0.0.0:1", "admin_listen": "0.0.0.0:1"}}), &none);
+        assert_eq!(p[0].key.as_deref(), Some("http.admin_listen"));
+        let p = check(&json!({"storage": {"cassandra": {"contact_points": ["c"], "keyspace": "bad-name"}}}), &none);
+        assert_eq!(p[0].key.as_deref(), Some("storage.cassandra.keyspace"));
+        // Files are checked only when changed.
+        let tree = json!({"http": {"tls": {"cert_file": "/no/such.pem", "key_file": "/no/such.key"}}});
+        assert!(check(&tree, &none).is_empty());
+        let changed: BTreeSet<String> = ["http.tls.cert_file".to_string()].into();
+        assert_eq!(check(&tree, &changed)[0].key.as_deref(), Some("http.tls.cert_file"));
+        assert!(check(&json!({}), &none).is_empty());
+    }
+
+    #[test]
+    fn load_applies_ui_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let file = dir.path().join("kairox.toml");
+        let data_toml = data.display().to_string().replace('\\', "/");
+        std::fs::write(&file, format!("[node]\ndata_dir = \"{data_toml}\"\n[http]\nquery_queue_timeout_secs = 20\n"))
+            .unwrap();
+        let loaded = Config::load(Some(&file)).unwrap();
+        assert_eq!(loaded.cfg.http.query_queue_timeout_secs, 20);
+        let values: BTreeMap<String, Value> =
+            [("http.query_queue_timeout_secs".to_string(), json!(30)), ("wal.sync".to_string(), json!("os"))].into();
+        let v = loaded.settings.update(values).unwrap();
+        assert!(v.restart_required, "wal.sync needs a restart");
+        // The next start picks the changes up, above the file.
+        let again = Config::load(Some(&file)).unwrap();
+        assert_eq!(again.cfg.http.query_queue_timeout_secs, 30);
+        assert_eq!(again.cfg.wal.sync, SyncMode::Os);
+        assert!(!again.settings.view().restart_required);
+        // A saved change that no longer fits is skipped, not fatal.
+        std::fs::write(data.join(OVERRIDES_FILE), r#"{"version":1,"values":{"wal.sync":"never"}}"#).unwrap();
+        assert_eq!(Config::load(Some(&file)).unwrap().cfg.wal.sync, SyncMode::Fsync);
     }
 }

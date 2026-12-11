@@ -35,7 +35,7 @@ import {
   SecurityOverview,
   UsersPage,
 } from './pages/Security.tsx'
-import Settings from './pages/Settings.tsx'
+import SettingsSection, { SettingsGroup, SettingsIndex } from './pages/Settings.tsx'
 
 /** Pages that are lists and forms scroll inside the main area; the window itself never scrolls. */
 const JOBS: SectionItem[] = [
@@ -93,7 +93,10 @@ export default function App() {
           <Route path="audit" element={<AuditPage />} />
           <Route path="account" element={<AccountPage />} />
         </Route>
-        <Route path="settings" element={<Scroll><Settings /></Scroll>} />
+        <Route path="settings" element={<SettingsSection />}>
+          <Route index element={<SettingsIndex />} />
+          <Route path=":group" element={<SettingsGroup />} />
+        </Route>
         <Route path="login" element={null} />
         <Route path="*" element={<Scroll><NotFound /></Scroll>} />
       </Route>

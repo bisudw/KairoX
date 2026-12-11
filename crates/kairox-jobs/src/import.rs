@@ -10,8 +10,15 @@
 //!
 //! Invalid records are skipped and reported (the first 20 with their line
 //! or row number). A dry run reads and checks everything and writes nothing.
+//!
+//! The file is uploaded with the request, or (`source`) read from the job
+//! storage location ([`crate::storage`]). Files encrypted by an export
+//! ([`crate::crypt`]) are recognised and decrypted with `passphrase`; a
+//! missing or wrong passphrase is refused when the job is submitted.
 
-use crate::{Ctx, Outcome, Progress};
+use crate::crypt::{self, Key};
+use crate::storage::ObjectStorage;
+use crate::{Ctx, Outcome, Progress, SubmitError};
 use kairox_core::{Error, Result, WriteBatch};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as J, json};
@@ -49,6 +56,87 @@ pub struct ImportSpec {
     /// The uploaded file's name, for display.
     #[serde(default)]
     pub file_name: Option<String>,
+    /// Import this file from the job storage location instead of an
+    /// upload: a name relative to the location, e.g.
+    /// `5f2c.../data.jsonl.zst` (another job's export).
+    #[serde(default)]
+    pub source: Option<String>,
+    /// Decrypts an encrypted file. Kept in memory only, never stored or returned.
+    #[serde(default, skip_serializing)]
+    pub passphrase: String,
+    /// The file is encrypted (or a passphrase was given for a `source` file).
+    #[serde(default)]
+    pub encrypted: bool,
+}
+
+/// Check an import before it is queued: the file is there and, when it is
+/// encrypted, the passphrase opens it. Returns the passphrase to keep for the run.
+pub(crate) async fn check(
+    spec: &mut ImportSpec,
+    dir: &std::path::Path,
+    remote: Option<&ObjectStorage>,
+) -> std::result::Result<Option<String>, SubmitError> {
+    let pass = std::mem::take(&mut spec.passphrase);
+    if let Some(src) = spec.source.as_deref().map(str::trim) {
+        if remote.is_none() {
+            return Err(SubmitError::Invalid(
+                "no job storage is configured, so there is nothing to import from; upload the file instead".into(),
+            ));
+        }
+        if src.is_empty() {
+            return Err(SubmitError::Invalid("source: name the file to import".into()));
+        }
+        if spec.file_name.is_none() {
+            spec.file_name = Some(src.rsplit('/').next().unwrap_or(src).to_string());
+        }
+        // Checked when the file has been fetched.
+        spec.encrypted = !pass.is_empty();
+        return Ok(spec.encrypted.then_some(pass));
+    }
+    let path = dir.join(UPLOAD);
+    let Ok(mut f) = File::open(&path) else {
+        return Err(SubmitError::Invalid("no uploaded file for this import".into()));
+    };
+    let Some(header) = crypt::read_header(&mut f).map_err(kairox_core::Error::from)? else {
+        spec.encrypted = false;
+        return Ok(None);
+    };
+    if pass.is_empty() {
+        return Err(SubmitError::Invalid("this file is encrypted; give the passphrase it was exported with".into()));
+    }
+    Key::open(&header, &pass).await.map_err(SubmitError::Invalid)?;
+    spec.encrypted = true;
+    Ok(Some(pass))
+}
+
+/// Fetch the file from storage when needed, and decrypt it in place.
+async fn prepare(ctx: &Ctx, spec: &ImportSpec, passphrase: Option<&str>) -> Result<()> {
+    let path = ctx.dir().join(UPLOAD);
+    if let Some(src) = &spec.source {
+        let remote = ctx.jobs.remote.as_ref().ok_or_else(|| Error::Storage("no job storage is configured".into()))?;
+        remote.download(src, &path).await?;
+    }
+    let encrypted = crypt::read_header(&mut File::open(&path)?)?.is_some();
+    if !encrypted {
+        return Ok(());
+    }
+    let Some(pass) = passphrase.filter(|p| !p.is_empty()) else {
+        let _ = std::fs::remove_file(&path);
+        return Err(Error::Storage(if spec.encrypted {
+            "the passphrase is gone; start the import again".into()
+        } else {
+            "this file is encrypted; give the passphrase it was exported with".into()
+        }));
+    };
+    let plain = ctx.dir().join("upload.plain");
+    let r = crypt::decrypt_file(&path, &plain, pass).await;
+    let _ = std::fs::remove_file(&path);
+    if let Err(e) = r {
+        let _ = std::fs::remove_file(&plain);
+        return Err(e);
+    }
+    std::fs::rename(&plain, &path)?;
+    Ok(())
 }
 
 /// Collects parsed batches and writes them in chunks.
@@ -125,7 +213,8 @@ impl<R: Read> Read for Counting<R> {
     }
 }
 
-pub(crate) async fn run(ctx: &Ctx, spec: &ImportSpec) -> Result<Outcome> {
+pub(crate) async fn run(ctx: &Ctx, spec: &ImportSpec, passphrase: Option<&str>) -> Result<Outcome> {
+    prepare(ctx, spec, passphrase).await?;
     let path = ctx.dir().join(UPLOAD);
     let size = std::fs::metadata(&path)?.len();
     let mut magic = [0u8; 4];

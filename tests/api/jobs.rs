@@ -258,3 +258,86 @@ async fn schedules_are_admin_only() {
     let (s, _, _) = send_full(&n.app, req("POST", &format!("/api/v1/schedules/{id}/run"), Some(&admin), None)).await;
     assert_eq!(s, 404);
 }
+
+#[tokio::test]
+async fn encrypted_export_in_object_storage() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = dir.path().join("bucket");
+    let security = Arc::new(Security::in_memory(AccessMode::Passwordless));
+    let store: Arc<dyn kairox_storage::Storage> = Arc::new(MemoryStore::new());
+    let mut cfg = JobsConfig::new(dir.path().join("jobs"));
+    cfg.points_per_sec = 0;
+    cfg.storage = Some(kairox_jobs::storage::StorageConfig::new(bucket.to_string_lossy()));
+    let jobs = Jobs::open(
+        store.clone(),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(MemorySecretStore::default()),
+        None,
+        cfg,
+    )
+    .await
+    .unwrap();
+    let opts =
+        ApiOptions { security: security.clone(), secure_cookie: false, ui_dir: None, admin: true, jobs: Some(jobs) };
+    let app = router_with(Api::new(store, Limits::default()), opts);
+
+    let (s, _, _) = send_full(&app, req("GET", "/api/v1/jobs/storage/test", None, None)).await;
+    assert_eq!(s, 401, "admin only");
+    security.setup(&security.setup_token().unwrap(), PASSWORD).await.unwrap();
+    let admin = basic("admin", PASSWORD);
+    let (s, _, t) = send_full(&app, req("GET", "/api/v1/jobs/storage/test", Some(&admin), None)).await;
+    assert_eq!(s, 200, "{t}");
+    assert_eq!(t["ok"], true, "{t}");
+    assert_eq!(t["provider"], "local");
+
+    let body = json!([{"name": "plant.temp", "tags": {"site": "p1"}, "datapoints": [[1000, 1.5], [2000, 2]]}]);
+    let (s, _, _) = send_full(&app, req("POST", "/api/v1/datapoints", None, Some(body))).await;
+    assert_eq!(s, 204);
+    let pass = "a long export passphrase";
+    let spec = json!({"type": "export", "metrics": ["plant.*"], "start": 0, "end": 10_000, "passphrase": pass});
+    let (s, _, job) = send_full(&app, req("POST", "/api/v1/jobs", None, Some(spec))).await;
+    assert_eq!(s, 202, "{job}");
+    assert!(!job.to_string().contains(pass));
+    let id = job["id"].as_str().unwrap().to_string();
+    let job = wait_done(&app, &id, None).await;
+    assert_eq!(job["status"], "succeeded", "{job}");
+    assert_eq!(job["spec"]["encrypted"], true);
+    assert_eq!(job["location"], bucket.to_string_lossy().as_ref());
+    let name = job["files"][0]["name"].as_str().unwrap().to_string();
+    assert_eq!(name, "data.jsonl.zst.kxenc");
+
+    // Downloaded from the bucket.
+    let (s, h, file) = raw(&app, req("GET", &format!("/api/v1/jobs/{id}/files/{name}"), None, None)).await;
+    assert_eq!(s, 200);
+    assert_eq!(h["content-length"].to_str().unwrap(), file.len().to_string());
+    assert_eq!(file, std::fs::read(bucket.join(&id).join(&name)).unwrap());
+
+    // Import: the passphrase goes in a header; a wrong one is refused.
+    let upload = |p: &str| {
+        Request::post("/api/v1/jobs/import").header("x-passphrase", p).body(Body::from(file.clone())).unwrap()
+    };
+    let (s, _, e) = send_full(&app, upload("not the passphrase")).await;
+    assert_eq!(s, 400);
+    assert!(e["errors"][0].as_str().unwrap().contains("wrong passphrase"), "{e}");
+    let (s, _, e) = send_full(&app, Request::post("/api/v1/jobs/import").body(Body::from(file.clone())).unwrap()).await;
+    assert_eq!(s, 400);
+    assert!(e["errors"][0].as_str().unwrap().contains("encrypted"), "{e}");
+    let (s, _, j) = send_full(&app, upload(pass)).await;
+    assert_eq!(s, 202, "{j}");
+    let j = wait_done(&app, j["id"].as_str().unwrap(), None).await;
+    assert_eq!(j["status"], "succeeded", "{j}");
+    assert_eq!(j["summary"]["points"], 2);
+
+    // Or straight from the bucket by name.
+    let spec = json!({"type": "import", "source": format!("{id}/{name}"), "passphrase": pass, "dry_run": true});
+    let (s, _, j) = send_full(&app, req("POST", "/api/v1/jobs", None, Some(spec))).await;
+    assert_eq!(s, 202, "{j}");
+    let j = wait_done(&app, j["id"].as_str().unwrap(), None).await;
+    assert_eq!(j["summary"]["points"], 2, "{j}");
+    let (s, _, _) = send_full(&app, req("POST", "/api/v1/jobs", None, Some(json!({"type": "import"})))).await;
+    assert_eq!(s, 400);
+
+    let (s, _, _) = send_full(&app, req("DELETE", &format!("/api/v1/jobs/{id}"), None, None)).await;
+    assert_eq!(s, 204);
+    assert!(!bucket.join(&id).join(&name).exists());
+}

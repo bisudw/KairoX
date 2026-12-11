@@ -86,12 +86,12 @@ All 21 aggregators, all groupers, rollups, metadata/admin APIs, import, users/gr
 - [x] Import from an existing KairosDB keyspace
 - [x] Background jobs: export (JSON lines, CSV, Parquet), import with dry run, encrypted configuration backup and restore, Jobs page (ADR 0011)
 - [x] Scheduled exports and backups (ADR 0012)
-- [ ] Job files in object storage, encrypted exports
+- [x] Job files in object storage, encrypted exports
 - [x] Users, groups and per-metric ACL ([ADR 0014](adr/0014-users-groups-acl-audit.md))
 - [x] Audit log
-- [ ] Every setting editable in the UI
+- [x] Every setting editable in the UI
 - [x] Benchmark: auth on vs off
-- [ ] Connector gRPC interface and kairox-connector-sdk
+- [x] Connector gRPC interface and kairox-connector-sdk
 - [x] Source and server timestamps
 - [x] Corrections that keep originals
 - [x] Annotations

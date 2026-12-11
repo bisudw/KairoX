@@ -26,6 +26,7 @@ level), 🚧 in progress, ⏳ planned.
 | Import from an existing KairosDB keyspace (job `import_kairosdb`, Jobs page) | 2 | ✅ |
 | Export to JSON lines (KairosDB export format), CSV or Parquet as a background job | 2 | ✅ |
 | Import KairoX and KairosDB export files, write bodies, CSV and Parquet, with dry run | 2 | ✅ |
+| Encrypted exports (passphrase, AES-256-GCM in 64 KiB chunks, Argon2id key); imports detect and decrypt them | 2 | ✅ |
 | Graphite ingest | — | Dropped ([ADR 0003](adr/0003-drop-graphite.md)) |
 
 ## Storage
@@ -49,7 +50,8 @@ level), 🚧 in progress, ⏳ planned.
 | Rollups pages | 2 | ✅ |
 | Security section: users, groups, metric access, API keys, audit log, your password | 2 | ✅ |
 | Jobs page: export, import, backup, progress, downloads | 2 | ✅ |
-| Settings and connectors pages | 2 | ⏳ |
+| Settings page: every server setting, generated from the schema (search, help, defaults, reset, validation, restart banner, test connection) | 2 | ✅ |
+| Connectors page | 2 | ⏳ |
 | Cluster page (nodes, shards, buffers) | 3 | ⏳ |
 
 ## Security
@@ -86,7 +88,7 @@ level), 🚧 in progress, ⏳ planned.
 | Annotations (`/api/v1/annotations`, Explorer chart) | 2 | ✅ |
 | Historian aggregates: `twa`, `interpolate`, `at_time`, `duration_in_state` | 2 | ✅ |
 | String, boolean and state values | 2 | ✅ |
-| Connector gRPC interface and SDK | 2 | 🚧 (types only) |
+| Connector gRPC interface (`kairox.connector.v1`: handshake, health, streaming write with acks and backpressure) and `kairox-connector-sdk` client with retries and reconnect ([docs/connectors.md](connectors.md)) | 2 | ✅ (store-and-forward on disk and the Connectors page to come) |
 | Deadband and swinging-door compression | 3 | ⏳ |
 | ISA-95 asset hierarchy | 3 | ⏳ |
 | Clock drift warnings (`max_clock_drift_secs`, `kairox_future_points_total`) | 1 | ✅ |
@@ -108,6 +110,6 @@ Historical Access server, Modbus TCP.
 | Query slots so heavy queries never hold up writes; optional separate UI/admin port | 1 | ✅ |
 | Encrypted configuration and security backup, with preview and restore | 2 | ✅ |
 | Scheduled exports and backups | 2 | ✅ |
-| Job files in S3, Azure or GCS | 2 | ⏳ |
+| Job files in S3 (and MinIO, Ceph, R2), Azure Blob, GCS or a mounted directory (`[jobs] storage`), with a connection test | 2 | ✅ |
 | Cassandra snapshot backup and restore from the UI | 3 | ⏳ |
 | Helm chart | 3 | ⏳ |

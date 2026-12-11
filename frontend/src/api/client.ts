@@ -236,10 +236,15 @@ export const api = {
       post({ metrics, start_absolute: start, end_absolute: end }),
     ).then((r) => r.annotations),
   addAnnotation: (a: NewAnnotation) => request<Annotation>('/api/v1/annotations', post(a)),
-  importFile: (file: File, format: ImportFormat, dryRun: boolean) =>
+  importFile: (file: File, format: ImportFormat, dryRun: boolean, passphrase?: string) =>
     request<Job>(
       `/api/v1/jobs/import?${new URLSearchParams({ format, dry_run: String(dryRun), file_name: file.name })}`,
-      { method: 'POST', body: file, headers: { 'Content-Type': 'application/octet-stream' } },
+      {
+        method: 'POST',
+        body: file,
+        // The passphrase goes in a header, never in the URL (URLs end up in logs).
+        headers: { 'Content-Type': 'application/octet-stream', ...(passphrase ? { 'X-Passphrase': passphrase } : {}) },
+      },
     ),
   cancelJob: (id: string) => request<void>(`/api/v1/jobs/${encodeURIComponent(id)}/cancel`, post({})),
   deleteJob: (id: string) => request<void>(`/api/v1/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),

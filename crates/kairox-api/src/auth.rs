@@ -79,7 +79,10 @@ pub fn need_for(method: &Method, path: &str) -> Need {
         return Need::Nothing;
     }
     let first = api.split('/').next().unwrap_or("");
-    if matches!(first, "apikeys" | "users" | "groups" | "acl" | "audit" | "config" | "schedules" | "queries") {
+    if matches!(
+        first,
+        "apikeys" | "users" | "groups" | "acl" | "audit" | "config" | "schedules" | "queries" | "settings"
+    ) {
         return Need::Admin;
     }
     if first == "rollups" && method != Method::GET {
@@ -563,6 +566,8 @@ mod tests {
         assert_eq!(need_for(&Method::POST, "/api/v1/datapoints/query"), Need::Read);
         assert_eq!(need_for(&Method::GET, "/api/v1/metricnames"), Need::Read);
         assert_eq!(need_for(&Method::GET, "/index.html"), Need::Nothing);
+        assert_eq!(need_for(&Method::GET, "/api/v1/settings"), Need::Admin);
+        assert_eq!(need_for(&Method::POST, "/api/v1/settings/reset"), Need::Admin);
     }
 
     #[test]
