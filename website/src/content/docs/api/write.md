@@ -69,6 +69,42 @@ difference between the two shows how late data arrives. Exports keep
 server timestamps (a fourth element in JSON Lines, a `server_timestamp`
 column in CSV and Parquet).
 
+## Corrections that keep originals
+
+To fix wrong values, such as readings from a meter that was out of
+calibration, correct them instead of overwriting. The new values replace
+the old ones for every query and aggregate; the old ones are kept with
+who changed them, when and why. Needs write access.
+
+```sh
+curl -X POST http://localhost:8080/api/v1/datapoints/corrections -H 'content-type: application/json' -d '{
+  "name": "flow", "tags": { "line": "1" }, "reason": "meter recalibrated",
+  "datapoints": [[1700000000000, 12.0, "good"]]
+}'
+```
+
+The body is one metric in the write format with the series' full tag set,
+plus `reason`; the answer is `{"corrected": 1}`. A timestamp that had no
+value gets one, with `null` as the value before.
+
+Read the history with `POST /api/v1/datapoints/corrections/query`
+(`metric`, optional `tags` filter, `start_absolute`, `end_absolute`). For
+each corrected timestamp it lists every correction, oldest first; the
+first `before` is the original:
+
+```json
+{ "metric": "flow", "results": [{ "tags": { "line": "1" }, "corrections": [{
+  "timestamp": 1700000000000,
+  "history": [{ "at": 1700000100000, "by": "api_key:3f2a", "reason": "meter recalibrated",
+                "before": { "value": 12.5, "quality": "bad" },
+                "after":  { "value": 12.0, "quality": "good" } }] }] }] }
+```
+
+The history is kept in the metric `_kairox.corrections`, hidden from
+`/api/v1/metricnames` unless you ask with `prefix=_kairox.`. Names starting
+with `_kairox.` cannot be written, and only the admin can delete them.
+Deleting data does not delete its history.
+
 ## Strings, booleans and states
 
 Besides numbers, a value can be a boolean or text: a string value or a

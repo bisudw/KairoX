@@ -26,6 +26,7 @@
 //! `GET /api/v1/openapi.json`.
 
 pub mod auth;
+pub mod corrections;
 pub mod features;
 pub mod jobs;
 pub mod metrics;
@@ -207,6 +208,8 @@ fn data_routes(api: Ctx) -> Router {
         .route("/api/v1/datapoints/query", post(query))
         .route("/api/v1/datapoints/query/tags", post(query_tags))
         .route("/api/v1/datapoints/delete", post(delete_points))
+        .route("/api/v1/datapoints/corrections", post(corrections::correct))
+        .route("/api/v1/datapoints/corrections/query", post(corrections::history))
         .route("/api/v1/metric/{name}", delete(delete_metric))
         .route("/api/v1/metricnames", get(metric_names))
         .route("/api/v1/tagnames", get(tag_names))
@@ -280,6 +283,10 @@ async fn write(State(api): State<Ctx>, body: Bytes) -> Response {
             return r;
         }
     };
+    if let Some(e) = batches.iter().find_map(|b| kairox_query::corrections::check_name(&b.name).err()) {
+        m.write_rejected.fetch_add(1, Relaxed);
+        return errors(StatusCode::BAD_REQUEST, vec![e]);
+    }
     let points: usize = batches.iter().map(|b| b.points.len()).sum();
     check_clock_drift(&api, &batches);
     if api.limits.stamp_server_time {
@@ -436,6 +443,10 @@ async fn delete_points(State(api): State<Ctx>, caller: Caller, body: Bytes) -> R
         Ok(r) => r,
         Err(r) => return r,
     };
+    let admin = matches!(&caller, Some(axum::Extension(kairox_auth::Principal::Admin)));
+    if !admin && req.metrics.iter().any(|m| m.name.starts_with(kairox_query::corrections::RESERVED)) {
+        return errors(StatusCode::FORBIDDEN, vec!["deleting KairoX's own metrics needs admin".into()]);
+    }
     let info = QueryInfo::new("delete", &req, caller);
     match run_query(&api, info, kairox_query::delete_with(api.store.as_ref(), req, now_ms(), api.env())).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -462,8 +473,10 @@ fn results(r: kairox_core::Result<Vec<String>>) -> Response {
 
 async fn metric_names(State(api): State<Ctx>, Query(q): Query<HashMap<String, String>>) -> Response {
     let r = api.store.metric_names().await.map(|mut names| {
-        if let Some(prefix) = q.get("prefix") {
-            names.retain(|n| n.starts_with(prefix.as_str()));
+        match q.get("prefix") {
+            Some(prefix) => names.retain(|n| n.starts_with(prefix.as_str())),
+            // KairoX's own metrics (correction history) only when asked for.
+            None => names.retain(|n| !n.starts_with(kairox_query::corrections::RESERVED)),
         }
         names
     });

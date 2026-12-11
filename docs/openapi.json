@@ -381,6 +381,111 @@
         ]
       }
     },
+    "/api/v1/datapoints/corrections": {
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "Correct values and keep the originals. The new values replace the old\nones for every query; the old ones go to the history. Needs write access.",
+        "operationId": "correct",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Correction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Corrected"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
+    "/api/v1/datapoints/corrections/query": {
+      "post": {
+        "tags": [
+          "data"
+        ],
+        "summary": "The correction history of a metric's series in a time range.",
+        "operationId": "correction_history",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectionQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorrectionHistory"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          },
+          {
+            "basic": []
+          }
+        ]
+      }
+    },
     "/api/v1/datapoints/delete": {
       "post": {
         "tags": [
@@ -2365,6 +2470,150 @@
           },
           "principal": {
             "$ref": "#/components/schemas/Principal"
+          }
+        }
+      },
+      "Corrected": {
+        "type": "object",
+        "required": [
+          "corrected"
+        ],
+        "properties": {
+          "corrected": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "Correction": {
+        "type": "object",
+        "description": "Values to correct in one series, in the write format, plus a reason.",
+        "required": [
+          "name",
+          "tags",
+          "datapoints"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "object",
+            "description": "The series' full tag set.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "datapoints": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DataPoint"
+            }
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why; kept in the history. At most 4,096 bytes."
+          }
+        },
+        "example": {
+          "datapoints": [
+            [
+              1700000000000,
+              12.0
+            ]
+          ],
+          "name": "flow",
+          "reason": "meter recalibrated",
+          "tags": {
+            "line": "1"
+          }
+        }
+      },
+      "CorrectionHistory": {
+        "type": "object",
+        "description": "Per series, per corrected timestamp, every correction oldest first:\n`{\"at\", \"by\", \"reason\", \"before\", \"after\"}`; `before` of the first is the\noriginal (`null` if the correction added the value).",
+        "required": [
+          "metric",
+          "results"
+        ],
+        "properties": {
+          "metric": {
+            "type": "string"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "example": {
+          "metric": "flow",
+          "results": [
+            {
+              "corrections": [
+                {
+                  "history": [
+                    {
+                      "after": {
+                        "quality": "good",
+                        "value": 12.0
+                      },
+                      "at": 1700000100000,
+                      "before": {
+                        "quality": "bad",
+                        "value": 12.5
+                      },
+                      "by": "admin",
+                      "reason": "meter recalibrated"
+                    }
+                  ],
+                  "timestamp": 1700000000000
+                }
+              ],
+              "tags": {
+                "line": "1"
+              }
+            }
+          ]
+        }
+      },
+      "CorrectionQuery": {
+        "type": "object",
+        "required": [
+          "metric",
+          "tags"
+        ],
+        "properties": {
+          "metric": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "object",
+            "description": "Tag filter: each tag maps to one value or a list of accepted values."
+          },
+          "start_absolute": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Default 0."
+          },
+          "end_absolute": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Default now."
           }
         }
       },

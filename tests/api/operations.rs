@@ -343,3 +343,49 @@ async fn source_and_server_timestamps() {
     let stamped = v[2][3].as_i64().expect("stamped");
     assert!(stamped >= before && stamped < before + 60_000, "{stamped} vs {before}");
 }
+
+#[tokio::test]
+async fn corrections_keep_originals() {
+    let app = app_with(Arc::new(MemoryStore::new()), Limits::default(), true);
+    let body = json!([{"name": "flow", "tags": {"line": "1"}, "datapoints": [[1000, 12.5, "bad"], [2000, 13.0]]}]);
+    assert_eq!(post_json(&app, "/api/v1/datapoints", body).await.0, 204);
+    let fix = json!({"name": "flow", "tags": {"line": "1"}, "reason": "meter recalibrated",
+        "datapoints": [[1000, 12.0, "good"], [3000, 14.0]]});
+    let (s, r) = post_json(&app, "/api/v1/datapoints/corrections", fix).await;
+    assert_eq!((s, r["corrected"].as_i64()), (200, Some(2)), "{r}");
+
+    // Queries see the corrected data.
+    let q =
+        json!({"start_absolute": 0, "end_absolute": 10_000, "metrics": [{"name": "flow", "include_quality": true}]});
+    let (_, r) = post_json(&app, "/api/v1/datapoints/query", q).await;
+    assert_eq!(
+        r["queries"][0]["results"][0]["values"],
+        json!([[1000, 12.0, "good"], [2000, 13.0, "good"], [3000, 14.0, "good"]])
+    );
+
+    // The history keeps the original, who changed it and why.
+    let (s, h) = post_json(
+        &app,
+        "/api/v1/datapoints/corrections/query",
+        json!({"metric": "flow", "tags": {"line": "1"}, "start_absolute": 0, "end_absolute": 10_000}),
+    )
+    .await;
+    assert_eq!(s, 200, "{h}");
+    let c = &h["results"][0]["corrections"];
+    assert_eq!(h["results"][0]["tags"], json!({"line": "1"}));
+    assert_eq!(c[0]["timestamp"], 1000);
+    assert_eq!(c[0]["history"][0]["before"], json!({"value": 12.5, "quality": "bad"}));
+    assert_eq!(c[0]["history"][0]["after"], json!({"value": 12.0, "quality": "good"}));
+    assert_eq!(c[0]["history"][0]["reason"], "meter recalibrated");
+    assert_eq!(c[1]["history"][0]["before"], serde_json::Value::Null);
+
+    // The history metric is hidden from listings and cannot be written directly.
+    let (_, names) = get(&app, "/api/v1/metricnames").await;
+    assert_eq!(names["results"], json!(["flow"]));
+    let (_, names) = get(&app, "/api/v1/metricnames?prefix=_kairox.").await;
+    assert_eq!(names["results"], json!(["_kairox.corrections"]));
+    let forge = json!([{"name": "_kairox.corrections", "tags": {"a": "b"}, "datapoints": [[1, "x"]]}]);
+    assert_eq!(post_json(&app, "/api/v1/datapoints", forge).await.0, 400);
+    let bad = json!({"name": "flow", "tags": {"line": "1"}, "datapoints": [[1, 1]], "reason": 5});
+    assert_eq!(post_json(&app, "/api/v1/datapoints/corrections", bad).await.0, 400);
+}

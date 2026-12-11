@@ -130,6 +130,27 @@ async fn authenticated_mode() {
     assert_eq!(q["queries"][0]["results"][0]["tags"]["saved_from"], json!(["m"]));
     assert_eq!(send_full(&app, req("GET", "/api/v1/apikeys", Some(&bearer_r), None, None)).await.0, 403);
     assert_eq!(send_full(&app, req("GET", "/api/v1/queries", Some(&bearer_r), None, None)).await.0, 403);
+    // Corrections write: the write key may, the read key may not; both read the history.
+    let fix = json!({"name": "m", "tags": {"host": "a"}, "datapoints": [[1, 2]], "reason": "test"});
+    assert_eq!(
+        send_full(&app, req("POST", "/api/v1/datapoints/corrections", Some(&bearer_r), None, Some(fix.clone())))
+            .await
+            .0,
+        403
+    );
+    let (s, _, c) =
+        send_full(&app, req("POST", "/api/v1/datapoints/corrections", Some(&bearer_w), None, Some(fix))).await;
+    assert_eq!((s, c["corrected"].as_i64()), (200, Some(1)), "{c}");
+    let hq = json!({"metric": "m"});
+    let (s, _, h) =
+        send_full(&app, req("POST", "/api/v1/datapoints/corrections/query", Some(&bearer_r), None, Some(hq))).await;
+    assert_eq!(s, 200);
+    assert!(h["results"][0]["corrections"][0]["history"][0]["by"].as_str().unwrap().starts_with("api_key:"), "{h}");
+    // Only the admin may delete the history.
+    assert_eq!(
+        send_full(&app, req("DELETE", "/api/v1/metric/_kairox.corrections", Some(&bearer_w), None, None)).await.0,
+        403
+    );
     assert_eq!(send_full(&app, req("GET", "/api/v1/metricnames", Some("Bearer kx_bad"), None, None)).await.0, 401);
 
     // Basic with the admin password.

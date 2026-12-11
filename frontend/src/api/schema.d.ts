@@ -158,6 +158,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/datapoints/corrections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Correct values and keep the originals. The new values replace the old
+         *     ones for every query; the old ones go to the history. Needs write access.
+         */
+        post: operations["correct"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datapoints/corrections/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The correction history of a metric's series in a time range. */
+        post: operations["correction_history"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/datapoints/delete": {
         parameters: {
             query?: never;
@@ -792,6 +829,90 @@ export interface components {
             /** @description False while the security records cannot be read. */
             ready: boolean;
             principal: components["schemas"]["Principal"];
+        };
+        Corrected: {
+            /** Format: int64 */
+            corrected: number;
+        };
+        /**
+         * @description Values to correct in one series, in the write format, plus a reason.
+         * @example {
+         *       "datapoints": [
+         *         [
+         *           1700000000000,
+         *           12
+         *         ]
+         *       ],
+         *       "name": "flow",
+         *       "reason": "meter recalibrated",
+         *       "tags": {
+         *         "line": "1"
+         *       }
+         *     }
+         */
+        Correction: {
+            name: string;
+            /** @description The series' full tag set. */
+            tags: {
+                [key: string]: string;
+            };
+            datapoints: components["schemas"]["DataPoint"][];
+            /** @description Why; kept in the history. At most 4,096 bytes. */
+            reason?: string | null;
+        };
+        /**
+         * @description Per series, per corrected timestamp, every correction oldest first:
+         *     `{"at", "by", "reason", "before", "after"}`; `before` of the first is the
+         *     original (`null` if the correction added the value).
+         * @example {
+         *       "metric": "flow",
+         *       "results": [
+         *         {
+         *           "corrections": [
+         *             {
+         *               "history": [
+         *                 {
+         *                   "after": {
+         *                     "quality": "good",
+         *                     "value": 12
+         *                   },
+         *                   "at": 1700000100000,
+         *                   "before": {
+         *                     "quality": "bad",
+         *                     "value": 12.5
+         *                   },
+         *                   "by": "admin",
+         *                   "reason": "meter recalibrated"
+         *                 }
+         *               ],
+         *               "timestamp": 1700000000000
+         *             }
+         *           ],
+         *           "tags": {
+         *             "line": "1"
+         *           }
+         *         }
+         *       ]
+         *     }
+         */
+        CorrectionHistory: {
+            metric: string;
+            results: Record<string, never>[];
+        };
+        CorrectionQuery: {
+            metric: string;
+            /** @description Tag filter: each tag maps to one value or a list of accepted values. */
+            tags: Record<string, never>;
+            /**
+             * Format: int64
+             * @description Default 0.
+             */
+            start_absolute?: number | null;
+            /**
+             * Format: int64
+             * @description Default now.
+             */
+            end_absolute?: number | null;
         };
         CreatedKey: {
             key: components["schemas"]["ApiKey"];
@@ -1553,6 +1674,76 @@ export interface operations {
             };
             /** @description WAL full or storage down: retry */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    correct: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Correction"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Corrected"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Errors"];
+                };
+            };
+        };
+    };
+    correction_history: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectionQuery"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectionHistory"];
+                };
+            };
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };

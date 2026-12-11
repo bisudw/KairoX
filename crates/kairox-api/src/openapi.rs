@@ -27,7 +27,7 @@ use utoipa::{OpenApi, ToSchema};
         list_keys, create_key, revoke_key, list_jobs, submit_job, import_job, get_job, cancel_job, delete_job,
         job_file, list_schedules, create_schedule, delete_schedule, run_schedule, config_restore,
         list_rollups, create_rollup, get_rollup, update_rollup, delete_rollup, rollup_status, run_rollup,
-        list_queries, kill_query
+        list_queries, kill_query, correct, correction_history
     ),
     components(schemas(
         Metric, DataPoint, Quality, QueryRequest, MetricQuery, RelativeTime, TimeUnit, GroupBy, Aggregator,
@@ -35,7 +35,7 @@ use utoipa::{OpenApi, ToSchema};
         ScoreThreshold, Permission, ApiKey, NewKey, CreatedKey, KeyList, Setup, Login, PasswordChange, NewJob, ExportFormat,
         ExportCompression, ImportFormat, JobStatus, JobProgress, JobFile, Job, JobList, RestoreRequest, RestoreReport,
         ScheduledJob, NewSchedule, Schedule, ScheduleList, RollupTask, Rollup, RollupCreated, RollupStatus,
-        RollupRunStatus
+        RollupRunStatus, Correction, Corrected, CorrectionQuery, CorrectionHistory
     )),
     modifiers(&Security),
     tags(
@@ -655,6 +655,59 @@ fn kill_query() {}
     responses((status = 200, body = QueryResponse), (status = 400, body = Errors)),
     security((), ("bearer" = []), ("basic" = [])))]
 fn query_tags() {}
+
+/// Values to correct in one series, in the write format, plus a reason.
+#[derive(Serialize, Deserialize, ToSchema)]
+#[schema(example = json!({"name": "flow", "tags": {"line": "1"}, "reason": "meter recalibrated", "datapoints": [[1700000000000i64, 12.0]]}))]
+pub struct Correction {
+    pub name: String,
+    /// The series' full tag set.
+    pub tags: std::collections::BTreeMap<String, String>,
+    pub datapoints: Vec<DataPoint>,
+    /// Why; kept in the history. At most 4,096 bytes.
+    pub reason: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Corrected {
+    pub corrected: u64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct CorrectionQuery {
+    pub metric: String,
+    /// Tag filter: each tag maps to one value or a list of accepted values.
+    #[schema(value_type = Object)]
+    pub tags: Option<J>,
+    /// Default 0.
+    pub start_absolute: Option<i64>,
+    /// Default now.
+    pub end_absolute: Option<i64>,
+}
+
+/// Per series, per corrected timestamp, every correction oldest first:
+/// `{"at", "by", "reason", "before", "after"}`; `before` of the first is the
+/// original (`null` if the correction added the value).
+#[derive(Serialize, Deserialize, ToSchema)]
+#[schema(example = json!({"metric": "flow", "results": [{"tags": {"line": "1"}, "corrections": [{"timestamp": 1700000000000i64, "history": [{"at": 1700000100000i64, "by": "admin", "reason": "meter recalibrated", "before": {"value": 12.5, "quality": "bad"}, "after": {"value": 12.0, "quality": "good"}}]}]}]}))]
+pub struct CorrectionHistory {
+    pub metric: String,
+    #[schema(value_type = Vec<Object>)]
+    pub results: Vec<J>,
+}
+
+/// Correct values and keep the originals. The new values replace the old
+/// ones for every query; the old ones go to the history. Needs write access.
+#[utoipa::path(post, path = "/api/v1/datapoints/corrections", tag = "data", request_body = Correction,
+    responses((status = 200, body = Corrected), (status = 400, body = Errors), (status = 403, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn correct() {}
+
+/// The correction history of a metric's series in a time range.
+#[utoipa::path(post, path = "/api/v1/datapoints/corrections/query", tag = "data", request_body = CorrectionQuery,
+    responses((status = 200, body = CorrectionHistory), (status = 400, body = Errors)),
+    security((), ("bearer" = []), ("basic" = [])))]
+fn correction_history() {}
 
 /// Delete the points a query matches (aggregators, group_by and limit are ignored).
 #[utoipa::path(post, path = "/api/v1/datapoints/delete", tag = "data", request_body = QueryRequest,

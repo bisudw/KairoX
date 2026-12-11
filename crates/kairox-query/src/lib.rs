@@ -11,6 +11,7 @@
 
 pub mod agg;
 pub mod cache;
+pub mod corrections;
 pub mod group;
 pub mod historian;
 pub mod rollup;

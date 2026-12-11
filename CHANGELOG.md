@@ -13,6 +13,9 @@ All notable changes to KairoX are recorded here. The format follows
 
 ### Added
 
+- Corrections that keep originals: `POST /api/v1/datapoints/corrections`
+  replaces values and records the old ones with who, when and why;
+  `.../corrections/query` reads the history.
 - Source and server timestamps: a value can carry a server timestamp
   (fourth element or `server_timestamp`), optionally stamped with the receive
   time (`stamp_server_time`); `include_server_time` returns it; exports keep it.
