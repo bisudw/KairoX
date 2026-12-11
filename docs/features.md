@@ -50,7 +50,8 @@ level), 🚧 in progress, ⏳ planned.
 | Rollups pages | 2 | ✅ |
 | Security page: API keys, admin password | 1 | ✅ |
 | Jobs page: export, import, backup, progress, downloads | 2 | ✅ |
-| Settings and connectors pages | 2 | ⏳ |
+| Settings page: every server setting, generated from the schema (search, help, defaults, reset, validation, restart banner, test connection) | 2 | ✅ |
+| Connectors page | 2 | ⏳ |
 | Cluster page (nodes, shards, buffers) | 3 | ⏳ |
 
 ## Security

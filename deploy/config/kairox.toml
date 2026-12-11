@@ -1,7 +1,9 @@
 # KairoX node configuration. Installed as /etc/kairox/kairox.toml.
 # Environment variables override: KAIROX_LISTEN, KAIROX_ADMIN_LISTEN,
 # KAIROX_DATA_DIR, KAIROX_CASSANDRA (comma-separated contact points; selects
-# the cassandra backend), KAIROX_ACCESS_MODE, KAIROX_UI_DIR.
+# the cassandra backend), KAIROX_ACCESS_MODE, KAIROX_UI_DIR, KAIROX_JOBS_STORAGE.
+# Changes made on the web UI's Settings page are saved in <data_dir>/settings.json
+# and win over this file; environment variables win over both.
 
 [node]
 # ingest | query | coordinator | all

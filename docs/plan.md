@@ -89,7 +89,7 @@ All 21 aggregators, all groupers, rollups, metadata/admin APIs, import, users/gr
 - [x] Job files in object storage, encrypted exports
 - [ ] Users, groups and per-metric ACL
 - [ ] Audit log
-- [ ] Every setting editable in the UI
+- [x] Every setting editable in the UI
 - [x] Benchmark: auth on vs off
 - [ ] Connector gRPC interface and kairox-connector-sdk
 - [ ] Source and server timestamps
