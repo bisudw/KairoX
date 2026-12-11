@@ -1601,3 +1601,117 @@ pre {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* Section side menu (Jobs, Rollups, Security, Settings): one sub-page at a time, no long scroll. */
+.kx-section {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  gap: 14px;
+}
+.kx-side {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 10px;
+  border-radius: 20px;
+  overflow-y: auto;
+}
+.kx-side-title {
+  padding: 2px 12px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--kx-muted);
+}
+.kx-side-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 8px 12px;
+  border-radius: 13px;
+  text-decoration: none;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--kx-muted);
+}
+.kx-side-item:hover {
+  color: var(--kx-text);
+  background: var(--kx-hover);
+}
+.kx-side-item.active {
+  background: var(--kx-active);
+  color: var(--kx-text);
+  font-weight: 700;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    0 6px 18px rgba(20, 10, 60, 0.18);
+}
+.kx-side-label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.kx-side-hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--kx-muted);
+}
+.kx-side-note {
+  margin-top: auto;
+  padding: 12px;
+  font-size: 12px;
+  color: var(--kx-muted);
+}
+.kx-section-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+/* The sub-page never scrolls: its header stays put and each card shrinks to fit, scrolling its own table or body. */
+.kx-section-body > .page-header {
+  flex: none;
+}
+.kx-section-body > .card {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.kx-section-body > .card > .card-header {
+  flex: none;
+}
+.kx-section-body > .card > .card-body,
+.kx-section-body > .card > .table-responsive {
+  min-height: 0;
+  overflow: auto;
+}
+.kx-section-body > .card > .table-responsive thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--kx-popover);
+}
+@media (max-width: 900px) {
+  .kx-section {
+    display: flex;
+    flex-direction: column;
+  }
+  .kx-side {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 8px;
+  }
+  .kx-side-title,
+  .kx-side-note {
+    display: none;
+  }
+  .kx-side-item {
+    flex: none;
+  }
+}

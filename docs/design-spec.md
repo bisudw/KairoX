@@ -7,7 +7,13 @@ Mockup: https://claude.ai/artifact/NzPZmSuJbFHbYpj7KwTjWh
 - Every page fills the window (100vw x 100vh). No page-level vertical scroll; only inner panels scroll.
 - Shell: 16px outer padding, 14px gap. Glass top bar (min 64px, radius 20px): logo, 8 items (Overview, Query, Rollups,
   Jobs, Cluster, Monitor, Security, Settings; icon 18px + label, item 44px tall, radius 13px), then dark/light toggle,
-  avatar, sign out. No search, no alerts, no side menu.
+  avatar, sign out. No search, no alerts.
+- One-view rule (2026-12-11): every page is a single fixed view. The page never scrolls; only inner elements (a table,
+  a list, a card body) may scroll.
+- Sections with several parts (Jobs, Rollups, Security, Settings) use `SectionLayout`
+  (`frontend/src/components/SectionLayout.tsx`): a 232px glass side menu, one sub-page at a time on the right, each
+  sub-page its own route (e.g. `/jobs`, `/jobs/export`, `/jobs/import`). Sub-page header via `SubPageHeader`; cards
+  under it shrink to fit and scroll their own body or table (sticky table header). Admin-only items use `adminOnly`.
 - Under 900px: page may scroll, nav wraps to its own line and scrolls sideways, grids go to one column.
 - Overview: header (title + time-range pills) / 4 KPI tiles / grid 2fr 1fr, rows 1.45fr 1fr: load chart (ingest +
   query rate) top-left, CPU/Memory/Disk rings bottom-left, node health list spans the right column.

@@ -1,9 +1,11 @@
 import { IconCode, IconPlayerPlay, IconRefreshDot, IconTrash } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
+import { useNavigate } from 'react-router'
 import { Alert, Button, Card, Col, Form, Row, Table } from 'react-bootstrap'
 import { api, ApiError, type RollupTask } from '../api/client.ts'
 import { useAuth } from '../auth.tsx'
+import { SubPageHeader } from '../components/SectionLayout.tsx'
 import { buildTask, type Unit } from '../rollups/build.ts'
 
 const UNITS: Unit[] = ['minutes', 'hours', 'days', 'weeks', 'months']
@@ -201,10 +203,12 @@ function CreateForm() {
       ...f,
       [k]: k === 'intervalValue' ? Number(e.target.value) : e.target.value,
     })
+  const navigate = useNavigate()
   const create = useMutation({
     mutationFn: () => api.createRollup(buildTask(f)),
     onSuccess: () => {
       setF({ ...f, name: '', saveAs: '' })
+      navigate('/rollups')
       return client.invalidateQueries({ queryKey: ['rollups'] })
     },
   })
@@ -284,19 +288,24 @@ function CreateForm() {
   )
 }
 
-export default function Rollups() {
-  const auth = useAuth()
+/** Sub-pages of the Rollups section; App.tsx mounts them under SectionLayout. */
+export function RollupsPage() {
   return (
     <>
-      <div className="page-header mb-3">
-        <h2 className="page-title">Rollups</h2>
-        <div className="text-secondary">
-          Queries that run on a timer and keep a smaller, aggregated copy of your data, compatible with KairosDB's
-          roll-up tasks.
-        </div>
-      </div>
+      <SubPageHeader title="Rollups">
+        Queries that run on a timer and keep a smaller, aggregated copy of your data, compatible with KairosDB's
+        roll-up tasks.
+      </SubPageHeader>
       <TaskList />
-      {auth.isAdmin && <CreateForm />}
+    </>
+  )
+}
+
+export function NewRollupPage() {
+  return (
+    <>
+      <SubPageHeader title="New roll-up">Pick a metric, an aggregation and how often it runs.</SubPageHeader>
+      <CreateForm />
     </>
   )
 }
