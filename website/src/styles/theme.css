@@ -1,76 +1,355 @@
-/* KairoX docs theme: cool slate surfaces with a signal-amber accent. */
+/* KairoX docs theme: the glass look of the KairoX web UI (docs/design-spec.md).
+   Lavender gradient background, frosted panels, pink-to-orange accents. */
 
 :root {
-  --sl-font: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --sl-font: 'Inter Variable', Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --sl-font-mono: 'JetBrains Mono Variable', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
-  --kx-teal: #2dd4bf;
-  --kx-amber: #f5a524;
+  --kx-heading: 'Space Grotesk', 'Inter Variable', sans-serif;
+  --kx-grad: linear-gradient(90deg, #ff4d7d, #ff8a4c 70%, #ffb054);
+  --kx-grad-logo: linear-gradient(135deg, #ff5c8a, #ffb054);
 }
 
-/* Dark (default) */
+/* ---- Dark (default) ---- */
 :root,
 ::backdrop {
-  --sl-color-accent-low: #3a2a07;
-  --sl-color-accent: #f5a524;
-  --sl-color-accent-high: #fde3a7;
-  --sl-color-white: #ffffff;
-  --sl-color-gray-1: #e6ebf2;
-  --sl-color-gray-2: #c3ccd9;
-  --sl-color-gray-3: #8b98ab;
-  --sl-color-gray-4: #566377;
-  --sl-color-gray-5: #344054;
-  --sl-color-gray-6: #1a2434;
-  --sl-color-black: #0b121e;
+  --kx-bg: linear-gradient(135deg, #1b1340 0%, #2b1f68 45%, #45369c 100%);
+  --kx-text: #f6f4ff;
+  --kx-muted: #c3bceb;
+  --kx-glass: rgba(255, 255, 255, 0.08);
+  --kx-chip: rgba(255, 255, 255, 0.07);
+  --kx-field: rgba(15, 8, 45, 0.35);
+  --kx-line: rgba(255, 255, 255, 0.16);
+  --kx-line-soft: rgba(255, 255, 255, 0.08);
+  --kx-popover: rgba(40, 28, 96, 0.94);
+  --kx-active: rgba(255, 255, 255, 0.16);
+  --kx-link: #ffb3c6;
+  --kx-s1: #ff5c8a;
+  --kx-s2: #ffb054;
+  --kx-s3: #a89bff;
+  --kx-ok: #3ddc97;
+  --kx-warn: #ffc266;
+  --kx-orb-a: rgba(255, 92, 138, 0.35);
+  --kx-orb-b: rgba(255, 159, 67, 0.3);
+
+  --sl-color-accent-low: #4a2a6e;
+  --sl-color-accent: #ff5c8a;
+  --sl-color-accent-high: #ffb3c6;
+  --sl-color-white: #f6f4ff;
+  --sl-color-gray-1: #ece9ff;
+  --sl-color-gray-2: #c3bceb;
+  --sl-color-gray-3: #a49cd6;
+  --sl-color-gray-4: #7a70b8;
+  --sl-color-gray-5: #4b3f96;
+  --sl-color-gray-6: #2e2370;
+  --sl-color-black: #1b1340;
+  --sl-color-text-accent: var(--kx-link);
+  --sl-color-bg-nav: rgba(40, 28, 96, 0.8);
+  --sl-color-bg-sidebar: rgba(255, 255, 255, 0.04);
+  --sl-color-bg-inline-code: var(--kx-chip);
+  --sl-color-hairline-light: var(--kx-line-soft);
+  --sl-color-hairline-shade: var(--kx-line-soft);
+  --sl-color-hairline: var(--kx-line-soft);
+  --sl-color-backdrop-overlay: rgba(12, 6, 36, 0.45);
 }
 
-/* Light */
+/* ---- Light ---- */
 :root[data-theme='light'],
 [data-theme='light'] ::backdrop {
-  --sl-color-accent-low: #fdecc8;
-  --sl-color-accent: #a35f00;
-  --sl-color-accent-high: #5c3500;
-  --sl-color-white: #0b121e;
-  --sl-color-gray-1: #1a2434;
-  --sl-color-gray-2: #344054;
-  --sl-color-gray-3: #566377;
-  --sl-color-gray-4: #8b98ab;
-  --sl-color-gray-5: #c3ccd9;
-  --sl-color-gray-6: #eef1f6;
-  --sl-color-gray-7: #f7f9fc;
-  --sl-color-black: #ffffff;
+  --kx-bg: linear-gradient(135deg, #c7bff8 0%, #a99cf0 50%, #8c7de6 100%);
+  --kx-text: #1c1546;
+  --kx-muted: #40387a;
+  --kx-glass: rgba(255, 255, 255, 0.5);
+  --kx-chip: rgba(255, 255, 255, 0.45);
+  --kx-field: rgba(255, 255, 255, 0.8);
+  --kx-line: rgba(255, 255, 255, 0.8);
+  --kx-line-soft: rgba(28, 21, 70, 0.1);
+  --kx-popover: rgba(250, 248, 255, 0.97);
+  --kx-active: rgba(255, 255, 255, 0.85);
+  --kx-link: #a3163f;
+  --kx-s1: #d6336c;
+  --kx-s2: #c2410c;
+  --kx-s3: #5b4bc4;
+  --kx-ok: #0f7b4f;
+  --kx-warn: #9a5b00;
+
+  --sl-color-accent-low: #ffd6e2;
+  --sl-color-accent: #d6336c;
+  --sl-color-accent-high: #7a0f30;
+  --sl-color-white: #1c1546;
+  --sl-color-gray-1: #2a2160;
+  --sl-color-gray-2: #40387a;
+  --sl-color-gray-3: #5a5196;
+  --sl-color-gray-4: #7d74b8;
+  --sl-color-gray-5: #c9c2f2;
+  --sl-color-gray-6: #e4dffc;
+  --sl-color-gray-7: #f3f0ff;
+  --sl-color-black: #faf8ff;
+  --sl-color-text-accent: var(--kx-link);
+  --sl-color-bg-nav: rgba(250, 248, 255, 0.78);
+  --sl-color-bg-sidebar: rgba(255, 255, 255, 0.3);
+  --sl-color-bg-inline-code: rgba(255, 255, 255, 0.6);
 }
 
-.sl-markdown-content table {
-  font-size: var(--sl-text-sm);
+/* ---- Page background: gradient plus the two blurred orbs ---- */
+html {
+  background: var(--sl-color-black);
+}
+body {
+  background: var(--kx-bg) fixed;
+  color: var(--kx-text);
+}
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(40rem 40rem at 0% 0%, var(--kx-orb-a, rgba(255, 92, 138, 0.35)), transparent 60%),
+    radial-gradient(42rem 42rem at 100% 100%, var(--kx-orb-b, rgba(255, 159, 67, 0.3)), transparent 60%);
+  opacity: 0.8;
+}
+:root[data-theme='light'] body::before {
+  opacity: 0.45;
 }
 
+/* ---- Glass header and sidebar ---- */
+header.header {
+  backdrop-filter: blur(26px) saturate(160%);
+  -webkit-backdrop-filter: blur(26px) saturate(160%);
+  border-bottom-color: var(--kx-line-soft);
+}
+.sidebar-pane {
+  backdrop-filter: blur(26px) saturate(160%);
+  -webkit-backdrop-filter: blur(26px) saturate(160%);
+  border-inline-end-color: var(--kx-line-soft);
+}
+@media (max-width: 50rem) {
+  .sidebar-pane {
+    background-color: var(--kx-popover);
+  }
+}
+
+/* Sidebar: rounded rows, active item like the UI's active nav pill */
+.sidebar-content a {
+  border-radius: 10px;
+}
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover,
+.sidebar-content a[aria-current='page']:focus {
+  background: var(--kx-active);
+  color: var(--kx-text);
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--kx-s1);
+}
+
+/* Site title uses the display face */
+.site-title {
+  font-family: var(--kx-heading);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--kx-text);
+}
+
+/* Search button and dialog */
+site-search button[data-open-modal] {
+  background: var(--kx-field);
+  border-color: var(--kx-line);
+  border-radius: 12px;
+}
+site-search dialog {
+  background: var(--kx-popover);
+  border: 1px solid var(--kx-line);
+  border-radius: 20px;
+}
+
+/* ---- Content ---- */
+.sl-markdown-content h1,
+.sl-markdown-content h2,
+.sl-markdown-content h3,
+h1#_top {
+  font-family: var(--kx-heading);
+  letter-spacing: -0.02em;
+}
+h1#_top {
+  font-weight: 700;
+}
+.sl-markdown-content a:not(.card, .sl-link-card a, .sl-link-button) {
+  color: var(--kx-link);
+}
 .sl-markdown-content code:not(pre code) {
   font-size: 0.875em;
+  border-radius: 6px;
+  padding: 0.1em 0.35em;
 }
 
-/* Status pills used in tables */
+/* Tables as glass panels */
+.sl-markdown-content table {
+  font-size: var(--sl-text-sm);
+  display: table;
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: var(--kx-glass);
+  border: 1px solid var(--kx-line);
+  border-radius: 16px;
+  overflow: hidden;
+  backdrop-filter: blur(26px) saturate(160%);
+}
+.sl-markdown-content :is(th, td) {
+  border-bottom: 1px solid var(--kx-line-soft);
+  border-inline: 0;
+}
+.sl-markdown-content tr:last-child td {
+  border-bottom: 0;
+}
+.sl-markdown-content th {
+  background: var(--kx-chip);
+  color: var(--kx-muted);
+  font-weight: 600;
+}
+@media (max-width: 50rem) {
+  .sl-markdown-content table {
+    display: block;
+    overflow-x: auto;
+  }
+}
+
+/* Cards, link cards and asides */
+.card,
+.sl-link-card {
+  background: var(--kx-glass);
+  border: 1px solid var(--kx-line) !important;
+  border-radius: 20px !important;
+  backdrop-filter: blur(26px) saturate(160%);
+  box-shadow:
+    0 18px 50px rgba(20, 10, 60, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+.card .icon {
+  color: #fff;
+  background: var(--kx-grad-logo);
+  border-radius: 10px;
+  padding: 0.25rem;
+  border: 0;
+}
+.sl-link-card:hover {
+  background: var(--kx-active);
+}
+.starlight-aside {
+  border-radius: 14px;
+  backdrop-filter: blur(20px);
+}
+
+/* Buttons */
+.sl-link-button.primary {
+  background: var(--kx-grad);
+  color: #fff;
+  border: 0;
+  box-shadow: 0 10px 26px rgba(255, 92, 138, 0.4);
+}
+.sl-link-button.primary:hover {
+  color: #fff;
+  filter: brightness(1.05);
+}
+.sl-link-button.secondary {
+  background: var(--kx-glass);
+  border-color: var(--kx-line);
+  color: var(--kx-text);
+}
+
+/* Badges */
+.sl-badge.success {
+  background: color-mix(in srgb, var(--kx-ok) 22%, transparent);
+  border-color: color-mix(in srgb, var(--kx-ok) 50%, transparent);
+  color: var(--kx-ok);
+}
+.sl-badge.caution {
+  background: color-mix(in srgb, var(--kx-warn) 22%, transparent);
+  border-color: color-mix(in srgb, var(--kx-warn) 50%, transparent);
+  color: var(--kx-warn);
+}
+
+/* Tabs and steps */
+starlight-tabs [role='tab'][aria-selected='true'] {
+  color: var(--kx-text);
+  border-color: var(--kx-s1);
+}
+.sl-steps > li::before {
+  background: var(--kx-grad-logo);
+  color: #fff;
+  border: 0;
+}
+
+/* Table of contents */
+starlight-toc a[aria-current='true'],
+mobile-starlight-toc a[aria-current='true'] {
+  color: var(--kx-link);
+}
+
+/* Focus ring, as in the UI */
+:focus-visible {
+  outline: 2px solid #ff6b8b;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(255, 92, 138, 0.22);
+}
+
+/* Scrollbars */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, rgba(255, 92, 138, 0.55), rgba(255, 176, 84, 0.55));
+  border-radius: 10px;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #ff5c8a, #ffb054);
+  background-clip: padding-box;
+}
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 120, 140, 0.65) transparent;
+  }
+}
+
+/* ---- Status pills used in tables (text plus colour dot) ---- */
 .kx-ok,
 .kx-wip,
 .kx-plan {
-  display: inline-block;
-  padding: 0.05rem 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.05rem 0.55rem;
   border-radius: 999px;
   font-size: 0.75rem;
   font-weight: 600;
   white-space: nowrap;
 }
-.kx-ok {
-  background: color-mix(in srgb, var(--kx-teal) 18%, transparent);
-  color: var(--kx-teal);
+.kx-ok::before,
+.kx-wip::before,
+.kx-plan::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
-:root[data-theme='light'] .kx-ok {
-  color: #0f766e;
+.kx-ok {
+  background: color-mix(in srgb, var(--kx-ok) 18%, transparent);
+  color: var(--kx-ok);
 }
 .kx-wip {
-  background: color-mix(in srgb, var(--kx-amber) 20%, transparent);
-  color: var(--sl-color-accent-high);
+  background: color-mix(in srgb, var(--kx-warn) 20%, transparent);
+  color: var(--kx-warn);
 }
 .kx-plan {
-  background: var(--sl-color-gray-6);
-  color: var(--sl-color-gray-3);
+  background: var(--kx-chip);
+  color: var(--kx-muted);
 }
